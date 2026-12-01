@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Layout as AntLayout, Menu, Drawer, Button, Grid } from 'antd';
 import { Link, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { CompassOutlined, AimOutlined, DatabaseOutlined, UnorderedListOutlined, EnvironmentOutlined, GlobalOutlined, HddOutlined, MenuOutlined, FieldTimeOutlined, BookOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons';
+import { CompassOutlined, AimOutlined, DatabaseOutlined, UnorderedListOutlined, EnvironmentOutlined, GlobalOutlined, HddOutlined, MenuOutlined, FieldTimeOutlined, BookOutlined, TeamOutlined, UserOutlined, SettingOutlined } from '@ant-design/icons';
 import { getAiTripStatus } from '@/api/ai-trip';
 import { useSiteSession } from '@/hooks/useSiteSession';
 import styles from './Layout.module.css';
@@ -42,6 +42,7 @@ function Layout() {
     { key: '/flight-map', icon: <GlobalOutlined />, label: '航线地图' },
     { key: '/route-planner', icon: <AimOutlined />, label: '行程规划' },
     { key: '/guide', icon: <BookOutlined />, label: '使用指南' },
+    { key: '/ai-settings', icon: <SettingOutlined />, label: 'AI 设置', adminOnly: true },
     { key: '/user-management', icon: <TeamOutlined />, label: '用户管理', adminOnly: true },
     { key: '/flight-management', icon: <UnorderedListOutlined />, label: '航班管理', adminOnly: true },
     { key: '/airport-management', icon: <EnvironmentOutlined />, label: '机场管理', adminOnly: true },

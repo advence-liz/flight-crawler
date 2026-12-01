@@ -2,17 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { AimOutlined, PlusOutlined } from '@ant-design/icons';
 import { Bubble, Sender } from '@ant-design/x';
 import { Alert, Button, Modal } from 'antd';
-import { isAxiosError } from 'axios';
-import { chatAsSiteUser, SiteRequestError } from '@/api/site-auth';
-import type { AiTripResults, TripAgentReply, TripChatMessage, TripSearchCriteria } from '@/api/ai-trip';
+import { useChat } from '@ai-sdk/react';
+import { getTripConversation, resetTripConversation, SiteRequestError } from '@/api/site-auth';
+import { restoreTripMessages, tripChatTransport, tripMessageText, type TripChatUiMessage } from '@/api/trip-chat-transport';
+import type { AiTripResults, TripSearchCriteria } from '@/api/ai-trip';
 import { formatFlightTime } from '@/utils/datetime';
 import styles from './TripAgent.module.css';
 
 const starters = ['上海出发，找个不用请假的周末，直飞往返。', '北京出发，666 卡，周五下班走、周日回，有哪些选择？'];
 const welcome = '告诉我从哪儿出发、什么时候有空。我会直接查随心飞航班，你可以接着说「换个城市」或「返程晚一点」。';
 const hours = (m: number) => `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ''}`;
-
-type Turn = { id: number; message: TripChatMessage; reply?: TripAgentReply };
 
 function FlightOptions({ results }: { results: AiTripResults }) {
   if (!results.destinations.length) return null;
@@ -54,42 +53,67 @@ function SearchCriteria({ value }: { value: TripSearchCriteria }) {
 
 export default function TripAgent() {
   const [open, setOpen] = useState(false);
-  const [turns, setTurns] = useState<Turn[]>([]);
   const [draft, setDraft] = useState('');
-  const [criteria, setCriteria] = useState<TripSearchCriteria>();
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
-  const submitting = useRef(false);
-  const sequence = useRef(0);
+  const [loading, setLoading] = useState(true);
+  const [historyError, setHistoryError] = useState(false);
+  const [resetError, setResetError] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [reload, setReload] = useState(0);
+  const sending = useRef(false);
+  const failed = useRef(false);
+  const { messages, sendMessage, setMessages, status, error, clearError } = useChat<TripChatUiMessage>({
+    transport: tripChatTransport,
+    onError: () => { failed.current = true; },
+  });
+  useEffect(() => {
+    const controller = new AbortController();
+    void getTripConversation(controller.signal).then(({ turns }) => {
+      if (!controller.signal.aborted) setMessages(restoreTripMessages(turns));
+    }).catch(() => {
+      if (!controller.signal.aborted) setHistoryError(true);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [reload, setMessages]);
 
-  // Only used for scrolling newly rendered messages into view.
+  const pending = status === 'submitted' || status === 'streaming';
+  const busy = pending || loading || resetting;
+  const errorMessage = error instanceof SiteRequestError
+    ? error.status === 401 ? '登录已失效，请重新登录。' : error.message
+    : '没能连接到行程助手，请重试。';
+
   const last = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (open && turns.length) last.current?.scrollIntoView({ block: 'end' }); }, [open, turns.length, pending, error]);
+  useEffect(() => { if (open && messages.length) last.current?.scrollIntoView({ block: 'end' }); }, [open, messages.length, pending, error]);
 
   async function send(input: string) {
     const content = input.trim();
-    if (!content || content.length > 500 || submitting.current) return;
-    submitting.current = true;
-    const user: Turn = { id: ++sequence.current, message: { role: 'user', content } };
-    const next = [...turns, user];
-    setTurns(next);
+    if (!content || content.length > 500 || busy || historyError || sending.current) return;
+    sending.current = true;
+    failed.current = false;
     setDraft('');
-    setError(undefined);
-    setPending(true);
     try {
-      const reply = await chatAsSiteUser(next.slice(-11).map((t) => t.message), criteria);
-      setTurns([...next, { id: ++sequence.current, message: { role: 'assistant', content: reply.text }, reply }]);
-      if (reply.criteria) setCriteria(reply.criteria);
-    } catch (err) {
-      const details: unknown = err instanceof SiteRequestError ? err.message : isAxiosError(err) ? err.response?.data?.message : undefined;
-      const status = err instanceof SiteRequestError ? err.status : isAxiosError(err) ? err.response?.status : undefined;
-      setError(status === 401 ? '登录已失效，请重新登录。' : typeof details === 'string' ? details : '没能连接到行程助手，请重试。');
-      setTurns(turns);
-      setDraft(content);
+      await sendMessage({ text: content });
+      if (failed.current) {
+        setMessages(messages);
+        setDraft(current => current || content);
+      }
     } finally {
-      setPending(false);
-      submitting.current = false;
+      sending.current = false;
     }
+  }
+
+  async function reset() {
+    if (busy || historyError || sending.current) return;
+    setResetting(true);
+    setResetError(false);
+    try {
+      await resetTripConversation();
+      clearError();
+      setMessages([]);
+      setDraft('');
+    } catch { setResetError(true); }
+    finally { setResetting(false); }
   }
 
   return <>
@@ -97,26 +121,33 @@ export default function TripAgent() {
     <Modal title={<div className={styles.title}><AimOutlined /><span>随心飞行程助手</span></div>}
       open={open} onCancel={() => setOpen(false)} footer={null} width={480} rootClassName={styles.dialog} transitionName="" >
       <div className={styles.panel}>
-        <div className={styles.toolbar}><span>基于随心飞航班快照</span><Button size="small" type="text" icon={<PlusOutlined />} disabled={pending || (!turns.length && !draft)}
-          onClick={() => { setTurns([]); setCriteria(undefined); setDraft(''); setError(undefined); }}>新对话</Button></div>
+        <div className={styles.toolbar}><span>基于随心飞航班快照</span><Button size="small" type="text" icon={<PlusOutlined />} disabled={busy || historyError || (!messages.length && !draft)}
+          onClick={() => void reset()}>新对话</Button></div>
         <div className={styles.history} role="log" aria-label="行程助手对话" aria-live="polite">
           <Bubble content={welcome} variant="borderless" />
-          {!turns.length && <div className={styles.starters}>{starters.map((prompt) =>
+          {!busy && !historyError && !messages.length && <div className={styles.starters}>{starters.map((prompt) =>
             <button key={prompt} type="button" onClick={() => void send(prompt)}>{prompt}</button>)}</div>}
-          {turns.map(({ id, message, reply }) => <div key={id} className={styles.turn}>
-            <Bubble content={message.content} placement={message.role === 'user' ? 'end' : 'start'}
+          {messages.map(message => <div key={message.id} className={styles.turn}>
+            <Bubble content={tripMessageText(message)} placement={message.role === 'user' ? 'end' : 'start'}
               variant={message.role === 'user' ? 'filled' : 'borderless'} styles={{ content: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }} />
-            {reply?.results && <FlightOptions results={reply.results} />}
-            {reply?.criteria && <SearchCriteria value={reply.criteria} />}
+            {message.parts.map((part, index) => part.type === 'data-flight-search' && <div key={index}>
+              {part.data.results && <FlightOptions results={part.data.results} />}
+              {part.data.criteria && <SearchCriteria value={part.data.criteria} />}
+            </div>)}
           </div>)}
+          {loading && <Bubble content="正在恢复对话…" variant="borderless" />}
+          {historyError && <Alert type="error" message="没能恢复对话" showIcon action={<Button size="small" onClick={() => {
+            setLoading(true); setHistoryError(false); setReload(current => current + 1);
+          }}>重试</Button>} />}
+          {resetError && <Alert type="error" message="没能清空对话，请重试。" showIcon />}
           {pending && <Bubble content="正在查找行程…" variant="borderless" />}
-          {error && <Alert type="error" message={error} showIcon />}
+          {error && <Alert type="error" message={errorMessage} showIcon />}
           <div ref={last} />
         </div>
         <div className={styles.composer}>
           <Sender value={draft} onChange={(value) => setDraft(value.slice(0, 500))} onSubmit={(value) => void send(value)}
-            disabled={pending} placeholder="说说你想怎么飞" autoSize={{ minRows: 1, maxRows: 3 }} />
-          <small>消息会发送给 DeepSeek，请不要填写敏感信息。</small>
+            disabled={busy || historyError} placeholder="说说你想怎么飞" autoSize={{ minRows: 1, maxRows: 3 }} />
+          <small>消息会发送给 DeepSeek 并保存在账号会话中，请勿填写敏感信息。</small>
         </div>
       </div>
     </Modal>

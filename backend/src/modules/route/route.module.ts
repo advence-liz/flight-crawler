@@ -9,6 +9,10 @@ import { AiTripController } from './ai-trip.controller';
 import { AiTripService } from './ai-trip.service';
 import { DeepSeekTripModel } from './deepseek-trip-model';
 import { TripAgentService } from './trip-agent.service';
+import { TripConversationService } from './trip-conversation.service';
+import { TripTelemetry } from './trip-telemetry';
+import { TripChatPrompt } from './trip-chat-prompt';
+import { TripSettings, TripSettingsController } from './trip-settings';
 import { TripAiBudget } from './trip-ai-budget';
 import { TripAiLedger } from './trip-ai-ledger';
 import { FlightMcpController, FlightMcpTools } from './flight-mcp.controller';
@@ -18,8 +22,8 @@ import { SiteAccountController } from './site-account.controller';
 
 @Module({
   imports: [FlightModule, TypeOrmModule.forFeature([QueryCache])],
-  controllers: [RouteController, AiTripController, FlightMcpController, FlightMcpUsersController, SiteAccountController],
-  providers: [RouteService, RoundTripService, AiTripService, DeepSeekTripModel, TripAgentService, TripAiBudget, TripAiLedger, FlightMcpTools, FlightSitePriority],
+  controllers: [RouteController, AiTripController, FlightMcpController, FlightMcpUsersController, SiteAccountController, TripSettingsController],
+  providers: [RouteService, RoundTripService, AiTripService, DeepSeekTripModel, TripAgentService, TripConversationService, TripTelemetry, TripChatPrompt, TripSettings, TripAiBudget, TripAiLedger, FlightMcpTools, FlightSitePriority],
   exports: [RouteService, FlightSitePriority],
 })
 export class RouteModule {}

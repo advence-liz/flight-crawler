@@ -1,9 +1,11 @@
 import { BadGatewayException, GatewayTimeoutException, HttpException, HttpStatus, Injectable, Logger, OnApplicationBootstrap, ServiceUnavailableException } from '@nestjs/common';
 import OpenAI from 'openai';
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { wrapLanguageModel } from 'ai';
+import { ChatOpenAI } from '@langchain/openai';
+import type { BaseMessage } from '@langchain/core/messages';
 import { tripIntentPrompt } from './ai-trip-intent';
 import { TripAiBudget } from './trip-ai-budget';
+import { TripTelemetry } from './trip-telemetry';
+import type { TripPromptReference } from './trip-chat-prompt';
 import { BUDGET_MODEL, MAX_OUTPUT_TOKENS } from './trip-ai-pricing';
 
 const OFFICIAL_URL = 'https://api.deepseek.com';
@@ -14,7 +16,7 @@ export class DeepSeekTripModel implements OnApplicationBootstrap {
   private readonly logger = new Logger(DeepSeekTripModel.name);
   private inFlight = 0;
 
-  constructor(private readonly budget: TripAiBudget) {}
+  constructor(private readonly budget: TripAiBudget, private readonly telemetry?: TripTelemetry) {}
 
   onApplicationBootstrap() {
     const databaseUrl = this.target()?.databaseUrl;
@@ -57,28 +59,53 @@ export class DeepSeekTripModel implements OnApplicationBootstrap {
     return target;
   }
 
-  usage() {
+  private budgetDatabase() {
     const databaseUrl = process.env.TRIP_AI_BUDGET_DATABASE_URL?.trim();
     if (!databaseUrl) {
       throw new ServiceUnavailableException('AI 额度账本尚未配置');
     }
-    return this.budget.summary(databaseUrl);
+    return databaseUrl;
   }
 
-  chatModel() {
+  usage() { return this.budget.summary(this.budgetDatabase()); }
+
+  setDailyLimit(limitNanoCny: number) {
+    return this.budget.setDailyLimit(this.budgetDatabase(), limitNanoCny);
+  }
+
+  async invokeChat(messages: BaseMessage[], searchTool: Parameters<ChatOpenAI['bindTools']>[0][number], signal: AbortSignal, prompt?: TripPromptReference) {
     const { baseURL, model, apiKey, databaseUrl } = this.requireTarget();
-    const providerModel = createOpenAICompatible({
-      name: 'deepseek', baseURL, apiKey,
-      transformRequestBody: (body) => ({ ...body, max_tokens: MAX_OUTPUT_TOKENS, thinking: { type: 'disabled' } }),
-    }).chatModel(model);
-    if (!databaseUrl) return providerModel;
-    // The SDK retries doGenerate, so every actual attempt needs its own ticket.
-    return wrapLanguageModel({ model: providerModel, middleware: {
-      specificationVersion: 'v3',
-      wrapGenerate: ({ doGenerate, params }) => this.budget.run(databaseUrl, 'chat', doGenerate,
-        (response) => (response.response?.body as { usage?: unknown } | undefined)?.usage, params.abortSignal),
-      wrapStream: async () => { throw new ServiceUnavailableException('AI 行程规划不支持流式生成'); },
-    } });
+    // Each actual HTTP attempt gets its own ticket; disable SDK retries.
+    const attempt = () => {
+      let usage: unknown;
+      const client = new ChatOpenAI({
+        apiKey, model, useResponsesApi: false, maxRetries: 0,
+        timeout: 45_000, maxTokens: MAX_OUTPUT_TOKENS,
+        modelKwargs: { thinking: { type: 'disabled' } },
+        configuration: { baseURL, fetch: async (url, init) => {
+          const response = await fetch(url, init);
+          // Normalized token totals omit DeepSeek's cache pricing fields.
+          if (databaseUrl && response.ok) usage = (await response.clone().json().catch(() => null))?.usage;
+          return response;
+        } },
+      }).bindTools([searchTool]);
+      const invoke = () => client.invoke(messages, { signal });
+      const send = () => this.telemetry ? this.telemetry.spans.model(model, async report => {
+        const response = await invoke();
+        report(response.usage_metadata);
+        return response;
+      }, prompt) : invoke();
+      return databaseUrl ? this.budget.run(databaseUrl, 'chat', send, () => usage, signal) : send();
+    };
+    try {
+      return await attempt();
+    } catch (error) {
+      if (signal.aborted || error instanceof HttpException || !(error instanceof Error)) throw error;
+      const status = 'status' in error && typeof error.status === 'number' ? error.status : undefined;
+      if (status === 408 || status === 409 || status === 429 || (status !== undefined && status >= 500)
+        || error.name === 'APIConnectionError' || error.name === 'APIConnectionTimeoutError') return attempt();
+      throw error;
+    }
   }
 
   async parse(text: string, now: string): Promise<unknown> {

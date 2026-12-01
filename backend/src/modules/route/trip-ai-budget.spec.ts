@@ -55,10 +55,21 @@ const connectionString = process.env.TEST_TRIP_AI_DATABASE_URL;
     await Promise.all([first.summary(connectionString!), second.summary(connectionString!)]);
   });
   beforeEach(async () => {
-    await pool.query('TRUNCATE trip_ai_attempts, trip_ai_days');
+    await pool.query('TRUNCATE trip_ai_attempts, trip_ai_days; UPDATE trip_ai_settings SET limit_nano_cny = NULL');
   });
   afterAll(async () => {
     await Promise.all([pool.end(), first.onModuleDestroy(), second.onModuleDestroy()]);
+  });
+
+  it('applies a persisted budget across instances without resetting existing usage', async () => {
+    const own = connectionString!;
+    const ticket = await first.reserve(own, 'chat');
+    expect(ticket).not.toBeNull();
+    await first.setDailyLimit(own, 0);
+    expect(await second.reserve(own, 'interpret')).toBeNull();
+    expect(await second.summary(own)).toMatchObject({ limitNanoCny: 0, accountedNanoCny: MAX_ATTEMPT_NANO_CNY, pendingAttempts: 1 });
+    await second.setDailyLimit(own, 10_000_000_000);
+    expect(await first.reserve(own, 'interpret')).not.toBeNull();
   });
 
   it('waits for a slow cold connection before reserving, without duplicating the attempt', async () => {
@@ -179,7 +190,7 @@ const connectionString = process.env.TEST_TRIP_AI_DATABASE_URL;
     http = await app.getUrl();
   });
   beforeEach(async () => {
-    await pool.query('TRUNCATE trip_ai_attempts, trip_ai_days');
+    await pool.query('TRUNCATE trip_ai_attempts, trip_ai_days; UPDATE trip_ai_settings SET limit_nano_cny = NULL');
     jest.spyOn(app.get(SiteAuthService), 'user').mockImplementation(async req => {
       if (req.headers.cookie !== 'fixture=admin') throw new UnauthorizedException();
       return { id: 'fixture', name: 'Fixture', email: 'admin@example.test', active: true, hasToken: false, todayCalls: 0, isAdmin: true };

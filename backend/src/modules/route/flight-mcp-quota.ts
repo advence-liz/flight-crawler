@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Pool, type QueryResultRow } from 'pg';
+import type { TripSwitches } from './trip-settings';
 
 const DAILY_DEFAULT = 100;
 const DAY_SECONDS = 86_400;
@@ -42,6 +43,10 @@ export class FlightMcpQuota implements OnModuleDestroy {
       const pool = this.pool;
       this.ready ??= pool.query(`
         SELECT pg_advisory_xact_lock(1050901, 2);
+        CREATE TABLE IF NOT EXISTS flight_trip_settings (
+          singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton), tracing boolean NOT NULL, prompt boolean NOT NULL,
+          chat boolean NOT NULL, daily_messages integer NOT NULL CHECK (daily_messages BETWEEN 0 AND 100)
+        );
         CREATE TABLE IF NOT EXISTS flight_mcp_daily_quota (
           day date PRIMARY KEY, calls integer NOT NULL CHECK (calls > 0)
         );
@@ -72,6 +77,24 @@ export class FlightMcpQuota implements OnModuleDestroy {
       this.logger.warn('MCP storage query failed');
       throw new ServiceUnavailableException('MCP 用户及额度服务暂不可用');
     } finally { this.pending--; }
+  }
+
+  async readTripSettings() {
+    const { rows } = await this.query<TripSwitches>('SELECT tracing, prompt, chat, daily_messages AS "dailyMessages" FROM flight_trip_settings WHERE singleton = true');
+    return rows[0];
+  }
+
+  async saveTripSettings(patch: Partial<TripSwitches>, defaults: TripSwitches) {
+    const { rows } = await this.query<TripSwitches>(`
+      INSERT INTO flight_trip_settings (tracing, prompt, chat, daily_messages)
+      VALUES (COALESCE($1::boolean, $5::boolean), COALESCE($2::boolean, $6::boolean), COALESCE($3::boolean, $7::boolean), COALESCE($4::int, $8::int))
+      ON CONFLICT (singleton) DO UPDATE SET
+        tracing = COALESCE($1, flight_trip_settings.tracing), prompt = COALESCE($2, flight_trip_settings.prompt),
+        chat = COALESCE($3, flight_trip_settings.chat), daily_messages = COALESCE($4, flight_trip_settings.daily_messages)
+      RETURNING tracing, prompt, chat, daily_messages AS "dailyMessages"
+    `, [patch.tracing ?? null, patch.prompt ?? null, patch.chat ?? null, patch.dailyMessages ?? null,
+      defaults.tracing, defaults.prompt, defaults.chat, defaults.dailyMessages]);
+    return rows[0];
   }
 
   async list(page: number) {
