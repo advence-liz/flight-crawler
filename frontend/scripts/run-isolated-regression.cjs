@@ -20,7 +20,8 @@ function step(name, args, { ready = true, nodeEnv = 'test' } = {}) {
 let dbReady = false;
 try { env.TEST_TRIP_AI_DATABASE_URL = assertDisposableDatabase(process.env.TEST_TRIP_AI_DATABASE_URL); dbReady = true; }
 catch (error) { console.error(`PostgreSQL preflight: ${error.message}`); }
-step('regression-contracts', [process.execPath, '--test', 'frontend/scripts/regression-coverage.test.cjs', 'frontend/scripts/regression-mcp.test.mjs']);
+step('regression-contracts', [process.execPath, '--test', 'frontend/scripts/regression-coverage.test.cjs', 'frontend/scripts/regression-mcp.test.mjs',
+  'frontend/scripts/regression-snapshot.test.mjs', 'frontend/scripts/regression-production-auth.test.mjs']);
 const backend = step('backend-build', ['npm', '--prefix', 'backend', 'run', 'build']);
 // Vite's --mode does not override NODE_ENV; serve the same React build as production.
 const frontend = step('frontend-build', ['npm', '--prefix', 'frontend', 'run', 'build'], { nodeEnv: 'production' });

@@ -7,6 +7,9 @@ import { dispatchArgs, parseRunId, runIdArg } from './regression-mcp.mjs';
 test('permits only fixed main-branch suites and requires opt-in for the paid lane', () => {
   assert.deepEqual(dispatchArgs('safe'), ['workflow', 'run', 'flight-regression.yml', '--repo', 'advence-liz/flight-crawler', '--ref', 'main', '-f', 'suite=all-safe']);
   assert.equal(dispatchArgs('trip')[2], 'trip-regression.yml');
+  for (const mode of ['snapshot-audit', 'production-mcp', 'oauth-start']) {
+    assert.equal(dispatchArgs(mode).at(-1), `suite=${mode}`);
+  }
   for (const name of ['other.yml', '--ref=evil', 'all', undefined]) assert.throws(() => dispatchArgs(name));
 });
 
