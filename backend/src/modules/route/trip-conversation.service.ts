@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, HttpException, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { Annotation, END, MemorySaver, START, StateGraph, type BaseCheckpointSaver } from '@langchain/langgraph';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { z } from 'zod/v4';
 import { tripSearchCriteria } from './ai-trip-intent';
@@ -15,6 +15,8 @@ const state = Annotation.Root({
   incoming: Annotation<Message | null>(),
   turns: Annotation<Turn[]>(),
   previous: Annotation<z.infer<typeof tripSearchCriteria> | undefined>(),
+  traceSession: Annotation<string>(),
+  traceTurn: Annotation<number>(),
 });
 const MAX_TURNS = 20;
 const SCHEMA_LOCK = 'suixinfei-trip-conversation-schema-v1';
@@ -29,12 +31,12 @@ export class TripConversationService implements OnModuleDestroy {
 
   private createGraph(saver: BaseCheckpointSaver) {
     return new StateGraph(state)
-      .addNode('answer', async ({ incoming, turns = [], previous }) => {
+      .addNode('answer', async ({ incoming, turns = [], previous, traceSession, traceTurn }) => {
         if (!incoming) throw new BadRequestException('请提供一条有效的对话消息');
         const messages = turns.slice(-5).flatMap(({ message, reply }) => [
           { role: 'user', content: message.text }, { role: 'assistant', content: reply.text },
         ]);
-        const reply = await this.agent.chat({ messages: [...messages, { role: 'user', content: incoming.text }], previous });
+        const reply = await this.agent.chat({ messages: [...messages, { role: 'user', content: incoming.text }], previous }, { sessionId: traceSession, turn: traceTurn });
         return { incoming: null, turns: [...turns, { message: incoming, reply }].slice(-MAX_TURNS),
           previous: reply.criteria ?? previous };
       })
@@ -120,14 +122,16 @@ export class TripConversationService implements OnModuleDestroy {
     const config = this.config(accountId);
     return this.write(config.configurable.thread_id, async () => {
       const { values } = await graph.getState(config);
-      const saved = (values as Partial<typeof state.State>).turns?.find(turn => turn.message.id === parsed.data.id);
+      const snapshot = values as Partial<typeof state.State>;
+      const saved = snapshot.turns?.find(turn => turn.message.id === parsed.data.id);
       if (saved) {
         if (saved.message.text !== parsed.data.text) throw new ConflictException('消息标识已使用');
         return saved;
       }
       await reserve();
       // A failed node never adds the user prompt or partial reply to the transcript.
-      const result = await graph.invoke({ incoming: parsed.data }, config);
+      const result = await graph.invoke({ incoming: parsed.data, traceSession: snapshot.traceSession ?? randomUUID(),
+        traceTurn: (snapshot.traceTurn ?? snapshot.turns?.length ?? 0) + 1 }, config);
       return result.turns[result.turns.length - 1];
     });
   }

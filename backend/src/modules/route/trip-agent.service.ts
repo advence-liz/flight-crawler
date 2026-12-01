@@ -5,7 +5,7 @@ import { z } from 'zod/v4';
 import { beijingNow, tripSearchCriteria } from './ai-trip-intent';
 import { AiTripService } from './ai-trip.service';
 import { DeepSeekTripModel } from './deepseek-trip-model';
-import { TripTelemetry } from './trip-telemetry';
+import { TripTelemetry, type TripTrace } from './trip-telemetry';
 import { resolveTripChatPrompt, TripChatPrompt } from './trip-chat-prompt';
 import { TripSettings } from './trip-settings';
 
@@ -34,13 +34,14 @@ export class TripAgentService {
   constructor(private readonly planner: AiTripService, private readonly model: DeepSeekTripModel,
     private readonly telemetry?: TripTelemetry, private readonly prompt?: TripChatPrompt, private readonly settings?: TripSettings) {}
 
-  async chat(input: unknown) {
+  async chat(input: unknown, trace?: TripTrace) {
     const switches = await this.settings?.runtime();
     const run = () => this.answer(input, switches?.prompt ?? false);
-    return switches?.tracing && this.telemetry ? this.telemetry.spans.turn(run) : run();
+    return switches?.tracing && this.telemetry ? this.telemetry.spans.turn(run, trace) : run();
   }
 
   private async answer(input: unknown, remotePrompt: boolean) {
+    const spans = this.telemetry?.spans;
     if (!this.model.enabled()) throw new ServiceUnavailableException('行程助手未启用');
     const request = requestSchema.safeParse(input);
     if (!request.success || request.data.messages.at(-1)?.role !== 'user') {
@@ -51,30 +52,44 @@ export class TripAgentService {
     const deadline = AbortSignal.timeout(45_000);
     const { messages, previous } = request.data;
     try {
+      spans?.phase('prompt');
       const variables = { beijing_date: beijingNow().slice(0, 10), previous_criteria: JSON.stringify(previous ?? null) };
       const instruction = await (this.prompt ? this.prompt.resolve(variables, remotePrompt) : resolveTripChatPrompt(variables));
+      spans?.prompt(remotePrompt, instruction.reference);
       const searchTool = tool((criteria) => this.planner.search(criteria), {
         name: 'search_round_trips',
         description: '从航班快照查找满足条件的往返。origin/startDate/endDate 必填且不能为 null。其余未知字段填 null（maxTransfers 默认 0，unresolved 必须为空数组）。',
         schema: tripSearchCriteria,
       });
+      spans?.phase('model');
       const response = await this.model.invokeChat([
         new SystemMessage(instruction.text),
         ...messages.map(({ role, content }) => role === 'user' ? new HumanMessage(content) : new AIMessage(content)),
       ], searchTool, deadline, instruction.reference);
       if (deadline.aborted) throw new GatewayTimeoutException('行程助手响应超时，请稍后重试');
       // Only one validated search; the resulting cards do not need another model call.
+      spans?.phase('tool_validation');
       const call = response.tool_calls?.find(({ name }) => name === searchTool.name);
       if (call) {
         const parsed = tripSearchCriteria.safeParse(call.args);
         if (!parsed.success) throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
         try {
-          const search = () => searchTool.invoke(parsed.data);
-          const results = await (this.telemetry ? this.telemetry.spans.search(search) : search());
+          spans?.phase('search');
+          const search = async () => {
+            const result = await searchTool.invoke(parsed.data);
+            spans?.searchResult(result.coverage, result.destinations.length);
+            return result;
+          };
+          const results = await (spans ? spans.search(search) : search());
           if (deadline.aborted) throw new GatewayTimeoutException('行程助手响应超时，请稍后重试');
+          spans?.phase('response');
+          spans?.outcome(results.coverage === 'none' ? 'outside_coverage' : results.destinations.length ? 'matches' : 'no_matches');
           return { text: summarize(results), results, criteria: parsed.data };
         } catch (error) {
-          if (error instanceof BadRequestException) return { text: `${error.message}。你可以直接补充或更正，我再查。` };
+          if (error instanceof BadRequestException) {
+            spans?.outcome('invalid_criteria');
+            return { text: `${error.message}。你可以直接补充或更正，我再查。` };
+          }
           if (error instanceof HttpException) throw error;
           throw new BadGatewayException('航班搜索暂不可用，请稍后重试');
         }
@@ -82,6 +97,7 @@ export class TripAgentService {
       const metadata = response.response_metadata;
       if ('finish_reason' in metadata && metadata.finish_reason === 'stop' && response.text.trim()
         && !response.tool_calls?.length && !response.invalid_tool_calls?.length) {
+        spans?.outcome('assistant_reply');
         return { text: response.text.trim().slice(0, 1500) };
       }
       throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
