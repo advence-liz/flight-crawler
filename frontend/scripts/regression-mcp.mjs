@@ -9,7 +9,8 @@ const workflowNames = new Set(['Flight regression', 'Trip regression']);
 const launch = promisify(execFile);
 
 export function dispatchArgs(suite) {
-  const modes = { safe: 'all-safe', isolated: 'isolated', 'production-readonly': 'production-readonly' };
+  const modes = { safe: 'all-safe', isolated: 'isolated', 'production-readonly': 'production-readonly',
+    'snapshot-audit': 'snapshot-audit', 'production-mcp': 'production-mcp', 'oauth-start': 'oauth-start' };
   if (suite !== 'trip' && !Object.hasOwn(modes, suite)) throw new Error('Unknown regression suite');
   const args = ['workflow', 'run', suite === 'trip' ? 'trip-regression.yml' : 'flight-regression.yml', '--repo', repo, '--ref', 'main'];
   return suite === 'trip' ? args : [...args, '-f', `suite=${modes[suite]}`];
@@ -51,8 +52,8 @@ async function start() {
   }
   const output = data => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] });
   server.registerTool('run_regression', {
-    description: 'Dispatch a fixed suite on main. safe runs isolated and production read-only checks; trip is the only lane that uses paid production model calls.',
-    inputSchema: { suite: z.enum(['safe', 'isolated', 'production-readonly', 'trip']) },
+    description: 'Dispatch a fixed suite on main. safe runs isolated and production read-only checks; trip uses paid model calls; production-mcp uses the fixture quota; oauth-start only checks the authorization entry point.',
+    inputSchema: { suite: z.enum(['safe', 'isolated', 'production-readonly', 'snapshot-audit', 'production-mcp', 'oauth-start', 'trip']) },
   }, async ({ suite }) => {
     if (dispatching) throw new Error('A dispatch is already in progress');
     dispatching = true;

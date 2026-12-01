@@ -7,12 +7,12 @@ name: Flight regression
         description: Regression lane
         type: choice
         default: all-safe
-        options: [all-safe, isolated, production-readonly]
+        options: [all-safe, isolated, production-readonly, snapshot-audit, production-mcp, oauth-start]
 permissions:
   contents: read
 jobs:
   isolated:
-    if: github.event_name == 'pull_request' || inputs.suite != 'production-readonly'
+    if: github.event_name == 'pull_request' || inputs.suite == 'isolated' || inputs.suite == 'all-safe'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -50,7 +50,7 @@ jobs:
           test -x "$PUPPETEER_EXECUTABLE_PATH"
           node frontend/scripts/run-isolated-regression.cjs
   production-readonly:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.suite != 'isolated'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.suite == 'production-readonly' || inputs.suite == 'all-safe')
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -61,3 +61,49 @@ jobs:
         with:
           node-version: 20
       - run: node frontend/scripts/run-production-smoke.mjs
+  snapshot-audit:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.suite == 'snapshot-audit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Compare crawler status, data branch and production
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node frontend/scripts/regression-snapshot.mjs
+  production-mcp:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.suite == 'production-mcp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    environment: production-mcp-regression
+    concurrency: flight-regression-production-mcp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node frontend/scripts/regression-production-auth.mjs mcp
+        env:
+          FLIGHT_REGRESSION_MCP_TOKEN: ${{ secrets.FLIGHT_REGRESSION_MCP_TOKEN }}
+  oauth-start:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.suite == 'oauth-start'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node frontend/scripts/regression-production-auth.mjs oauth-start
