@@ -9,6 +9,7 @@ import { AiTripController } from './ai-trip.controller';
 import { AiTripService } from './ai-trip.service';
 import { DeepSeekTripModel } from './deepseek-trip-model';
 import { TripAgentService } from './trip-agent.service';
+import { TripRegressionController } from './trip-regression';
 import { TripConversationService } from './trip-conversation.service';
 import { TripTelemetry } from './trip-telemetry';
 import { TripChatPrompt } from './trip-chat-prompt';
@@ -22,7 +23,7 @@ import { SiteAccountController } from './site-account.controller';
 
 @Module({
   imports: [FlightModule, TypeOrmModule.forFeature([QueryCache])],
-  controllers: [RouteController, AiTripController, FlightMcpController, FlightMcpUsersController, SiteAccountController, TripSettingsController],
+  controllers: [RouteController, AiTripController, TripRegressionController, FlightMcpController, FlightMcpUsersController, SiteAccountController, TripSettingsController],
   providers: [RouteService, RoundTripService, AiTripService, DeepSeekTripModel, TripAgentService, TripConversationService, TripTelemetry, TripChatPrompt, TripSettings, TripAiBudget, TripAiLedger, FlightMcpTools, FlightSitePriority],
   exports: [RouteService, FlightSitePriority],
 })

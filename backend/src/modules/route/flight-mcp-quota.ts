@@ -58,6 +58,9 @@ export class FlightMcpQuota implements OnModuleDestroy {
         ALTER TABLE flight_mcp_users ADD COLUMN IF NOT EXISTS site_user_id text UNIQUE;
         ALTER TABLE flight_mcp_users ADD COLUMN IF NOT EXISTS otp_last_sent_at timestamptz;
         ALTER TABLE flight_mcp_users ADD COLUMN IF NOT EXISTS email_invited boolean NOT NULL DEFAULT false;
+        CREATE TABLE IF NOT EXISTS flight_trip_regression_daily (
+          day date PRIMARY KEY, calls integer NOT NULL CHECK (calls BETWEEN 1 AND 6)
+        );
         CREATE TABLE IF NOT EXISTS flight_site_daily_email (
           day date PRIMARY KEY, calls integer NOT NULL
         );
@@ -145,6 +148,15 @@ export class FlightMcpQuota implements OnModuleDestroy {
       RETURNING ${columns}
     `, [randomUUID(), name, identity.email.toLowerCase(), identity.id]);
     return result.rows[0] ?? null;
+  }
+
+  async reserveTripRegression() {
+    const { rowCount } = await this.query(`
+      INSERT INTO flight_trip_regression_daily (day, calls) VALUES (${BEIJING_DAY}, 1)
+      ON CONFLICT (day) DO UPDATE SET calls = flight_trip_regression_daily.calls + 1
+        WHERE flight_trip_regression_daily.calls < 6 RETURNING calls
+    `);
+    return rowCount === 1;
   }
 
   async reserveChat(id: string, limit: number) {

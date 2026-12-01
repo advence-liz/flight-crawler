@@ -115,6 +115,13 @@ export class TripConversationService implements OnModuleDestroy {
     return { turns: (values as Partial<typeof state.State>).turns ?? [] };
   }
 
+  async regressionState(id: string) {
+    const { graph } = await this.getStore();
+    const { values } = await this.safely(() => graph.getState(this.config(id)));
+    const snapshot = values as Partial<typeof state.State>;
+    return { sessionId: snapshot.traceSession ?? null, turns: snapshot.turns?.map(turn => turn.message.id) ?? [] };
+  }
+
   async send(accountId: string, input: unknown, reserve: () => Promise<void>) {
     const parsed = messageSchema.safeParse(input);
     if (!parsed.success) throw new BadRequestException('请提供一条有效的对话消息');

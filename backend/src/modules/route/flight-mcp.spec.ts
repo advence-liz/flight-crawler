@@ -92,6 +92,23 @@ describe('flight MCP over Streamable HTTP', () => {
     process.env = savedEnv;
   });
 
+  it('does not accept website cookies or flight MCP tokens on the regression endpoint', async () => {
+    const regression = new URL('/api/routes/ai-trip/regression', endpoint);
+    expect((await fetch(regression)).status).toBe(401);
+    expect((await fetch(regression, { headers: { cookie: 'verified=admin' } })).status).toBe(401);
+    expect((await fetch(regression, { headers: { authorization: `Bearer ${mcpKey}` } })).status).toBe(401);
+  });
+
+  (quotaDb ? it : it.skip)('atomically limits regression to six turns across ledger instances', async () => {
+    const store = app.get(FlightMcpQuota);
+    const other = new FlightMcpQuota();
+    try {
+      const result = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? store : other).reserveTripRegression()));
+      expect(result.filter(Boolean)).toHaveLength(6);
+      await expect(other.reserveTripRegression()).resolves.toBe(false);
+    } finally { await other.onModuleDestroy(); }
+  });
+
   it('does not let anonymous users issue personal MCP credentials', async () => {
     const response = await fetch(new URL('/api/account/mcp/token', endpoint), { method: 'POST' });
     expect(response.status).toBe(401);
