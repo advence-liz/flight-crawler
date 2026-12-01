@@ -54,6 +54,7 @@ const result = (...cities) => ({ destinations: cities.map(city), totalCount: cit
           // A delayed entry stylesheet must not block a matching preview from painting.
           if (expected && u.pathname.startsWith('/assets/index-') && u.pathname.endsWith('.css')) return;
           if (u.pathname === '/api/flights/destinations') { heldQuery = req; return; }
+          if (u.pathname === '/api/routes/discover-transfer') { void json(req, { roundTrip: [], oneWay: [] }); return; }
           if (u.pathname.startsWith('/api/')) { void json(req, {}); return; }
           void req.continue();
         });
@@ -75,8 +76,11 @@ const result = (...cities) => ({ destinations: cities.map(city), totalCount: cit
         if (!expected) continue;
         await page.waitForFunction(() => document.querySelector('form') && document.body.innerText.includes('海口') && !document.querySelector('#boot-destinations'));
         assert.ok(heldQuery, `${name}: the authoritative query must still run`);
+        const transferResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/routes/discover-transfer', { timeout: 5000 });
         await json(heldQuery, result('成都'));
-        await page.waitForFunction(() => document.body.innerText.includes('成都') && !document.body.innerText.includes('海口'));
+        await transferResponse;
+        await page.waitForFunction(() => document.body.innerText.includes('成都') && !document.body.innerText.includes('海口'), { timeout: 5000 })
+          .catch(error => { throw new Error(`${name}: authoritative destination rows did not replace the preview`, { cause: error }); });
       } finally { await context.close(); }
     }
     console.log('PASS: desktop/mobile early real rows, no empty handoff, authoritative replacement, and 4 fallback paths');

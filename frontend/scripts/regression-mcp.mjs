@@ -34,9 +34,18 @@ async function start() {
   const { z } = require('zod/v4');
   const server = new McpServer({ name: 'flight-regression', version: '1.0.0' });
   let dispatching = false;
-  async function gh(args) {
+  async function gh(args, { dispatch = false } = {}) {
     try {
-      const { stdout } = await launch('gh', args, { timeout: 15000, maxBuffer: 256_000, env: { ...process.env, GH_PROMPT_DISABLED: '1' } });
+      const env = { ...process.env, GH_PROMPT_DISABLED: '1' };
+      const account = process.env.FLIGHT_REGRESSION_GH_USER;
+      if (dispatch && account) {
+        if (!/^[a-z0-9][a-z0-9-]{0,38}$/i.test(account)) throw new Error('Invalid GitHub account');
+        const { stdout } = await launch('gh', ['auth', 'token', '--hostname', 'github.com', '--user', account],
+          { timeout: 5000, maxBuffer: 4096, env });
+        if (!stdout.trim()) throw new Error('GitHub account is not logged in');
+        env.GH_TOKEN = stdout.trim();
+      }
+      const { stdout } = await launch('gh', args, { timeout: 15000, maxBuffer: 256_000, env });
       return stdout;
     } catch { throw new Error('GitHub CLI request failed; verify access and workflow status before retrying'); }
   }
@@ -48,7 +57,7 @@ async function start() {
     if (dispatching) throw new Error('A dispatch is already in progress');
     dispatching = true;
     try {
-      const runId = parseRunId(await gh(dispatchArgs(suite)));
+      const runId = parseRunId(await gh(dispatchArgs(suite), { dispatch: true }));
       return output({ runId, suite, url: `https://github.com/${repo}/actions/runs/${runId}` });
     } finally { dispatching = false; }
   });
