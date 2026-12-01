@@ -1,0 +1,23 @@
+const browserSuites = Object.freeze([
+  ['account', 'smoke-account.cjs'],
+  ['destination-preview', 'smoke-default-preview.cjs'],
+  ['guide', 'smoke-guide.cjs'],
+  ['search-performance', 'smoke-search-speed.cjs'],
+  ['trip-assistant-ui', 'smoke-trip-agent.cjs'],
+  ['user-management', 'smoke-user-management.cjs'],
+]);
+
+function assertDisposableDatabase(input) {
+  const url = new URL(input);
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.hostname !== '127.0.0.1'
+    || url.pathname !== '/flight_regression_test' || url.search || url.hash) {
+    throw new Error('Use a dedicated local PostgreSQL database named flight_regression_test on 127.0.0.1');
+  }
+  return url.href;
+}
+
+function stepStatus(result) {
+  return result ? (result.status === 0 ? 'passed' : 'failed') : 'not_run';
+}
+
+module.exports = { browserSuites, assertDisposableDatabase, stepStatus };
