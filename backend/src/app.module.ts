@@ -19,6 +19,7 @@ import { winstonConfig } from './config/logger.config';
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: '.env',
+      ignoreEnvFile: process.env.NODE_ENV === 'test',
     }),
 
     // Winston 日志模块
