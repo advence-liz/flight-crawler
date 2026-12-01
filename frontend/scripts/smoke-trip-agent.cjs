@@ -1,0 +1,177 @@
+// Build both apps first. Use a local provider fixture and in-memory SQLite; never use real credentials.
+const assert = require('node:assert/strict');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
+const { createRequire } = require('node:module');
+const { resolve } = require('node:path');
+const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
+const puppeteer = backend('puppeteer');
+
+(async () => {
+  const { preview } = await import('vite');
+  const { NestFactory } = backend('@nestjs/core');
+  const { UnauthorizedException } = backend('@nestjs/common');
+  const { DataSource } = backend('typeorm');
+  const day = offset => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+  const criteria = {
+    origin: '上海浦东', destination: '长沙', startDate: day(3), endDate: day(5), card: '666', maxTransfers: 0,
+    maxLeaveDays: null, minStayHours: null, maxStayHours: null, departureWeekday: null, arrivalWeekday: null,
+    departAfter: null, arriveBefore: null, unresolved: [],
+  };
+  const requests = [];
+  const provider = createServer(async (req, res) => {
+    try {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const input = JSON.parse(body);
+      requests.push(input);
+      assert.equal(req.url, '/chat/completions');
+      assert.equal(input.tools[0].function.name, 'search_round_trips');
+      assert.equal(input.max_tokens, 4096);
+      assert.deepEqual(input.thinking, { type: 'disabled' });
+      const args = requests.length === 1 ? criteria : { ...criteria, returnDepartAfter: '14:00' };
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ id: 'fixture', model: 'deepseek-flash', usage: { prompt_tokens: 41, completion_tokens: 13, total_tokens: 54 }, choices: [{ index: 0, finish_reason: 'tool_calls',
+        message: { role: 'assistant', content: null, tool_calls: [{ id: 'flight-search', type: 'function',
+          function: { name: 'search_round_trips', arguments: JSON.stringify(args) } }] } }] }));
+    } catch (err) {
+      res.writeHead(400).end(String(err));
+    }
+  }).listen(0, '127.0.0.1');
+  let app, web, browser;
+  try {
+    await once(provider, 'listening');
+    Object.assign(process.env, { NODE_ENV: 'test', DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false',
+      SITE_AUTH_ENABLED: 'true', TRIP_AI_ENABLED: 'true', DEEPSEEK_API_KEY: 'fixture', DEEPSEEK_MODEL: 'deepseek-flash',
+      DEEPSEEK_BASE_URL: `http://127.0.0.1:${provider.address().port}`, RENDER: '' });
+    const { AppModule } = backend('./dist/app.module');
+    const { SiteAuthService } = backend('./dist/modules/route/site-auth.service');
+    const { DeepSeekTripModel } = backend('./dist/modules/route/deepseek-trip-model');
+    const { FlightMcpQuota } = backend('./dist/modules/route/flight-mcp-quota');
+    const { Flight } = backend('./dist/modules/flight/entities/flight.entity');
+    app = await NestFactory.create(AppModule, { logger: false });
+    app.setGlobalPrefix('api');
+    process.env.FLIGHT_MCP_QUOTA_DATABASE_URL = 'fixture';
+    const store = app.get(FlightMcpQuota);
+    let saved;
+    store.readTripSettings = async () => saved;
+    store.saveTripSettings = async (patch, defaults) => (saved = { ...(saved ?? defaults), ...patch });
+    let budgetLimit = 5_000_000_000;
+    const model = app.get(DeepSeekTripModel);
+    model.usage = async () => ({ date: day(0), limitNanoCny: budgetLimit, accountedNanoCny: 42_000_000, estimatedNanoCny: 20_000_000 });
+    model.setDailyLimit = async value => { budgetLimit = value; };
+    let reservedLimit;
+    store.reserveChat = async (_id, limit) => { reservedLimit = limit; return false; };
+    app.get(SiteAuthService).user = async req => {
+      const cookie = req.headers.cookie;
+      if (cookie !== 'trip-smoke=admin' && cookie !== 'trip-smoke=member') throw new UnauthorizedException();
+      return { id: 'fixture', name: 'Fixture', email: 'fixture@example.test', hasToken: false, isAdmin: cookie === 'trip-smoke=admin' };
+    };
+    await app.listen(0, '127.0.0.1');
+    const flights = app.get(DataSource).getRepository(Flight);
+    await flights.insert([
+      { flightNo: 'HU1001', origin: '上海浦东', destination: '长沙', date: day(3) },
+      { flightNo: 'HU1002', origin: '长沙', destination: '上海浦东', date: day(5) },
+    ].map(({ date, ...flight }) => ({ ...flight, departureTime: new Date(`${date}T15:00:00Z`),
+      arrivalTime: new Date(`${date}T17:00:00Z`), crawledAt: new Date(), cardType: '666权益卡航班', has666Card: true })));
+    web = await preview({ root: resolve(__dirname, '..'), preview: { host: '127.0.0.1', port: 0,
+      proxy: { '/api': { target: await app.getUrl() } } } });
+    const origin = `http://127.0.0.1:${web.httpServer.address().port}`;
+    assert.equal((await fetch(`${origin}/api/routes/ai-trip/chat`, { method: 'POST' })).status, 401);
+    browser = await puppeteer.launch({ headless: 'new', executablePath: process.env.PUPPETEER_EXECUTABLE_PATH });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(12_000);
+    await page.setCookie({ name: 'trip-smoke', value: 'admin', url: origin });
+    await page.goto(`${origin}/#/guide`, { waitUntil: 'domcontentloaded' });
+    const clickButton = text => page.waitForFunction(label => {
+      const button = [...document.querySelectorAll('button')].find(el => el.offsetWidth && !el.disabled &&
+        el.textContent.trim().replace(/\s/g, '') === label.replace(/\s/g, ''));
+      if (!button) return false;
+      button.click();
+      return true;
+    }, {}, text);
+    const visible = text => page.waitForFunction(label => document.body.innerText.includes(label), {}, text);
+    const send = async text => {
+      const selector = 'textarea[placeholder="说说你想怎么飞"]';
+      await page.waitForSelector(`${selector}:not([disabled])`);
+      await page.type(selector, text);
+      await page.keyboard.press('Enter');
+    };
+    await clickButton('行程助手');
+    await send(`上海浦东到长沙，${day(3)} 到 ${day(5)}，666卡`);
+    await visible('找到 1 个符合条件的方案：长沙');
+    await page.click('[role=log] details summary');
+    await visible('HU1001');
+    await visible('HU1002');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await clickButton('行程助手');
+    await visible('找到 1 个符合条件的方案：长沙');
+    await page.click('[role=log] details summary');
+    await visible('HU1002');
+    assert.equal(requests.length, 1, 'restore must not call the model');
+    await send('返程14点以后');
+    await page.waitForFunction(() => document.querySelectorAll('[role=log] details summary').length >= 4);
+    await page.evaluate(() => document.querySelectorAll('[role=log] details summary')[3].click());
+    await visible('返程 14:00 后起飞');
+    assert.equal(requests.length, 2);
+    assert.match(requests[1].messages[0].content, /上一轮已执行条件.*"card":"666"/);
+    assert.equal(requests[1].messages.at(-1).content, '返程14点以后');
+    await clickButton('新对话');
+    await page.waitForFunction(() => !document.querySelector('[role=log] details'));
+    const settingsUrl = `${origin}/api/admin/ai-settings`;
+    assert.equal((await fetch(settingsUrl)).status, 401);
+    for (const method of ['GET', 'PATCH']) {
+      assert.equal((await fetch(settingsUrl, { method, headers: { cookie: 'trip-smoke=member' } })).status, 403);
+    }
+    await page.goto(`${origin}/#/ai-settings`, { waitUntil: 'domcontentloaded' });
+    await visible('当前 10 次／人');
+    const usageUrl = `${origin}/api/routes/ai-trip/usage`;
+    const budgetPatch = (cookie, dailyLimitCny) => fetch(usageUrl, { method: 'PATCH',
+      headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ dailyLimitCny }) });
+    assert.equal((await budgetPatch('trip-smoke=member', '0')).status, 403);
+    assert.equal((await budgetPatch('trip-smoke=admin', '0.001')).status, 400);
+    assert.equal(budgetLimit, 5_000_000_000);
+    const budget = 'input[aria-label="全站每日金额上限"]';
+    await page.waitForSelector(budget);
+    await page.focus(budget);
+    await page.$eval(budget, input => input.select());
+    await page.keyboard.press('Backspace');
+    await page.type(budget, '3.25');
+    await clickButton('保存预算');
+    await visible('上限 ¥3.25');
+    assert.equal(budgetLimit, 3_250_000_000);
+    const quota = 'input[aria-label="普通账号每日对话上限"]';
+    await page.focus(quota);
+    await page.$eval(quota, input => input.select());
+    await page.keyboard.press('Backspace');
+    await page.type(quota, '7');
+    await page.waitForFunction(selector => document.querySelector(selector)?.value === '7', {}, quota);
+    await clickButton('保存额度');
+    await visible('当前 7 次／人');
+    const member = await fetch(`${origin}/api/routes/ai-trip/chat`, { method: 'POST', headers: { cookie: 'trip-smoke=member' } });
+    assert.equal(member.status, 429);
+    assert.equal(reservedLimit, 7);
+    await page.waitForFunction(() => {
+      const toggle = document.querySelector('[role=switch][aria-label="网站行程助手"]');
+      if (!toggle || toggle.disabled) return false;
+      toggle.click();
+      return true;
+    });
+    await page.waitForSelector('[role=switch][aria-label="网站行程助手"][aria-checked=false]');
+    const paused = await fetch(`${origin}/api/routes/ai-trip/chat`, { method: 'POST', headers: { cookie: 'trip-smoke=admin' } });
+    assert.equal(paused.status, 503);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[role=switch][aria-label="网站行程助手"][aria-checked=false]');
+    await visible('当前 7 次／人');
+    await visible('上限 ¥3.25');
+    await visible('已计入 ¥0.0420');
+    assert.equal(requests.length, 2, 'admin settings and inspection do not call the model');
+    console.log('PASS admin-only settings → change quota and pause immediately → reload');
+    console.log('PASS browser useChat → NestJS → LangChain tool call → SQLite → flight cards and follow-up');
+  } finally {
+    await browser?.close();
+    await web?.close();
+    await app?.close();
+    provider.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

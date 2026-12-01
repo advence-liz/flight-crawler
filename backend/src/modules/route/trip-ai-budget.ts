@@ -34,6 +34,10 @@ export class TripAiBudget {
     return this.access(() => this.ledger.summary(databaseUrl));
   }
 
+  setDailyLimit(databaseUrl: string, limitNanoCny: number) {
+    return this.access(() => this.ledger.setDailyLimit(databaseUrl, limitNanoCny));
+  }
+
   async probe(databaseUrl: string) {
     const start = performance.now();
     try {

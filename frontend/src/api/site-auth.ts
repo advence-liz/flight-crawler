@@ -1,4 +1,4 @@
-import type { TripAgentReply, TripChatMessage, TripSearchCriteria } from './ai-trip';
+import type { TripAgentReply } from './ai-trip';
 
 export type LoginOptions = { email: boolean; github: boolean; google: boolean };
 export type SiteAccount = { name: string; email: string; hasToken: boolean; isAdmin: boolean; mcpEnabled: boolean };
@@ -8,9 +8,10 @@ export class SiteRequestError extends Error {
 }
 
 // Account authentication is same-origin so browsers accept the HttpOnly session cookie.
-async function request<T>(path: string, method = 'GET', data?: object, timeout = 15_000): Promise<T> {
+async function request<T>(path: string, method = 'GET', data?: object, timeout = 15_000, signal?: AbortSignal): Promise<T> {
+  const timeoutSignal = AbortSignal.timeout(timeout);
   const response = await fetch(`/api${path}`, { method, credentials: 'same-origin', cache: 'no-store',
-    signal: AbortSignal.timeout(timeout), ...(data !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) });
+    signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal, ...(data !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) });
   if (response.status === 204) return undefined as T;
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new SiteRequestError(response.status, typeof result.message === 'string' ? result.message : '请求失败');
@@ -27,5 +28,20 @@ export const beginSocialLogin = (provider: 'github' | 'google') => {
 export const signOutSite = () => request('/auth/sign-out', 'POST', {});
 export const issueOwnMcpToken = () => request<{ token: string }>('/account/mcp/token', 'POST', {});
 export const revokeOwnMcpToken = () => request<void>('/account/mcp/token', 'DELETE');
-export const chatAsSiteUser = (messages: TripChatMessage[], previous?: TripSearchCriteria) =>
-  request<TripAgentReply>('/routes/ai-trip/chat', 'POST', { messages, previous }, 55_000);
+export type TripConversationTurn = { message: { id: string; text: string }; reply: TripAgentReply };
+const tripConversation = '/routes/ai-trip/conversation';
+export const getTripConversation = (signal?: AbortSignal) =>
+  request<{ turns: TripConversationTurn[] }>(tripConversation, 'GET', undefined, 15_000, signal);
+export const sendTripMessage = (message: TripConversationTurn['message'], signal?: AbortSignal) =>
+  request<TripConversationTurn>(tripConversation, 'POST', message, 65_000, signal);
+export const resetTripConversation = () => request<void>(tripConversation, 'DELETE');
+
+export type AiSettings = { chat: boolean; dailyMessages: number; tracing: boolean; prompt: boolean; credentialsConfigured: boolean; source: 'database' | 'defaults' };
+export const getAiSettings = (signal?: AbortSignal) => request<AiSettings>('/admin/ai-settings', 'GET', undefined, 15_000, signal);
+export const updateAiSettings = (patch: Partial<Pick<AiSettings, 'chat' | 'dailyMessages' | 'tracing' | 'prompt'>>) =>
+  request<AiSettings>('/admin/ai-settings', 'PATCH', patch);
+export type AiUsage = { date: string; limitNanoCny: number; accountedNanoCny: number; estimatedNanoCny: number };
+export const getAiUsage = (signal?: AbortSignal) => request<AiUsage>('/routes/ai-trip/usage', 'GET', undefined, 15_000, signal);
+
+export const updateAiBudget = (dailyLimitCny: string) =>
+  request<void>('/routes/ai-trip/usage', 'PATCH', { dailyLimitCny });

@@ -6,7 +6,7 @@ import { BUDGET_MODEL, dailyLimitNanoCny, MAX_ATTEMPT_NANO_CNY, TARIFF_VERSION, 
 type Channel = 'chat' | 'interpret';
 type Reservation = { id: string; startedAt: Date };
 const BEIJING_DAY = "(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date";
-type Operation = 'schema' | 'reserve' | 'settle' | 'mark-unknown' | 'summary';
+type Operation = 'schema' | 'reserve' | 'settle' | 'mark-unknown' | 'summary' | 'set-limit';
 
 export class TripAiLedgerError extends Error {
   constructor(operation: Operation, phase: 'connect' | 'query' | 'config', error: unknown, elapsedMs: number) {
@@ -25,6 +25,11 @@ export class TripAiLedgerError extends Error {
 // serializes first startup across app instances. One implicit SQL transaction.
 const SCHEMA = `
   SELECT pg_advisory_xact_lock(1050901, 1);
+  CREATE TABLE IF NOT EXISTS trip_ai_settings (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    limit_nano_cny bigint CHECK (limit_nano_cny BETWEEN 0 AND 9007199250000000 AND limit_nano_cny % 10000000 = 0)
+  );
+  INSERT INTO trip_ai_settings (singleton) VALUES (true) ON CONFLICT DO NOTHING;
   CREATE TABLE IF NOT EXISTS trip_ai_days (
     day date PRIMARY KEY,
     accounted_nano_cny bigint NOT NULL CHECK (accounted_nano_cny >= 0)
@@ -98,17 +103,18 @@ export class TripAiLedger implements OnModuleDestroy {
 
   async reserve(connectionString: string, channel: Channel): Promise<Reservation | null> {
     const limit = this.configuredLimit('reserve');
-    if (limit < MAX_ATTEMPT_NANO_CNY) return null;
     const pool = await this.connect(connectionString);
     // The upsert rechecks the cap under a row lock; the attempt is inserted only
     // if the allocation succeeded. Both effects commit before the model call.
     const result = await this.query<Reservation>(pool, 'reserve', `
-      WITH allocation AS (
+      WITH settings AS MATERIALIZED (
+        SELECT COALESCE(limit_nano_cny, $2::bigint) AS cap FROM trip_ai_settings WHERE singleton FOR SHARE
+      ), allocation AS (
         INSERT INTO trip_ai_days (day, accounted_nano_cny)
-        VALUES (${BEIJING_DAY}, $1::bigint)
+        SELECT ${BEIJING_DAY}, $1::bigint FROM settings WHERE $1::bigint <= cap
         ON CONFLICT (day) DO UPDATE
           SET accounted_nano_cny = trip_ai_days.accounted_nano_cny + EXCLUDED.accounted_nano_cny
-          WHERE trip_ai_days.accounted_nano_cny + EXCLUDED.accounted_nano_cny <= $2::bigint
+          WHERE trip_ai_days.accounted_nano_cny + EXCLUDED.accounted_nano_cny <= (SELECT cap FROM settings)
         RETURNING day
       )
       INSERT INTO trip_ai_attempts (id, budget_day, started_at, channel, model, tariff_version, state, reserved_nano_cny)
@@ -141,13 +147,20 @@ export class TripAiLedger implements OnModuleDestroy {
       WHERE id = $1 AND state = 'pending'`, [id]);
   }
 
+  async setDailyLimit(connectionString: string, limitNanoCny: number) {
+    const pool = await this.connect(connectionString);
+    await this.query(pool, 'set-limit', `INSERT INTO trip_ai_settings (singleton, limit_nano_cny) VALUES (true, $1)
+      ON CONFLICT (singleton) DO UPDATE SET limit_nano_cny = EXCLUDED.limit_nano_cny`, [limitNanoCny]);
+  }
+
   async summary(connectionString: string) {
     const limitNanoCny = this.configuredLimit('summary');
     const pool = await this.connect(connectionString);
     const { rows: [row] } = await this.query<{
-      date: string; accounted: string; estimated: string; pending: number; unknown: number; settled: number;
+      date: string; cap: string; accounted: string; estimated: string; pending: number; unknown: number; settled: number;
     }>(pool, 'summary', `
       SELECT ${BEIJING_DAY}::text AS date,
+        COALESCE((SELECT limit_nano_cny FROM trip_ai_settings WHERE singleton), $1::bigint) AS cap,
         COALESCE((SELECT accounted_nano_cny FROM trip_ai_days WHERE day = ${BEIJING_DAY}), 0) AS accounted,
         COALESCE(SUM(estimated_nano_cny), 0) AS estimated,
         COUNT(*) FILTER (WHERE state = 'pending' AND started_at > statement_timestamp() - INTERVAL '1 minute')::int AS pending,
@@ -155,8 +168,8 @@ export class TripAiLedger implements OnModuleDestroy {
           (state = 'pending' AND started_at <= statement_timestamp() - INTERVAL '1 minute'))::int AS unknown,
         COUNT(*) FILTER (WHERE state = 'settled')::int AS settled
       FROM trip_ai_attempts WHERE budget_day = ${BEIJING_DAY}
-    `);
-    return { date: row.date, limitNanoCny, accountedNanoCny: Number(row.accounted),
+    `, [limitNanoCny]);
+    return { date: row.date, limitNanoCny: Number(row.cap), accountedNanoCny: Number(row.accounted),
       estimatedNanoCny: Number(row.estimated), pendingAttempts: row.pending, unknownAttempts: row.unknown, settledAttempts: row.settled };
   }
 }
