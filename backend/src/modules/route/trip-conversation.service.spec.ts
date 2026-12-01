@@ -23,16 +23,20 @@ it('restores completed turns by account, deduplicates, preserves criteria and cl
     expect(reserve).toHaveBeenCalledTimes(1);
     await expect(service.read(id)).resolves.toEqual({ turns: [first] });
     await expect(service.read(other)).resolves.toEqual({ turns: [] });
+    const firstTrace = chat.mock.calls[0][1];
+    expect(firstTrace).toEqual({ sessionId: expect.stringMatching(/^[a-f0-9-]{36}$/), turn: 1 });
     await service.send(id, { id: 'turn-2', text: '返程晚一点' }, reserve);
     expect(chat).toHaveBeenLastCalledWith({ previous: criteria, messages: [
       { role: 'user', content: message.text }, { role: 'assistant', content: '找到长沙' }, { role: 'user', content: '返程晚一点' },
-    ] });
+    ] }, { ...firstTrace, turn: 2 });
     await service.send(other, message, reserve);
+    expect(chat.mock.calls[2][1].sessionId).not.toBe(firstTrace.sessionId);
     await service.reset(id);
     await expect(service.read(id)).resolves.toEqual({ turns: [] });
     await expect(service.read(other)).resolves.toMatchObject({ turns: [{ message }] });
     await service.send(id, message, reserve);
-    expect(chat).toHaveBeenLastCalledWith({ previous: undefined, messages: [{ role: 'user', content: message.text }] });
+    expect(chat).toHaveBeenLastCalledWith({ previous: undefined, messages: [{ role: 'user', content: message.text }] }, { sessionId: expect.any(String), turn: 1 });
+    expect(chat.mock.calls[3][1].sessionId).not.toBe(firstTrace.sessionId);
   } finally {
     await service.onModuleDestroy();
   }
@@ -41,13 +45,15 @@ it('restores completed turns by account, deduplicates, preserves criteria and cl
 (database ? it : it.skip)('restores a PostgreSQL checkpoint in a new service instance', async () => {
   const prior = process.env.TRIP_CHAT_DATABASE_URL;
   process.env.TRIP_CHAT_DATABASE_URL = database!;
-  const { service } = setup();
+  const { service, chat } = setup();
   const next = setup();
   const account = randomUUID();
   try {
     const saved = await service.send(account, message, async () => {});
     await expect(next.service.read(account)).resolves.toEqual({ turns: [saved] });
     expect(next.chat).not.toHaveBeenCalled();
+    await next.service.send(account, { id: 'turn-2', text: '返程晚一点' }, async () => {});
+    expect(next.chat.mock.calls[0][1]).toEqual({ ...chat.mock.calls[0][1], turn: 2 });
     await next.service.reset(account);
     await expect(service.read(account)).resolves.toEqual({ turns: [] });
   } finally {

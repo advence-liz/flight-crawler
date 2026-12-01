@@ -97,7 +97,7 @@ export default function AiSettingsPage() {
       </Card>
       <Card title="链路观测" extra={<Switch aria-label="链路观测" checked={settings.tracing}
         disabled={pending || (!settings.credentialsConfigured && !settings.tracing)} onChange={value => void change({ tracing: value })} />}>
-        记录模型与航班查询的耗时、错误状态及 token 用量。不上传对话原文、查询条件或用户身份。
+        记录模型与航班查询的耗时、用量、执行结果和失败阶段。用随机会话标识归组多轮请求；不上传对话原文、查询条件或用户身份。
       </Card>
       <Card title="远端 System Prompt" extra={<Switch aria-label="远端 System Prompt" checked={settings.prompt}
         disabled={pending || (!settings.credentialsConfigured && !settings.prompt)} onChange={value => void change({ prompt: value })} />}>

@@ -57,10 +57,14 @@ debug-screenshots/
 debug-screenshots-view/
 debug-*.png
 .deploy.pid
-# Keep local Claude configuration and worktrees private; track only the project runbook.
+# Keep local Claude configuration, downloaded skills, and worktrees private.
 /.claude/*
 !/.claude/skills/
 /.claude/skills/*
 !/.claude/skills/flight-crawler-ops/
-/.claude/skills/flight-crawler-ops/*
-!/.claude/skills/flight-crawler-ops/SKILL.md
+!/.claude/skills/flight-crawler-release/
+!/.claude/skills/flight-crawler-db/
+!/.claude/skills/flight-crawler-data/
+!/.claude/skills/flight-crawler-ai-logs/
+/.claude/skills/*/*
+!/.claude/skills/flight-crawler-*/SKILL.md
