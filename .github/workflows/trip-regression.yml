@@ -1,0 +1,70 @@
+name: Trip regression
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: production-trip-regression
+  cancel-in-progress: false
+jobs:
+  trip:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      id-token: write
+    steps:
+      - name: Verify the production trip journey
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const endpoint = 'https://flight-crawler-frontend.onrender.com/api/routes/ai-trip/regression';
+          const tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          tokenUrl.searchParams.set('audience', 'flight-crawler:trip-regression');
+          const tokenReply = await fetch(tokenUrl, { headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` }, signal: AbortSignal.timeout(10000) });
+          assert(tokenReply.ok, `OIDC token issuance: HTTP ${tokenReply.status}`);
+          const token = (await tokenReply.json()).value;
+          assert(typeof token === 'string' && token.length > 0, 'Missing OIDC token');
+          console.log(`::add-mask::${token}`);
+          const guest = await fetch(endpoint, { redirect: 'error', signal: AbortSignal.timeout(12000) });
+          assert.equal(guest.status, 401, 'unauthenticated regression requests must be rejected');
+          const site = await fetch(endpoint.replace(/regression$/, 'conversation'), { headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(12000) });
+          assert.equal(site.status, 401, 'regression identity must not authenticate as a website user');
+          const request = async (method, path = '') => {
+            const time = performance.now();
+            const res = await fetch(endpoint + path, { method, headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(65000) });
+            console.log(`${method} ${path || '/'}: HTTP ${res.status} (${Math.round(performance.now() - time)} ms)`);
+            assert(res.ok, `${method} ${path || '/'} failed (HTTP ${res.status})`);
+            return res.status === 204 ? undefined : res.json();
+          };
+          const verifySearch = (reply, step) => {
+            assert(reply.criteria, `${step}: no executed search criteria`);
+            assert(['full', 'partial'].includes(reply.coverage), `${step}: snapshot unavailable`);
+            assert(reply.results?.length > 0, `${step}: no flight cards`);
+            assert(reply.results.every(r => r.outboundSegments === 1 && typeof r.returnDeparture === 'string'), `${step}: invalid cards`);
+          };
+          try {
+            assert.deepEqual((await request('GET')).turns, [], 'run must start with an isolated conversation');
+            const first = await request('POST', '/first');
+            verifySearch(first, 'first');
+            assert.equal(first.criteria.card, '666');
+            const before = await request('GET');
+            assert.deepEqual(before.turns, ['first']);
+            const follow = await request('POST', '/follow-up');
+            verifySearch(follow, 'follow-up');
+            for (const key of ['origin', 'destination', 'startDate', 'endDate', 'maxTransfers', 'card']) {
+              assert.equal(follow.criteria[key], first.criteria[key], `follow-up lost ${key}`);
+            }
+            assert.equal(follow.criteria.returnDepartAfter, '14:00');
+            assert(follow.results.every(r => r.returnDeparture.slice(11, 16) >= '14:00'), 'return cards violate the requested time');
+            const after = await request('GET');
+            assert.deepEqual(after.turns, ['first', 'follow-up']);
+            assert.match(after.sessionId, /^[a-f0-9-]{36}$/);
+            assert.equal(after.sessionId, before.sessionId);
+            console.log(`TRIP_TRACE_SESSION=${after.sessionId}`);
+            console.log(`verified: first=${first.results.length} cards; follow-up=${follow.results.length} cards; history=2 turns`);
+          } finally {
+            await request('DELETE');
+            assert.deepEqual((await request('GET')).turns, [], 'test conversation was not removed');
+          }
+          JS
