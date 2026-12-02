@@ -18,6 +18,10 @@ const puppeteer = backend('puppeteer');
     maxLeaveDays: null, minStayHours: null, maxStayHours: null, departureWeekday: null, arrivalWeekday: null,
     departAfter: null, arriveBefore: null, unresolved: [],
   };
+  const labCriteria = { ...criteria, destination: null,
+    startDate: new Date(Date.now() + 8 * 3600000 + 86400000).toISOString().slice(0, 10),
+    endDate: new Date(Date.now() + 8 * 3600000 + 8 * 86400000).toISOString().slice(0, 10),
+    returnDepartAfter: null };
   const requests = [];
   const provider = createServer(async (req, res) => {
     try {
@@ -29,7 +33,7 @@ const puppeteer = backend('puppeteer');
       assert.equal(input.tools[0].function.name, 'search_round_trips');
       assert.equal(input.max_tokens, 4096);
       assert.deepEqual(input.thinking, { type: 'disabled' });
-      const args = requests.length === 1 ? criteria : { ...criteria, returnDepartAfter: '14:00' };
+      const args = requests.length === 1 ? criteria : requests.length === 2 ? { ...criteria, returnDepartAfter: '14:00' } : labCriteria;
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ id: 'fixture', model: 'deepseek-flash', usage: { prompt_tokens: 41, completion_tokens: 13, total_tokens: 54 }, choices: [{ index: 0, finish_reason: 'tool_calls',
         message: { role: 'assistant', content: null, tool_calls: [{ id: 'flight-search', type: 'function',
@@ -118,6 +122,31 @@ const puppeteer = backend('puppeteer');
     assert.equal(requests[1].messages.at(-1).content, '返程14点以后');
     await clickButton('新对话');
     await page.waitForFunction(() => !document.querySelector('[role=log] details'));
+    const labUrl = `${origin}/api/routes/trip-lab/graph`;
+    assert.equal((await fetch(labUrl, { method: 'POST' })).status, 401);
+    assert.equal((await fetch(labUrl, { method: 'POST', headers: { cookie: 'trip-smoke=member' } })).status, 403);
+    const memberContext = await browser.createIncognitoBrowserContext();
+    try {
+      const memberPage = await memberContext.newPage();
+      await memberPage.setCookie({ name: 'trip-smoke', value: 'member', url: origin });
+      await memberPage.goto(`${origin}/#/trip-lab`, { waitUntil: 'domcontentloaded' });
+      await memberPage.waitForFunction(() => location.hash === '#/destination');
+      assert.equal(await memberPage.evaluate(() => document.querySelector('main').innerText.includes('行程对照实验')
+        || [...document.querySelectorAll('header [role="menuitem"]')].some(item => item.textContent.includes('行程对照实验'))), false);
+    } finally { await memberContext.close(); }
+    await page.goto(`${origin}/#/trip-lab`, { waitUntil: 'domcontentloaded' });
+    await clickButton('只跑 LangGraph');
+    await visible('规则排序');
+    await visible('HU1002');
+    assert.equal(requests.length, 2, 'rules-only comparison must not call the model');
+    await clickButton('运行对照（会调用模型）');
+    await visible('条件与快照一致 · 共同目的地 1 个 · 目的地及顺序相同');
+    assert.equal(requests.length, 3, 'one AI comparison calls the model once');
+    assert.match(requests[2].messages.at(-1).content, /整趟旅行范围.*666权益卡/);
+    const timings = await page.evaluate(() => document.body.innerText.match(/请求往返 \d+ ms/g));
+    assert.equal(timings?.length, 2);
+    console.log(`PASS trip lab: same constraints/snapshot, 1 shared destination, no model for graph; ${timings.join(' / ')} (model fixture)`);
+    const requestsBeforeSettings = requests.length;
     const settingsUrl = `${origin}/api/admin/ai-settings`;
     assert.equal((await fetch(settingsUrl)).status, 401);
     for (const method of ['GET', 'PATCH']) {
@@ -165,7 +194,7 @@ const puppeteer = backend('puppeteer');
     await visible('当前 7 次／人');
     await visible('上限 ¥3.25');
     await visible('已计入 ¥0.0420');
-    assert.equal(requests.length, 2, 'admin settings and inspection do not call the model');
+    assert.equal(requests.length, requestsBeforeSettings, 'admin settings and inspection do not call the model');
     console.log('PASS admin-only settings → change quota and pause immediately → reload');
     console.log('PASS browser useChat → NestJS → LangChain tool call → SQLite → flight cards and follow-up');
   } finally {

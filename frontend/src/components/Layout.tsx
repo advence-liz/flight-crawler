@@ -42,6 +42,7 @@ function Layout() {
     { key: '/flight-map', icon: <GlobalOutlined />, label: '航线地图' },
     { key: '/route-planner', icon: <AimOutlined />, label: '行程规划' },
     { key: '/guide', icon: <BookOutlined />, label: '使用指南' },
+    { key: '/trip-lab', icon: <AimOutlined />, label: '行程对照实验', adminOnly: true },
     { key: '/ai-settings', icon: <SettingOutlined />, label: 'AI 设置', adminOnly: true },
     { key: '/user-management', icon: <TeamOutlined />, label: '用户管理', adminOnly: true },
     { key: '/flight-management', icon: <UnorderedListOutlined />, label: '航班管理', adminOnly: true },
