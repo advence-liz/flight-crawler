@@ -1,4 +1,4 @@
-import type { TripAgentReply } from './ai-trip';
+import type { AiTripResults, TripAgentReply, TripSearchCriteria } from './ai-trip';
 
 export type LoginOptions = { email: boolean; github: boolean; google: boolean };
 export type SiteAccount = { name: string; email: string; hasToken: boolean; isAdmin: boolean; mcpEnabled: boolean };
@@ -35,6 +35,15 @@ export const getTripConversation = (signal?: AbortSignal) =>
 export const sendTripMessage = (message: TripConversationTurn['message'], signal?: AbortSignal) =>
   request<TripConversationTurn>(tripConversation, 'POST', message, 65_000, signal);
 export const resetTripConversation = () => request<void>(tripConversation, 'DELETE');
+
+
+export type TripLabInput = Pick<TripSearchCriteria, 'origin' | 'destination' | 'startDate' | 'endDate' | 'card' | 'maxTransfers' | 'returnDepartAfter'>;
+export type TripLabGraph = { outcome: 'matches' | 'no_matches' | 'outside_coverage'; criteria: TripSearchCriteria;
+  results: AiTripResults; steps: string[]; durationMs: number };
+export const runGraphTripLab = (input: TripLabInput, signal: AbortSignal) =>
+  request<TripLabGraph>('/routes/trip-lab/graph', 'POST', input, 65_000, signal);
+export const runAiTripLab = (prompt: string, signal: AbortSignal) =>
+  request<TripAgentReply>('/routes/ai-trip/chat', 'POST', { messages: [{ role: 'user', content: prompt }] }, 65_000, signal);
 
 export type AiSettings = { chat: boolean; dailyMessages: number; tracing: boolean; prompt: boolean; credentialsConfigured: boolean; source: 'database' | 'defaults' };
 export const getAiSettings = (signal?: AbortSignal) => request<AiSettings>('/admin/ai-settings', 'GET', undefined, 15_000, signal);
