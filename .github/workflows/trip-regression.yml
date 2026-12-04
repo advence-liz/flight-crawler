@@ -34,6 +34,9 @@ jobs:
             const time = performance.now();
             const res = await fetch(endpoint + path, { method, headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(65000) });
             console.log(`${method} ${path || '/'}: HTTP ${res.status} (${Math.round(performance.now() - time)} ms)`);
+            if (path === '/first' && res.status === 422) {
+              throw new Error('No usable regression fixture in the current snapshot; no model turn was sent');
+            }
             assert(res.ok, `${method} ${path || '/'} failed (HTTP ${res.status})`);
             return res.status === 204 ? undefined : res.json();
           };
