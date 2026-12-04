@@ -1,6 +1,14 @@
 name: Trip regression
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Production trip journey to verify
+        type: choice
+        default: late-return
+        options:
+          - late-return
+          - dates
 permissions: {}
 concurrency:
   group: production-trip-regression
@@ -15,9 +23,15 @@ jobs:
     steps:
       - name: Verify the production trip journey
         shell: bash
+        env:
+          TRIP_REGRESSION_SUITE: ${{ inputs.suite }}
         run: |
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
+          const suite = process.env.TRIP_REGRESSION_SUITE || 'late-return';
+          assert(['late-return', 'dates'].includes(suite), 'Unknown regression suite');
+          const dates = suite === 'dates';
+          const [firstStep, followStep] = dates ? ['weekend', 'relative-date'] : ['first', 'follow-up'];
           const endpoint = 'https://flight-crawler-frontend.onrender.com/api/routes/ai-trip/regression';
           const tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
           tokenUrl.searchParams.set('audience', 'flight-crawler:trip-regression');
@@ -34,8 +48,8 @@ jobs:
             const time = performance.now();
             const res = await fetch(endpoint + path, { method, headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(65000) });
             console.log(`${method} ${path || '/'}: HTTP ${res.status} (${Math.round(performance.now() - time)} ms)`);
-            if (path === '/first' && res.status === 422) {
-              throw new Error('No usable regression fixture in the current snapshot; no model turn was sent');
+            if (res.status === 422) {
+              throw new Error(`No usable flight fixture for ${path}; no model turn was sent for this step`);
             }
             assert(res.ok, `${method} ${path || '/'} failed (HTTP ${res.status})`);
             return res.status === 204 ? undefined : res.json();
@@ -48,24 +62,43 @@ jobs:
           };
           try {
             assert.deepEqual((await request('GET')).turns, [], 'run must start with an isolated conversation');
-            const first = await request('POST', '/first');
-            verifySearch(first, 'first');
-            assert.equal(first.criteria.card, '666');
+            const first = await request('POST', `/${firstStep}`);
             const before = await request('GET');
-            assert.deepEqual(before.turns, ['first']);
-            const follow = await request('POST', '/follow-up');
-            verifySearch(follow, 'follow-up');
-            for (const key of ['origin', 'destination', 'startDate', 'endDate', 'maxTransfers', 'card']) {
-              assert.equal(follow.criteria[key], first.criteria[key], `follow-up lost ${key}`);
+            assert.deepEqual(before.turns, [firstStep]);
+            if (dates) {
+              assert(first.cardCount > 0, 'weekend: no flight cards');
+            } else {
+              verifySearch(first, 'first');
+              assert.equal(first.criteria.card, '666');
             }
-            assert.equal(follow.criteria.returnDepartAfter, '14:00');
-            assert(follow.results.every(r => r.returnDeparture.slice(11, 16) >= '14:00'), 'return cards violate the requested time');
+            const follow = await request('POST', `/${followStep}`);
+            if (dates) {
+              for (const reply of [first, follow]) {
+                assert(reply.criteria, 'no executed date search');
+                assert(['full', 'partial'].includes(reply.coverage), 'snapshot unavailable');
+                assert(Number.isInteger(reply.cardCount) && reply.cardCount >= 0, 'missing flight card count');
+                assert.equal(reply.cardCount, reply.expectedCards, 'card count disagrees with snapshot');
+              }
+              const day = offset => new Date(Date.parse(first.criteria.startDate) + offset * 86400000).toISOString().slice(0, 10);
+              assert.equal(first.criteria.endDate, day(13), 'expected a 14-day weekend window');
+              const comparable = ({ returnDepartAfter, excludeDestinations, ...criteria }) => ({ ...criteria,
+                returnDepartAfter: returnDepartAfter ?? null, excludeDestinations: excludeDestinations ?? [] });
+              assert.deepEqual(comparable(follow.criteria), { ...comparable(first.criteria), startDate: day(1), endDate: day(2) }, 'follow-up should only change dates');
+              console.log(`Beijing dates: ${first.criteria.startDate}–${first.criteria.endDate} → ${follow.criteria.startDate}–${follow.criteria.endDate}`);
+            } else {
+              verifySearch(follow, 'follow-up');
+              for (const key of ['origin', 'destination', 'startDate', 'endDate', 'maxTransfers', 'card']) {
+                assert.equal(follow.criteria[key], first.criteria[key], `follow-up lost ${key}`);
+              }
+              assert.equal(follow.criteria.returnDepartAfter, '14:00');
+              assert(follow.results.every(r => r.returnDeparture.slice(11, 16) >= '14:00'), 'return cards violate the requested time');
+            }
             const after = await request('GET');
-            assert.deepEqual(after.turns, ['first', 'follow-up']);
+            assert.deepEqual(after.turns, [firstStep, followStep]);
             assert.match(after.sessionId, /^[a-f0-9-]{36}$/);
             assert.equal(after.sessionId, before.sessionId);
             console.log(`TRIP_TRACE_SESSION=${after.sessionId}`);
-            console.log(`verified: first=${first.results.length} cards; follow-up=${follow.results.length} cards; history=2 turns`);
+            console.log(`verified ${suite}: first=${dates ? first.cardCount : first.results.length} cards; follow-up=${dates ? follow.cardCount : follow.results.length} cards; history=2 turns`);
           } finally {
             await request('DELETE');
             assert.deepEqual((await request('GET')).turns, [], 'test conversation was not removed');
