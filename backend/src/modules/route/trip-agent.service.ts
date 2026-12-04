@@ -76,7 +76,7 @@ export class TripAgentService {
       spans?.prompt(remotePrompt, instruction.reference);
       const searchTool = tool((criteria) => this.planner.search(criteria), {
         name: 'search_round_trips',
-        description: '查找往返航班。origin 必填。用户未限定日期时 startDate/endDate 都填 null，服务端会查从今天起两周并说明假设；日期有歧义不当作未限定。maxTransfers 默认 0，其余未知字段填 null，unresolved 无内容时填空数组。',
+        description: '查找往返航班。没有用户提供或已确认的出发地就不要调用；不能把目的地或示例城市当出发地。用户未限定日期时 startDate/endDate 都填 null，服务端会查从今天起两周并说明假设；日期有歧义不当作未限定。maxTransfers 默认 0，其余未知字段填 null，unresolved 无内容时填空数组。',
         schema: tripSearchCriteria,
       });
       spans?.phase('model');

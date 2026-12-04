@@ -50,6 +50,7 @@ describe('Trip conversational agent', () => {
     invokeChat.mockResolvedValue(new AIMessage({ content: '你想从哪里出发？', response_metadata: { finish_reason: 'stop' } }));
     await expect(service.chat({ messages })).resolves.toEqual({ text: '你想从哪里出发？' });
     expect(search).not.toHaveBeenCalled();
+    expect(invokeChat.mock.calls[0][1].description).toContain('没有用户提供或已确认的出发地就不要调用');
   });
 
   it.each([

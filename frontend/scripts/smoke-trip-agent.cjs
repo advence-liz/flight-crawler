@@ -13,6 +13,9 @@ const puppeteer = backend('puppeteer');
   const { UnauthorizedException } = backend('@nestjs/common');
   const { DataSource } = backend('typeorm');
   const day = offset => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+  const beijingDay = offset => new Date(Date.now() + 8 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+  const daysToNextSaturday = 12 - (new Date(beijingDay(0)).getUTCDay() + 6) % 7;
+  const nextWeekend = { startDate: beijingDay(daysToNextSaturday), endDate: beijingDay(daysToNextSaturday + 1) };
   const criteria = {
     origin: '上海浦东', destination: '长沙', startDate: day(3), endDate: day(5), card: '666', maxTransfers: 0,
     maxLeaveDays: null, minStayHours: null, maxStayHours: null, departureWeekday: null, arrivalWeekday: null,
@@ -36,7 +39,8 @@ const puppeteer = backend('puppeteer');
       const latest = input.messages.at(-1).content;
       const args = latest === '666卡，明后天想找个地方直飞来回' ? { ...criteria, origin: null }
         : latest === '那帮我找不下雨、酒店不超过500的地方' ? { ...criteria, unresolved: ['天气', '酒店预算'] }
-        : latest === '上海浦东出发，666卡，有哪些直飞往返？' ? { ...criteria, startDate: null, endDate: null }
+        : latest === '上海浦东到长沙，666卡，有哪些直飞往返？' ? { ...criteria, startDate: null, endDate: null }
+        : latest === '改成下周末，其他照旧' ? { ...criteria, ...nextWeekend }
         : requests.length === 1 ? criteria : requests.length === 2 ? { ...criteria, returnDepartAfter: '14:00' }
         : requests.length === 3 ? labCriteria : { ...labCriteria, returnDepartAfter: '14:00' };
       res.setHeader('content-type', 'application/json');
@@ -216,11 +220,27 @@ const puppeteer = backend('puppeteer');
     await visible('我还没有查航班');
     assert.equal(await page.evaluate(() => document.querySelector('[role=log]').innerText.includes('找到')), false);
     assert.equal(requests.length, 6, 'two clarifications should each use one model request');
-    await send('上海浦东出发，666卡，有哪些直飞往返？');
+    const nextTurn = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/routes/ai-trip/conversation' &&
+      response.request().method() === 'POST' && response.ok()).then(response => response.json());
+    const firstTurn = nextTurn();
+    await send('上海浦东到长沙，666卡，有哪些直飞往返？');
+    const { reply: defaultReply } = await firstTurn;
     await visible('你没限定日期，我先按');
     await visible('找到 1 个符合条件的方案：长沙');
     assert.equal(requests.length, 7, 'one model request should be enough to apply dates and search');
-    console.log('PASS assistant: clarifications return no flights; flexible dates default to a disclosed window and return a flight (model fixture)');
+    assert.equal(defaultReply.criteria.startDate, beijingDay(0));
+    assert.equal(defaultReply.criteria.endDate, beijingDay(13));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await clickButton('行程助手');
+    await visible('你没限定日期，我先按');
+    assert.equal(requests.length, 7, 'reload restores the conversation without another model call');
+    const secondTurn = nextTurn();
+    await send('改成下周末，其他照旧');
+    const { reply: changedReply } = await secondTurn;
+    assert.deepEqual(changedReply.criteria, { ...defaultReply.criteria, ...nextWeekend });
+    assert.equal(requests.length, 8, 'the date-only follow-up makes one model call');
+    assert.ok(requests[7].messages[0].content.includes(JSON.stringify(defaultReply.criteria)), 'the model receives the actual executed defaults');
+    console.log('PASS assistant: open dates return a flight; reload restores the turn and a follow-up changes only dates (model fixture)');
     const requestsBeforeSettings = requests.length;
     const settingsUrl = `${origin}/api/admin/ai-settings`;
     assert.equal((await fetch(settingsUrl)).status, 401);

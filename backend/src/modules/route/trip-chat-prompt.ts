@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { LangfuseClient } from '@langfuse/client';
+import { DAY_MS } from './ai-trip-intent';
 import { langfuseConfig } from './trip-settings';
 
 export const TRIP_CHAT_PROMPT_NAME = 'trip-chat-system' as const;
@@ -26,15 +27,29 @@ function render(template: string, variables: Variables) {
   return !unknown && used.size === 2 ? text : undefined;
 }
 
+function relativeDateRules(day: (offset: number) => string) {
+  return `北京时间：明天＝${day(1)}，后天＝${day(2)}。「明天到后天」「明后天往返」是明确的两日范围：从明天到后天，含首尾。出发地已知且无其他待澄清条件时，直接按这两个日期查，不再确认日期。`;
+}
+
+function calendarRules(beijingDate: string) {
+  const date = new Date(`${beijingDate}T00:00:00Z`);
+  const daySinceMonday = (date.getUTCDay() + 6) % 7;
+  const day = (offset: number) => new Date(date.getTime() + offset * DAY_MS).toISOString().slice(0, 10);
+  const saturday = 12 - daySinceMonday;
+  return `${relativeDateRules(day)}\n北京时间自然周（周一开始）：下周末＝${day(saturday)}（周六）至 ${day(saturday + 1)}（周日）；下下周末＝${day(saturday + 7)}（周六）至 ${day(saturday + 8)}（周日）。周五只有明确提到才纳入。只改日期时保留其余条件；用户只补出发地时从前文保留原日期和其他限制。\n工具使用边界：不知道出发地时只问出发地，不复述日期。此时不调用工具，只回复「你想从哪座城市或哪个机场出发？」。首次找航班且出发地已知，目的地没说就传 null（不限），日期两端都没限定也都传 null（服务端查两周）；这些缺省条件不必追问，直接调用工具。已明确的限制照传。天气、机票或酒店预算不能筛选；只能查采集快照，不能查实时余票。若这类限制是用户的要求，先说明能力边界，仅询问是否按可执行的航班条件先查，不先问行程长短。\n“找个周末”表示周次不限，不等于“下周末”。周五下班后走、周日晚上十点前回来，是每个候选周末的时段限制，不是指定某一周。出发地已知且没有其他未解决条件时，传 startDate=null、endDate=null 及所有星期、时刻、请假等限制直接查，不问是哪一周；用户明确指定某周才使用该周日期。`;
+}
+
 export async function resolveTripChatPrompt(variables: Variables, get?: () => Promise<TextPrompt>): Promise<{ text: string; reference?: TripPromptReference }> {
-  const fallback = { text: render(TRIP_CHAT_TEMPLATE, variables)!, reference: undefined };
+  const rules = calendarRules(variables.beijing_date);
+  const withRules = (text: string) => `${text}\n${rules}`;
+  const fallback = { text: withRules(render(TRIP_CHAT_TEMPLATE, variables)!), reference: undefined };
   if (!get) return fallback;
   try {
     const prompt = await get();
     if (prompt.isFallback || !Number.isSafeInteger(prompt.version) || prompt.version < 1
       || typeof prompt.prompt !== 'string' || prompt.prompt.length > 12_000) return fallback;
     const text = render(prompt.prompt, variables);
-    return text ? { text, reference: { name: TRIP_CHAT_PROMPT_NAME, version: prompt.version } } : fallback;
+    return text ? { text: withRules(text), reference: { name: TRIP_CHAT_PROMPT_NAME, version: prompt.version } } : fallback;
   } catch { return fallback; }
 }
 
