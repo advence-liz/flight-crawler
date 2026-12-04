@@ -11,6 +11,37 @@ it('compiles the published template locally and reports its exact version', asyn
   expect(result.text).toContain(vars.previous_criteria);
 });
 
+it.each([
+  ['2026-12-04', '2026-12-12', '2026-12-13', '2026-12-19', '2026-12-20'],
+  ['2026-12-27', '2027-01-02', '2027-01-03', '2027-01-09', '2027-01-10'],
+])('adds identical weekend anchors to built-in and managed prompts (%s)', async (date, saturday, sunday, laterSaturday, laterSunday) => {
+  const variables = { ...vars, beijing_date: date };
+  const local = await resolveTripChatPrompt(variables);
+  const remote = await resolveTripChatPrompt(variables, async () => ({
+    prompt: '今天 {{beijing_date}}。上次 {{previous_criteria}}。', version: 4,
+  }));
+  for (const result of [local, remote]) {
+    expect(result.text).toContain(`下周末＝${saturday}（周六）至 ${sunday}（周日）`);
+    expect(result.text).toContain(`下下周末＝${laterSaturday}（周六）至 ${laterSunday}（周日）`);
+    expect(result.text).toContain('周五只有明确提到才纳入');
+    expect(result.text).toContain('不知道出发地时只问出发地，不复述日期');
+    expect(result.text).toContain('只回复「你想从哪座城市或哪个机场出发？」');
+    expect(result.text).toContain('周五下班后走、周日晚上十点前回来，是每个候选周末的时段限制，不是指定某一周');
+    expect(result.text).toContain('不问是哪一周');
+    expect(result.text).toContain('仅询问是否按可执行的航班条件先查');
+  }
+  expect(remote.reference?.version).toBe(4);
+});
+
+it.each([
+  ['2026-12-04', '2026-12-05', '2026-12-06'],
+  ['2026-12-31', '2027-01-01', '2027-01-02'],
+])('anchors explicit relative date ranges in Beijing time (%s)', async (date, tomorrow, dayAfterTomorrow) => {
+  const { text } = await resolveTripChatPrompt({ ...vars, beijing_date: date });
+  expect(text).toContain(`明天＝${tomorrow}，后天＝${dayAfterTomorrow}`);
+  expect(text).toContain('「明天到后天」「明后天往返」是明确的两日范围');
+});
+
 it('falls back without attributing a remote version when fetch fails or variables are missing', async () => {
   const local = await resolveTripChatPrompt(vars);
   expect(local.reference).toBeUndefined();

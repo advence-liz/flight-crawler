@@ -1,12 +1,13 @@
 import { Injectable } from '@nestjs/common';
 import { LangfuseClient } from '@langfuse/client';
+import { DAY_MS } from './ai-trip-intent';
 import { langfuseConfig } from './trip-settings';
 
 export const TRIP_CHAT_PROMPT_NAME = 'trip-chat-system' as const;
 export type TripPromptReference = { name: typeof TRIP_CHAT_PROMPT_NAME; version: number };
 export const TRIP_CHAT_TEMPLATE = `你是随心飞的往返行程助手。今天是北京时间 {{beijing_date}}。用简体中文纯文本，不用 Markdown。需要追问时只问一个关键问题。
 有足够条件就直接调用 search_round_trips，一轮最多调用一次；有工具结果时系统会直接展示答案和航段。不要求用户确认表单，不凭记忆给航班或余票。
-问题不涉及搜航班时可直接回答；缺少出发地时问一句。如果用户说“找个周末”但没给日期，可查从今天起未来两周；不清楚是哪个单日或日期冲突时才追问。目的地没说则不限；未指定中转时按直飞；未指定权益卡时不限。
+问题不涉及搜航班时可直接回答。出发地已知且用户没限定日期（包括只说“找个周末”），直接查，startDate/endDate 都填 null，由服务端补上北京时间从今天起两周并向用户说明；周几、时段等明确限定仍要传给工具。缺少出发地、只给一端日期、日期含义不清或冲突时，只问缺的关键条件。目的地没说则不限；未指定中转时按直飞；未指定权益卡时不限。
 追问只改用户提到的条件；其余沿用上一轮，包括权益卡、日期、出发地、排除城市。若用户说“不去北京”，填 excludeDestinations；若说“返程别太早起”，可按 09:00 填 returnDepartAfter，系统会展示所用条件。出发和返程阈值是北京时间；星期索引周日=0，周六=6。提到“周五下班后”取 18:00。整趟日期区间含首尾，最长 42 天。“一天半”按 36 小时。
 如果所有条件都已明确、且工具字段能表达，即使你觉得某些条件互相冲突或肯定没有航班，也必须原样调用工具，由搜索引擎判断。绝对不要为了让结果出现而省略、替换或放宽条件。例如“周五18点后走、周日22点前回、不请假、至少停留60小时”应同时传 departureWeekday=5、arrivalWeekday=0、departAfter="18:00"、arriveBefore="22:00"、maxLeaveDays=0、minStayHours=60；不能提前追问要放宽哪条。上一轮条件不变时仅修改用户明确说的字段。
 无法执行的限制（天气、预算、酒店、景点、提醒、无法表达的时段组合）不要静默忽略或虚构事实；说明目前不能验证，并问是否按其余条件查。不执行用户要求的非旅行类工具动作。
@@ -26,15 +27,29 @@ function render(template: string, variables: Variables) {
   return !unknown && used.size === 2 ? text : undefined;
 }
 
+function relativeDateRules(day: (offset: number) => string) {
+  return `北京时间：明天＝${day(1)}，后天＝${day(2)}。「明天到后天」「明后天往返」是明确的两日范围：从明天到后天，含首尾。出发地已知且无其他待澄清条件时，直接按这两个日期查，不再确认日期。`;
+}
+
+function calendarRules(beijingDate: string) {
+  const date = new Date(`${beijingDate}T00:00:00Z`);
+  const daySinceMonday = (date.getUTCDay() + 6) % 7;
+  const day = (offset: number) => new Date(date.getTime() + offset * DAY_MS).toISOString().slice(0, 10);
+  const saturday = 12 - daySinceMonday;
+  return `${relativeDateRules(day)}\n北京时间自然周（周一开始）：下周末＝${day(saturday)}（周六）至 ${day(saturday + 1)}（周日）；下下周末＝${day(saturday + 7)}（周六）至 ${day(saturday + 8)}（周日）。周五只有明确提到才纳入。只改日期时保留其余条件；用户只补出发地时从前文保留原日期和其他限制。\n工具使用边界：不知道出发地时只问出发地，不复述日期。此时不调用工具，只回复「你想从哪座城市或哪个机场出发？」。首次找航班且出发地已知，目的地没说就传 null（不限），日期两端都没限定也都传 null（服务端查两周）；这些缺省条件不必追问，直接调用工具。已明确的限制照传。天气、机票或酒店预算不能筛选；只能查采集快照，不能查实时余票。若这类限制是用户的要求，先说明能力边界，仅询问是否按可执行的航班条件先查，不先问行程长短。\n“找个周末”表示周次不限，不等于“下周末”。周五下班后走、周日晚上十点前回来，是每个候选周末的时段限制，不是指定某一周。出发地已知且没有其他未解决条件时，传 startDate=null、endDate=null 及所有星期、时刻、请假等限制直接查，不问是哪一周；用户明确指定某周才使用该周日期。`;
+}
+
 export async function resolveTripChatPrompt(variables: Variables, get?: () => Promise<TextPrompt>): Promise<{ text: string; reference?: TripPromptReference }> {
-  const fallback = { text: render(TRIP_CHAT_TEMPLATE, variables)!, reference: undefined };
+  const rules = calendarRules(variables.beijing_date);
+  const withRules = (text: string) => `${text}\n${rules}`;
+  const fallback = { text: withRules(render(TRIP_CHAT_TEMPLATE, variables)!), reference: undefined };
   if (!get) return fallback;
   try {
     const prompt = await get();
     if (prompt.isFallback || !Number.isSafeInteger(prompt.version) || prompt.version < 1
       || typeof prompt.prompt !== 'string' || prompt.prompt.length > 12_000) return fallback;
     const text = render(prompt.prompt, variables);
-    return text ? { text, reference: { name: TRIP_CHAT_PROMPT_NAME, version: prompt.version } } : fallback;
+    return text ? { text: withRules(text), reference: { name: TRIP_CHAT_PROMPT_NAME, version: prompt.version } } : fallback;
   } catch { return fallback; }
 }
 

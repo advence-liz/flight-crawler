@@ -2,7 +2,7 @@ import { BadGatewayException, BadRequestException, GatewayTimeoutException, Http
 import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod/v4';
-import { beijingNow, tripSearchCriteria } from './ai-trip-intent';
+import { beijingNow, DAY_MS, tripSearchCriteria } from './ai-trip-intent';
 import { AiTripService } from './ai-trip.service';
 import { DeepSeekTripModel } from './deepseek-trip-model';
 import { TripTelemetry, type TripTrace } from './trip-telemetry';
@@ -16,6 +16,16 @@ const requestSchema = z.object({
 
 type LabTimings = { modelMs: number | null; searchMs: number | null };
 type SearchResult = Awaited<ReturnType<AiTripService['search']>>;
+
+const DEFAULT_WINDOW_DAYS = 14;
+
+function clarify(criteria: z.infer<typeof tripSearchCriteria>) {
+  // Never silently drop a constraint that the model flagged as unresolved.
+  if (criteria.unresolved.length) return '有些条件目前无法用于航班筛选，我还没有查航班。如果这些条件可以不参与筛选，我可以按日期、城市、权益卡等航班条件查。要先这样查吗？';
+  if (!criteria.origin) return '你想从哪座城市或哪个机场出发？';
+  if (!criteria.startDate && criteria.endDate) return '你最早哪天可以出发？';
+  if (criteria.startDate && !criteria.endDate) return '你最晚哪天要回来？';
+}
 
 function summarize(result: SearchResult) {
   const { minDate, maxDate } = result.range;
@@ -60,12 +70,13 @@ export class TripAgentService {
     const { messages, previous } = request.data;
     try {
       spans?.phase('prompt');
-      const variables = { beijing_date: beijingNow().slice(0, 10), previous_criteria: JSON.stringify(previous ?? null) };
+      const today = beijingNow().slice(0, 10);
+      const variables = { beijing_date: today, previous_criteria: JSON.stringify(previous ?? null) };
       const instruction = await (this.prompt ? this.prompt.resolve(variables, remotePrompt) : resolveTripChatPrompt(variables));
       spans?.prompt(remotePrompt, instruction.reference);
       const searchTool = tool((criteria) => this.planner.search(criteria), {
         name: 'search_round_trips',
-        description: '从航班快照查找满足条件的往返。origin/startDate/endDate 必填且不能为 null。其余未知字段填 null（maxTransfers 默认 0，unresolved 必须为空数组）。',
+        description: '查找往返航班。没有用户提供或已确认的出发地就不要调用；不能把目的地或示例城市当出发地。用户未限定日期时 startDate/endDate 都填 null，服务端会查从今天起两周并说明假设；日期有歧义不当作未限定。maxTransfers 默认 0，其余未知字段填 null，unresolved 无内容时填空数组。',
         schema: tripSearchCriteria,
       });
       spans?.phase('model');
@@ -82,11 +93,20 @@ export class TripAgentService {
       if (call) {
         const parsed = tripSearchCriteria.safeParse(call.args);
         if (!parsed.success) throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
+        const question = clarify(parsed.data);
+        if (question) {
+          spans?.outcome('invalid_criteria');
+          return { text: question };
+        }
+        const assumed = !parsed.data.startDate && !parsed.data.endDate;
+        const criteria = assumed ? { ...parsed.data, startDate: today,
+          endDate: new Date(Date.parse(today) + (DEFAULT_WINDOW_DAYS - 1) * DAY_MS).toISOString().slice(0, 10) } : parsed.data;
+        const assumption = assumed ? `你没限定日期，我先按 ${criteria.startDate} 至 ${criteria.endDate} 查找（北京时间）。\n` : '';
         try {
           spans?.phase('search');
           const search = async () => {
             const started = performance.now();
-            const result = await searchTool.invoke(parsed.data);
+            const result = await searchTool.invoke(criteria);
             if (timings) timings.searchMs = Math.round(performance.now() - started);
             spans?.searchResult(result.coverage, result.destinations.length);
             return result;
@@ -95,7 +115,7 @@ export class TripAgentService {
           if (deadline.aborted) throw new GatewayTimeoutException('行程助手响应超时，请稍后重试');
           spans?.phase('response');
           spans?.outcome(results.coverage === 'none' ? 'outside_coverage' : results.destinations.length ? 'matches' : 'no_matches');
-          return { text: summarize(results), results, criteria: parsed.data };
+          return { text: assumption + summarize(results), results, criteria };
         } catch (error) {
           if (error instanceof BadRequestException) {
             spans?.outcome('invalid_criteria');
@@ -115,6 +135,10 @@ export class TripAgentService {
     } catch (error) {
       if (deadline.aborted) throw new GatewayTimeoutException('行程助手响应超时，请稍后重试');
       if (error instanceof HttpException) throw error;
+      if (error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403)) {
+        this.logger.warn(`Trip model access rejected: HTTP ${error.status}`);
+        throw new ServiceUnavailableException('行程助手暂不可用，请先使用手动查航班');
+      }
       this.logger.warn(`Trip agent failed: ${error instanceof Error ? error.name : 'unknown error'}`);
       throw new BadGatewayException('行程助手暂时无法回答，请重试或使用手动规划');
     } finally {
