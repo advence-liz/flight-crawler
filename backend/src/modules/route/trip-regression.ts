@@ -1,5 +1,6 @@
 import { ConflictException, Controller, Delete, Get, Header, HttpCode, HttpException, Param, Post, Req, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import type { Request } from 'express';
+import { isDeepStrictEqual } from 'node:util';
 import { createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { beijingNow, DAY_MS, tripSearchCriteria } from './ai-trip-intent';
 import { AiTripService } from './ai-trip.service';
@@ -26,9 +27,23 @@ export function regressionSubject(claims: JWTPayload) {
 
 const REGRESSION_ORIGIN = '上海浦东';
 const REGRESSION_RETURN_AFTER = '14:00';
+const dateAt = (now: string, offset: number) => new Date(Date.parse(now) + offset * DAY_MS).toISOString().slice(0, 10);
+type DateStep = 'weekend' | 'relative-date';
+
+export function dateRegressionCase(step: DateStep, now: string) {
+  const weekend = step === 'weekend';
+  const criteria = tripSearchCriteria.parse({
+    origin: '深圳', destination: null, card: null, maxTransfers: 0, maxLeaveDays: 0,
+    minStayHours: null, maxStayHours: null, departureWeekday: 5, arrivalWeekday: 0,
+    departAfter: '18:00', arriveBefore: '22:00', unresolved: [],
+    startDate: dateAt(now, weekend ? 0 : 1), endDate: dateAt(now, weekend ? 13 : 2),
+  });
+  return { criteria, text: weekend ? '深圳出发找个周末出去玩，周五下班后走，周日晚上10点前必须到家，别请假，只要直飞，卡不限。'
+    : '改成明天到后天，其他照旧。' };
+}
 
 export async function selectRegressionWindow(now: string, probe: (criteria: ReturnType<typeof tripSearchCriteria.parse>) => Promise<boolean>) {
-  const day = (offset: number) => new Date(Date.parse(now) + offset * DAY_MS).toISOString().slice(0, 10);
+  const day = (offset: number) => dateAt(now, offset);
   // Keep the original fixture when usable, then try one fixed broader window.
   // No caller-supplied airport, dates, tool arguments, or prompt are accepted.
   for (const [start, end] of [[2, 9], [0, 13]]) {
@@ -58,23 +73,68 @@ export class TripRegressionController {
     finally { this.verifying--; }
   }
 
+  private async reserve() {
+    if (!(await this.settings.runtime()).chat || !this.model.enabled()) throw new ServiceUnavailableException('Trip assistant disabled');
+    if (!await this.quotas.reserveTripRegression()) throw new HttpException('Regression daily limit reached', 429);
+  }
+
+  private verifyDateTurn(reply: Awaited<ReturnType<TripConversationService['send']>>['reply'], step: DateStep, now: string) {
+    const { criteria } = dateRegressionCase(step, now);
+    const actual = reply.criteria;
+    if (!actual || Object.entries(criteria).some(([field, value]) => !isDeepStrictEqual(actual[field as keyof typeof actual], value))
+      || actual.returnDepartAfter || actual.excludeDestinations?.length
+      || (step === 'weekend' && !reply.text.includes(`先按 ${criteria.startDate} 至 ${criteria.endDate} 查找（北京时间）`))) {
+      throw new ConflictException('Date turn did not preserve the expected criteria or disclose the default window');
+    }
+    return actual;
+  }
+
+  private async sendDate(id: string, step: DateStep) {
+    const state = await this.conversation.read(id);
+    const existing = state.turns.find(turn => turn.message.id === step);
+    const required = step === 'weekend' ? [] : ['weekend'];
+    if (!existing && !isDeepStrictEqual(state.turns.map(turn => turn.message.id), required)) {
+      throw new ConflictException('Date regression steps must run in order');
+    }
+    const now = beijingNow();
+    if (step === 'relative-date') {
+      const first = state.turns[0]?.reply;
+      if (!first?.results?.destinations.length) throw new ConflictException('Weekend search not completed');
+      this.verifyDateTurn(first, 'weekend', now);
+    }
+    const test = dateRegressionCase(step, now);
+    const oracle = await this.planner.search(test.criteria);
+    if (oracle.coverage === 'none' || (step === 'weekend' && !oracle.destinations.length)) {
+      throw new HttpException('No usable flight fixture in the current snapshot', 422);
+    }
+    const { reply } = existing ?? await this.conversation.send(id, { id: step, text: test.text }, () => this.reserve());
+    const actual = this.verifyDateTurn(reply, step, now);
+    const results = reply.results;
+    if (!results || results.coverage !== oracle.coverage || results.destinations.length !== oracle.destinations.length) {
+      throw new ConflictException('Date turn did not match the current snapshot');
+    }
+    return { criteria: actual, coverage: results.coverage, cardCount: results.destinations.length,
+      expectedCards: oracle.destinations.length };
+  }
+
   @Post(':step')
   @Header('Cache-Control', 'no-store')
   @HttpCode(200)
   async send(@Req() req: Request, @Param('step') step: string) {
     const id = await this.subject(req);
+    if (step === 'weekend' || step === 'relative-date') return this.sendDate(id, step);
     if (step !== 'first' && step !== 'follow-up') throw new ConflictException('Unknown regression step');
     const state = await this.conversation.read(id);
     const existing = state.turns.find(turn => turn.message.id === step);
+    if (!existing && !isDeepStrictEqual(state.turns.map(turn => turn.message.id), step === 'first' ? [] : ['first'])) {
+      throw new ConflictException('Late-return regression steps must run in order');
+    }
     if (step === 'follow-up' && !state.turns[0]?.reply.criteria) throw new ConflictException('First search not completed');
     const window = step === 'first' && !existing ? await selectRegressionWindow(beijingNow(), async criteria =>
       (await this.planner.search(criteria)).destinations.length > 0) : undefined;
     const text = window ? `查${REGRESSION_ORIGIN}出发，整趟行程在 ${window.startDate} 至 ${window.endDate} 内，直飞往返，目的地不限，用666权益卡。`
       : `其他条件不变，只筛选返程 ${REGRESSION_RETURN_AFTER} 后起飞的航班。`;
-    const turn = existing ?? await this.conversation.send(id, { id: step, text }, async () => {
-      if (!(await this.settings.runtime()).chat || !this.model.enabled()) throw new ServiceUnavailableException('Trip assistant disabled');
-      if (!await this.quotas.reserveTripRegression()) throw new HttpException('Regression daily limit reached', 429);
-    });
+    const turn = existing ?? await this.conversation.send(id, { id: step, text }, () => this.reserve());
     const criteria = turn.reply.criteria;
     if (step === 'first') {
       // Check stored requests too, so replay cannot turn a mismatched first turn into success.
