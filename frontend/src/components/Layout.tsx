@@ -42,7 +42,7 @@ function Layout() {
     { key: '/flight-map', icon: <GlobalOutlined />, label: '航线地图' },
     { key: '/route-planner', icon: <AimOutlined />, label: '行程规划' },
     { key: '/guide', icon: <BookOutlined />, label: '使用指南' },
-    { key: '/trip-lab', icon: <AimOutlined />, label: '行程对照实验', adminOnly: true },
+    { key: '/trip-lab', icon: <AimOutlined />, label: '行程对照实验', signedInOnly: true },
     { key: '/ai-settings', icon: <SettingOutlined />, label: 'AI 设置', adminOnly: true },
     { key: '/user-management', icon: <TeamOutlined />, label: '用户管理', adminOnly: true },
     { key: '/flight-management', icon: <UnorderedListOutlined />, label: '航班管理', adminOnly: true },
@@ -51,7 +51,7 @@ function Layout() {
     { key: '/cache-management', icon: <HddOutlined />, label: '缓存管理', adminOnly: true },
     { key: '/cron-management', icon: <FieldTimeOutlined />, label: '定时任务', adminOnly: true },
   ];
-  const menuItems = allMenuItems.filter(item => !item.adminOnly || isAdmin);
+  const menuItems = allMenuItems.filter(item => (!item.adminOnly || isAdmin) && (!item.signedInOnly || signedIn));
   const currentPath = location.pathname === '/' ? '/destination' : location.pathname;
 
   return (

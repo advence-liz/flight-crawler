@@ -33,7 +33,7 @@ const puppeteer = backend('puppeteer');
       assert.equal(input.tools[0].function.name, 'search_round_trips');
       assert.equal(input.max_tokens, 4096);
       assert.deepEqual(input.thinking, { type: 'disabled' });
-      const args = requests.length === 1 ? criteria : requests.length === 2 ? { ...criteria, returnDepartAfter: '14:00' } : labCriteria;
+      const args = requests.length === 1 ? criteria : requests.length === 2 ? { ...criteria, returnDepartAfter: '14:00' } : requests.length === 3 ? labCriteria : { ...labCriteria, returnDepartAfter: '14:00' };
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ id: 'fixture', model: 'deepseek-flash', usage: { prompt_tokens: 41, completion_tokens: 13, total_tokens: 54 }, choices: [{ index: 0, finish_reason: 'tool_calls',
         message: { role: 'assistant', content: null, tool_calls: [{ id: 'flight-search', type: 'function',
@@ -122,30 +122,87 @@ const puppeteer = backend('puppeteer');
     assert.equal(requests[1].messages.at(-1).content, '返程14点以后');
     await clickButton('新对话');
     await page.waitForFunction(() => !document.querySelector('[role=log] details'));
-    const labUrl = `${origin}/api/routes/trip-lab/graph`;
-    assert.equal((await fetch(labUrl, { method: 'POST' })).status, 401);
-    assert.equal((await fetch(labUrl, { method: 'POST', headers: { cookie: 'trip-smoke=member' } })).status, 403);
+    for (const path of ['/api/routes/trip-lab/graph', '/api/routes/ai-trip/lab-chat']) {
+      const labUrl = origin + path;
+      assert.equal((await fetch(labUrl, { method: 'POST' })).status, 401);
+    }
+    const exhausted = await fetch(`${origin}/api/routes/ai-trip/lab-chat`, { method: 'POST', headers: { cookie: 'trip-smoke=member' } });
+    assert.equal(exhausted.status, 429);
+    assert.equal(reservedLimit, 10);
+    assert.equal(requests.length, 2, 'exhausted member must not reach the model');
     const memberContext = await browser.createIncognitoBrowserContext();
     try {
       const memberPage = await memberContext.newPage();
       await memberPage.setCookie({ name: 'trip-smoke', value: 'member', url: origin });
       await memberPage.goto(`${origin}/#/trip-lab`, { waitUntil: 'domcontentloaded' });
-      await memberPage.waitForFunction(() => location.hash === '#/destination');
-      assert.equal(await memberPage.evaluate(() => document.querySelector('main').innerText.includes('行程对照实验')
-        || [...document.querySelectorAll('header [role="menuitem"]')].some(item => item.textContent.includes('行程对照实验'))), false);
+      await memberPage.waitForSelector('main h2', { timeout: 4000 });
+      await memberPage.waitForFunction(() => [...document.querySelectorAll('header [role="menuitem"]')]
+        .some(item => item.textContent.includes('行程对照实验')), { timeout: 4000 });
+      assert.equal(await memberPage.$eval('main h2', heading => heading.textContent), '行程对照实验');
+      const rules = await memberPage.evaluate(async input => {
+        const response = await fetch('/api/routes/trip-lab/graph', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+        return { status: response.status, outcome: (await response.json()).outcome };
+      }, { origin: labCriteria.origin, startDate: labCriteria.startDate, endDate: labCriteria.endDate, card: '666', maxTransfers: 0 });
+      assert.deepEqual(rules, { status: 200, outcome: 'matches' });
     } finally { await memberContext.close(); }
+    const guestContext = await browser.createIncognitoBrowserContext();
+    try {
+      const guestPage = await guestContext.newPage();
+      await guestPage.goto(`${origin}/#/trip-lab`, { waitUntil: 'domcontentloaded' });
+      await guestPage.waitForFunction(() => location.hash === '#/account');
+      assert.equal(await guestPage.evaluate(() => [...document.querySelectorAll('header [role=menuitem]')]
+        .some(item => item.textContent.includes('行程对照实验'))), false);
+    } finally { await guestContext.close(); }
     await page.goto(`${origin}/#/trip-lab`, { waitUntil: 'domcontentloaded' });
     await clickButton('只跑 LangGraph');
     await visible('规则排序');
     await visible('HU1002');
     assert.equal(requests.length, 2, 'rules-only comparison must not call the model');
+    let graphRuns = 0;
+    let failOnce = true;
+    await page.setRequestInterception(true);
+    const inject = async req => {
+      const path = new URL(req.url()).pathname;
+      if (path === '/api/routes/trip-lab/graph') graphRuns++;
+      if (path === '/api/routes/ai-trip/lab-chat' && failOnce) {
+        failOnce = false;
+        await req.respond({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: '模型暂不可用' }) });
+      } else await req.continue();
+    };
+    page.on('request', inject);
     await clickButton('运行对照（会调用模型）');
+    await visible('模型暂不可用');
+    await visible('共享搜索返回 1 个候选');
+    await visible('HU1002');
+    const changedOrigin = 'input#origin';
+    await page.focus(changedOrigin);
+    await page.$eval(changedOrigin, input => input.select());
+    await page.type(changedOrigin, '北京');
+    await clickButton('只重试 AI（原条件）');
     await visible('条件与快照一致 · 共同目的地 1 个 · 目的地及顺序相同');
+    assert.equal(graphRuns, 1, 'AI retry must not rerun the graph');
     assert.equal(requests.length, 3, 'one AI comparison calls the model once');
-    assert.match(requests[2].messages.at(-1).content, /整趟旅行范围.*666权益卡/);
+    assert.match(requests[2].messages.at(-1).content, /上海浦东.*整趟旅行范围.*666权益卡/);
+    assert.doesNotMatch(requests[2].messages.at(-1).content, /北京出发/);
+    await visible('返程（北京时间）');
+    await visible(`${day(5)} 15:00`);
+    await visible('模型阶段');
     const timings = await page.evaluate(() => document.body.innerText.match(/请求往返 \d+ ms/g));
     assert.equal(timings?.length, 2);
-    console.log(`PASS trip lab: same constraints/snapshot, 1 shared destination, no model for graph; ${timings.join(' / ')} (model fixture)`);
+    await page.setRequestInterception(false);
+    page.off('request', inject);
+    console.log(`PASS trip lab: same conditions/snapshot, flight times, isolated AI retry; ${timings.join(' / ')} (model fixture)`);
+    await page.focus(changedOrigin);
+    await page.$eval(changedOrigin, input => input.select());
+    await page.type(changedOrigin, '上海浦东');
+    await clickButton('运行对照（会调用模型）');
+    await visible('条件不一致：返程起飞下限');
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('tr')].some(row =>
+      row.innerText.includes('返程起飞下限') && row.innerText.includes('14:00'))), true);
+    await page.setViewport({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.querySelector('header button[aria-label="打开导航菜单"]'));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.setViewport({ width: 1280, height: 800 });
     const requestsBeforeSettings = requests.length;
     const settingsUrl = `${origin}/api/admin/ai-settings`;
     assert.equal((await fetch(settingsUrl)).status, 401);

@@ -27,6 +27,12 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
   return session.account.isAdmin === true ? <>{children}</> : <Navigate to="/destination" replace />;
 }
 
+function SignedInRoute({ children }: { children: React.ReactNode }) {
+  const { accountSession: { session } } = useAccountPage();
+  if (session.status === 'checking') return <PageFallback />;
+  return session.status === 'member' ? <>{children}</> : <Navigate to="/account" replace />;
+}
+
 const PageFallback = () => (
   <div style={{ display: 'flex', justifyContent: 'center', padding: '80px 0' }}>
     <Spin size="large" />
@@ -44,7 +50,7 @@ function App() {
           <Route path="flight-map" element={<FlightMap />} />
           <Route path="guide" element={<UsageGuide />} />
           <Route path="account" element={<Account />} />
-          <Route path="trip-lab" element={<AdminRoute><TripLab /></AdminRoute>} />
+          <Route path="trip-lab" element={<SignedInRoute><TripLab /></SignedInRoute>} />
           <Route path="ai-settings" element={<AdminRoute><AiSettings /></AdminRoute>} />
           <Route path="user-management" element={<AdminRoute><UserManagement /></AdminRoute>} />
           <Route path="data-management" element={<AdminRoute><DataManagement /></AdminRoute>} />

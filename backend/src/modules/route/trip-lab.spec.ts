@@ -4,7 +4,7 @@ import { TripLab } from './trip-lab';
 const input = { origin: '上海浦东', destination: '长沙', startDate: '2099-01-01', endDate: '2099-01-05', card: '666', returnDepartAfter: '14:00' };
 const fixture = (coverage: 'none' | 'partial' | 'full', destinations: unknown[] = []) => {
   const search = jest.fn().mockResolvedValue({ coverage, destinations, range: { minDate: null, maxDate: null }, crawledAt: null });
-  return { search, lab: new TripLab({ search } as unknown as AiTripService) };
+  return { search, lab: new TripLab({ searchCandidates: search } as unknown as AiTripService) };
 };
 
 test('normalizes once, searches with all supplied constraints, and ranks matches without a model', async () => {
@@ -31,4 +31,19 @@ test('rejects malformed or reversed date/time constraints before searching', asy
   await expect(lab.plan({ ...input, endDate: '2098-01-01' })).rejects.toThrow();
   await expect(lab.plan({ ...input, returnDepartAfter: '25:00' })).rejects.toThrow();
   expect(search).not.toHaveBeenCalled();
+});
+
+
+test('both strategies receive candidates beyond the previous top three', async () => {
+  const { lab } = fixture('full', [
+    { city: '甲', leaveDays: 0, travelMinutes: 100, stayMinutes: 10 },
+    { city: '乙', leaveDays: 2, travelMinutes: 10, stayMinutes: 500 },
+    { city: '丙', leaveDays: 1, travelMinutes: 30, stayMinutes: 40 },
+    { city: '丁', leaveDays: 0, travelMinutes: 20, stayMinutes: 60 },
+  ]);
+  const reply = await lab.plan(input);
+  expect(reply.candidateCount).toBe(4);
+  expect(reply.results.destinations.map(x => x.city)).toEqual(['丁', '甲', '丙']);
+  expect(reply.baseline.destinations.map(x => x.city)).toEqual(['甲', '乙', '丁']);
+  expect(reply.searchMs).toBeGreaterThanOrEqual(0);
 });
