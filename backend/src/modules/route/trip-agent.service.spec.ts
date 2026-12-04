@@ -74,3 +74,52 @@ describe('Trip conversational agent', () => {
     expect(invokeChat.mock.calls).toHaveLength(0);
   });
 });
+
+test('lab exposes separate model/search timings and leaves a clarification search time empty', async () => {
+  const { service, invokeChat, search } = setup();
+  const result = await service.chatForLab({ messages, previous: prior });
+  expect(result.timings).toEqual({ modelMs: expect.any(Number), searchMs: expect.any(Number) });
+  expect(result.reply.criteria?.excludeDestinations).toEqual(['北京']);
+  invokeChat.mockResolvedValue(new AIMessage({ content: '你想从哪里出发？', response_metadata: { finish_reason: 'stop' } }));
+  const clarification = await service.chatForLab({ messages });
+  expect(clarification.timings).toEqual({ modelMs: expect.any(Number), searchMs: null });
+  expect(clarification.reply).not.toHaveProperty('criteria');
+  expect(search).toHaveBeenCalledTimes(1);
+});
+
+
+describe('fixed lab evaluation scenarios (provider fixture)', () => {
+  it.each([
+    { name: 'explicit constraints', text: '上海出发，12月1日至25日，666卡，直飞', criteria: prior, coverage: 'full', count: 1 },
+    { name: 'relative dates', text: '上海出发，明天到后天，666卡，直飞', criteria: { ...prior, startDate: '2026-12-02', endDate: '2026-12-03' }, coverage: 'full', count: 1 },
+    { name: 'follow-up preserves earlier constraints', text: '其他条件不变，返程14点后', criteria: { ...prior, returnDepartAfter: '14:00' }, previous: prior, coverage: 'full', count: 1 },
+    { name: 'covered but no matches', text: '沿用条件，只看返程23点后', criteria: { ...prior, returnDepartAfter: '23:00' }, previous: prior, coverage: 'full', count: 0 },
+    { name: 'outside the snapshot', text: '改成2099年1月1日到5日，其他不变', criteria: { ...prior, startDate: '2099-01-01', endDate: '2099-01-05' }, previous: prior, coverage: 'none', count: 0 },
+  ])('$name', async ({ text, criteria, previous, coverage, count }) => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-01T08:00:00Z'));
+    try {
+      const { service, search, invokeChat } = setup();
+      invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+        { id: 'fixed-case', name: 'search_round_trips', args: criteria },
+      ] }));
+      search.mockResolvedValue({ coverage, crawledAt: null, range: { minDate: null, maxDate: null },
+        destinations: count ? [{ city: '长沙' }] : [] });
+      const { reply } = await service.chatForLab({ messages: [{ role: 'user', content: text }], previous });
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(search).toHaveBeenCalledWith(criteria);
+      expect(reply.criteria).toEqual(criteria);
+      expect(reply.results?.coverage).toBe(coverage);
+      expect(reply.results?.destinations).toHaveLength(count);
+      expect(JSON.stringify(invokeChat.mock.calls[0][0])).toContain('2026-12-01');
+    } finally { clock.mockRestore(); }
+  });
+
+  it('keeps a missing-origin clarification rather than executing a guessed search', async () => {
+    const { service, invokeChat, search } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '你想从哪里出发？', response_metadata: { finish_reason: 'stop' } }));
+    const { reply } = await service.chatForLab({ messages: [{ role: 'user', content: '帮我查明后天的往返' }] });
+    expect(reply.text).toContain('哪里出发');
+    expect(reply.criteria).toBeUndefined();
+    expect(search).not.toHaveBeenCalled();
+  });
+});

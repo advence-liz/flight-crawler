@@ -54,6 +54,11 @@ export class AiTripService {
   }
 
   async search(input: unknown, lane: 'site' | 'mcp' = 'site') {
+    const batch = await this.searchCandidates(input, lane);
+    return rankTripBatch(batch, 'existing');
+  }
+
+  async searchCandidates(input: unknown, lane: 'site' | 'mcp' = 'site') {
     const result = tripSearchCriteria.safeParse(input);
     if (!result.success) throw new BadRequestException('行程条件格式不正确');
     const { origin, destination, startDate, endDate, card, maxTransfers, maxLeaveDays, minStayHours,
@@ -117,21 +122,34 @@ export class AiTripService {
         stayMinutes: Math.round(durationHours(item.bestOutbound, item.bestReturn) * 60),
         travelMinutes: item.bestOutbound.totalDuration + item.bestReturn.totalDuration,
       }));
-      const picks: Array<(typeof candidates)[number] & { reason: string }> = [];
-      const remaining = [...candidates];
-      for (const [reason, compare] of [
-        ['优先少请假', (a, b) => a.leaveDays - b.leaveDays],
-        ['其他目的地中停留最久', (a, b) => b.stayMinutes - a.stayMinutes],
-        ['其他目的地中往返耗时最短', (a, b) => a.travelMinutes - b.travelMinutes],
-      ] satisfies Array<[string, (a: (typeof candidates)[number], b: (typeof candidates)[number]) => number]>) {
-        remaining.sort(compare);
-        const next = remaining.shift();
-        if (next) picks.push({ ...next, reason });
-      }
       return { coverage: start === startDate && end === endDate ? 'full' as const : 'partial' as const,
-        range, crawledAt: crawledAt ? stamp(crawledAt) : null, destinations: picks };
+        range, crawledAt: crawledAt ? stamp(crawledAt) : null, destinations: candidates };
     } finally {
       finishSearch();
     }
   }
+}
+
+export type TripBatch = Awaited<ReturnType<AiTripService['searchCandidates']>>;
+
+/** Both policies see the same batch returned by the existing engine; never mutate it. */
+export function rankTripBatch(batch: TripBatch, strategy: 'existing' | 'rules') {
+  const remaining = [...batch.destinations];
+  type Candidate = typeof remaining[number];
+  if (strategy === 'rules') {
+    const destinations = remaining.sort((a, b) => a.leaveDays - b.leaveDays || a.travelMinutes - b.travelMinutes
+      || a.city.localeCompare(b.city, 'zh-CN')).slice(0, 3).map(item => ({ ...item, reason: '少请假优先，往返耗时次之' }));
+    return { ...batch, destinations };
+  }
+  const destinations: Array<Candidate & { reason: string }> = [];
+  const policies: Array<[string, (a: Candidate, b: Candidate) => number]> = [
+    ['优先少请假', (a, b) => a.leaveDays - b.leaveDays],
+    ['其他目的地中停留最久', (a, b) => b.stayMinutes - a.stayMinutes],
+    ['其他目的地中往返耗时最短', (a, b) => a.travelMinutes - b.travelMinutes],
+  ];
+  for (const [reason, compare] of policies) {
+    const next = remaining.sort(compare).shift();
+    if (next) destinations.push({ ...next, reason });
+  }
+  return { ...batch, destinations };
 }

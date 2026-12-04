@@ -14,6 +14,7 @@ const requestSchema = z.object({
   previous: tripSearchCriteria.optional(),
 }).strict();
 
+type LabTimings = { modelMs: number | null; searchMs: number | null };
 type SearchResult = Awaited<ReturnType<AiTripService['search']>>;
 
 function summarize(result: SearchResult) {
@@ -34,13 +35,19 @@ export class TripAgentService {
   constructor(private readonly planner: AiTripService, private readonly model: DeepSeekTripModel,
     private readonly telemetry?: TripTelemetry, private readonly prompt?: TripChatPrompt, private readonly settings?: TripSettings) {}
 
-  async chat(input: unknown, trace?: TripTrace) {
+  async chat(input: unknown, trace?: TripTrace, timings?: LabTimings) {
     const switches = await this.settings?.runtime();
-    const run = () => this.answer(input, switches?.prompt ?? false);
+    const run = () => this.answer(input, switches?.prompt ?? false, timings);
     return switches?.tracing && this.telemetry ? this.telemetry.spans.turn(run, trace) : run();
   }
 
-  private async answer(input: unknown, remotePrompt: boolean) {
+  async chatForLab(input: unknown) {
+    const timings: LabTimings = { modelMs: null, searchMs: null };
+    const reply = await this.chat(input, undefined, timings);
+    return { reply, timings };
+  }
+
+  private async answer(input: unknown, remotePrompt: boolean, timings?: LabTimings) {
     const spans = this.telemetry?.spans;
     if (!this.model.enabled()) throw new ServiceUnavailableException('行程助手未启用');
     const request = requestSchema.safeParse(input);
@@ -62,10 +69,12 @@ export class TripAgentService {
         schema: tripSearchCriteria,
       });
       spans?.phase('model');
+      const modelStarted = performance.now();
       const response = await this.model.invokeChat([
         new SystemMessage(instruction.text),
         ...messages.map(({ role, content }) => role === 'user' ? new HumanMessage(content) : new AIMessage(content)),
       ], searchTool, deadline, instruction.reference);
+      if (timings) timings.modelMs = Math.round(performance.now() - modelStarted);
       if (deadline.aborted) throw new GatewayTimeoutException('行程助手响应超时，请稍后重试');
       // Only one validated search; the resulting cards do not need another model call.
       spans?.phase('tool_validation');
@@ -76,7 +85,9 @@ export class TripAgentService {
         try {
           spans?.phase('search');
           const search = async () => {
+            const started = performance.now();
             const result = await searchTool.invoke(parsed.data);
+            if (timings) timings.searchMs = Math.round(performance.now() - started);
             spans?.searchResult(result.coverage, result.destinations.length);
             return result;
           };

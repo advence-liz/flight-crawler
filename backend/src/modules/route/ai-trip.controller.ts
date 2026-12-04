@@ -62,6 +62,15 @@ export class AiTripController {
     return this.agent.chat(input);
   }
 
+  @Post('lab-chat')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async labChat(@Req() req: Request, @Body() input: unknown) {
+    const { id, isAdmin } = await this.auth.user(req, true);
+    await this.reserveChat(id, isAdmin);
+    return this.agent.chatForLab(input);
+  }
+
   @Get('status')
   async status() {
     const enabled = this.model.enabled() && (await this.settings.runtime()).chat;

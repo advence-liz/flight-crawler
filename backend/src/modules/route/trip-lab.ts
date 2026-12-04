@@ -1,8 +1,9 @@
-import { BadRequestException, Body, Controller, HttpCode, Injectable, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Header, HttpCode, Injectable, Post, Req } from '@nestjs/common';
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import { z } from 'zod/v4';
-import { AdminGuard } from '../../admin.guard';
-import { AiTripService } from './ai-trip.service';
+import type { Request } from 'express';
+import { SiteAuthService } from './site-auth.service';
+import { AiTripService, rankTripBatch, type TripBatch } from './ai-trip.service';
 import { beijingNow, DAY_MS, MAX_SEARCH_DAYS, tripSearchCriteria } from './ai-trip-intent';
 
 const inputSchema = tripSearchCriteria.pick({ origin: true, destination: true, startDate: true, endDate: true,
@@ -11,7 +12,7 @@ type Criteria = z.infer<typeof tripSearchCriteria>;
 type Results = Awaited<ReturnType<AiTripService['search']>>;
 type Outcome = 'matches' | 'no_matches' | 'outside_coverage';
 const state = Annotation.Root({ input: Annotation<unknown>(), criteria: Annotation<Criteria>(),
-  results: Annotation<Results>(), outcome: Annotation<Outcome>(), steps: Annotation<string[]>() });
+  batch: Annotation<TripBatch>(), searchMs: Annotation<number>(), ranked: Annotation<{ rules: Results; existing: Results }>(), outcome: Annotation<Outcome>(), steps: Annotation<string[]>() });
 
 @Injectable()
 export class TripLab {
@@ -28,16 +29,18 @@ export class TripLab {
         minStayHours: null, maxStayHours: null, departureWeekday: null, arrivalWeekday: null,
         departAfter: null, arriveBefore: null, unresolved: [] }, steps: ['prepare'] };
     })
-    .addNode('search', async ({ criteria, steps }) => ({ results: await this.search.search(criteria), steps: [...steps, 'search'] }))
+    .addNode('search', async ({ criteria, steps }) => {
+      const started = performance.now();
+      const batch = await this.search.searchCandidates(criteria);
+      return { batch, searchMs: Math.round(performance.now() - started), steps: [...steps, 'search'] };
+    })
     .addNode('outside_coverage', ({ steps }) => ({ outcome: 'outside_coverage' as const, steps: [...steps, 'outside_coverage'] }))
     .addNode('no_matches', ({ steps }) => ({ outcome: 'no_matches' as const, steps: [...steps, 'no_matches'] }))
-    .addNode('rank', ({ results, steps }) => ({ outcome: 'matches' as const, steps: [...steps, 'rank'],
-      results: results.coverage === 'none' ? results : { ...results, destinations: [...results.destinations]
-        .sort((a, b) => a.leaveDays - b.leaveDays || a.travelMinutes - b.travelMinutes || a.city.localeCompare(b.city, 'zh-CN'))
-        .map(item => ({ ...item, reason: '少请假优先，往返耗时次之' })) } }))
+    .addNode('rank', ({ batch, steps }) => ({ outcome: 'matches' as const, steps: [...steps, 'rank'],
+      ranked: { rules: rankTripBatch(batch, 'rules'), existing: rankTripBatch(batch, 'existing') } }))
     .addEdge(START, 'prepare').addEdge('prepare', 'search')
-    .addConditionalEdges('search', ({ results }) => results.coverage === 'none' ? 'outside_coverage'
-      : results.destinations.length === 0 ? 'no_matches' : 'rank', ['outside_coverage', 'no_matches', 'rank'])
+    .addConditionalEdges('search', ({ batch }) => batch.coverage === 'none' ? 'outside_coverage'
+      : batch.destinations.length === 0 ? 'no_matches' : 'rank', ['outside_coverage', 'no_matches', 'rank'])
     .addEdge('rank', END).addEdge('no_matches', END).addEdge('outside_coverage', END)
     .compile();
 
@@ -45,17 +48,22 @@ export class TripLab {
 
   async plan(input: unknown) {
     const start = performance.now();
-    const { outcome, criteria, results, steps } = await this.graph.invoke({ input }, { recursionLimit: 8 });
-    return { outcome, criteria, results, steps, durationMs: Math.round(performance.now() - start) };
+    const { outcome, criteria, batch, ranked, searchMs, steps } = await this.graph.invoke({ input }, { recursionLimit: 8 });
+    const empty = { ...batch, destinations: [] };
+    return { outcome, criteria, results: ranked?.rules ?? empty, baseline: ranked?.existing ?? empty,
+      candidateCount: batch.destinations.length, searchMs, steps, durationMs: Math.round(performance.now() - start) };
   }
 }
 
 @Controller('routes/trip-lab')
-@UseGuards(AdminGuard)
 export class TripLabController {
-  constructor(private readonly lab: TripLab) {}
+  constructor(private readonly lab: TripLab, private readonly auth: SiteAuthService) {}
 
   @Post('graph')
   @HttpCode(200)
-  plan(@Body() input: unknown) { return this.lab.plan(input); }
+  @Header('Cache-Control', 'no-store')
+  async plan(@Req() req: Request, @Body() input: unknown) {
+    await this.auth.user(req, true);
+    return this.lab.plan(input);
+  }
 }
