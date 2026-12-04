@@ -1,5 +1,39 @@
 import { generateKeyPair, SignJWT } from 'jose';
-import { regressionSubject, verifyRegressionToken } from './trip-regression';
+import { regressionSubject, selectRegressionWindow, TripRegressionController, verifyRegressionToken } from './trip-regression';
+
+const now = '2026-12-04T18:05:45.000Z';
+
+it('checks a bounded date list for a direct 666-card trip with a late return', async () => {
+  const probe = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await expect(selectRegressionWindow(now, probe)).resolves.toEqual({ startDate: '2026-12-04', endDate: '2026-12-17' });
+  expect(probe.mock.calls.map(([criteria]) => [criteria.startDate, criteria.endDate])).toEqual([
+    ['2026-12-06', '2026-12-13'], ['2026-12-04', '2026-12-17'],
+  ]);
+  expect(probe.mock.calls.every(([criteria]) => criteria.origin === '上海浦东' && criteria.card === '666'
+    && criteria.maxTransfers === 0 && criteria.returnDepartAfter === '14:00')).toBe(true);
+});
+
+it('stops at the first usable window and fails distinctly if none exist', async () => {
+  const first = jest.fn().mockResolvedValue(true);
+  await expect(selectRegressionWindow(now, first)).resolves.toEqual({ startDate: '2026-12-06', endDate: '2026-12-13' });
+  expect(first).toHaveBeenCalledTimes(1);
+  const none = jest.fn().mockResolvedValue(false);
+  await expect(selectRegressionWindow(now, none)).rejects.toMatchObject({ status: 422 });
+  expect(none).toHaveBeenCalledTimes(2);
+});
+
+it('does not send a model turn or reserve quota when the fixture has no trips', async () => {
+  const conversation = { read: jest.fn().mockResolvedValue({ turns: [] }), send: jest.fn() };
+  const quota = { reserveTripRegression: jest.fn() };
+  const search = jest.fn().mockResolvedValue({ destinations: [] });
+  const deps = [conversation, quota, {}, {}, { search }] as unknown as ConstructorParameters<typeof TripRegressionController>;
+  const controller = new TripRegressionController(...deps);
+  jest.spyOn(controller as unknown as { subject: () => Promise<string> }, 'subject').mockResolvedValue('test-regression');
+  await expect(controller.send({} as Parameters<typeof controller.send>[0], 'first')).rejects.toMatchObject({ status: 422 });
+  expect(search).toHaveBeenCalledTimes(2);
+  expect(conversation.send).not.toHaveBeenCalled();
+  expect(quota.reserveTripRegression).not.toHaveBeenCalled();
+});
 
 it('accepts only a signed token for the exact main-branch workflow and audience', async () => {
   const { privateKey, publicKey } = await generateKeyPair('RS256');
