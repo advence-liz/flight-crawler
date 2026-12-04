@@ -52,12 +52,68 @@ describe('Trip conversational agent', () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { text: '666卡，明后天想找个地方直飞来回', patch: { origin: null }, answer: '你想从哪座城市或哪个机场出发？' },
+    { text: '12月12号上海出发，666卡', patch: { startDate: '2026-12-12', endDate: null }, answer: '你最晚哪天要回来？' },
+    { text: '上海出发，12月14号前回来，666卡', patch: { startDate: null, endDate: '2026-12-14' }, answer: '你最早哪天可以出发？' },
+    { text: '帮我找随心飞直飞往返', patch: { origin: null, startDate: null, endDate: null }, answer: '你想从哪座城市或哪个机场出发？' },
+    { text: '12月广州出发，找不会下雨且酒店500以内的地方', patch: { unresolved: ['天气', '酒店预算'] },
+      answer: '有些条件目前无法用于航班筛选，我还没有查航班。如果这些条件可以不参与筛选，我可以按日期、城市、权益卡等航班条件查。要先这样查吗？' },
+  ])('clarifies without executing an incomplete tool call: $text', async ({ text, patch, answer }) => {
+    const { service, search, invokeChat } = setup();
+    // Use the real planner's early input validation; no flight I/O is needed.
+    const planner = new AiTripService(undefined!, undefined!, undefined!);
+    search.mockImplementation(planner.search.bind(planner));
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+      { id: 'incomplete', name: 'search_round_trips', args: { ...prior, ...patch } },
+    ] }));
+    const response = await service.chatForLab({ messages: [{ role: 'user', content: text }] });
+    expect(response.reply).toEqual({ text: answer });
+    expect(response.timings.searchMs).toBeNull();
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['上海出发，666卡，有哪些直飞往返？', false],
+    ['上海出发找个周末出去玩，周五下班后走，周日晚上10点前到家', true],
+  ])('searches an assumed window once and discloses it: %s', async (text, noMatches) => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-03T17:30:00Z'));
+    try {
+      const { service, search, invokeChat } = setup();
+      const criteria = { ...prior, startDate: null, endDate: null };
+      if (noMatches) search.mockResolvedValue({ coverage: 'full', crawledAt: null,
+        range: { minDate: '2026-12-01', maxDate: '2026-12-25' }, destinations: [] });
+      invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+        { id: 'open-dates', name: 'search_round_trips', args: criteria },
+      ] }));
+      const reply = await service.chat({ messages: [{ role: 'user', content: text }] });
+      const executed = { ...criteria, startDate: '2026-12-04', endDate: '2026-12-17' };
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(search).toHaveBeenCalledWith(executed);
+      expect(reply.criteria).toEqual(executed);
+      expect(reply.text).toContain('先按 2026-12-04 至 2026-12-17 查找');
+      expect(reply.text).toContain(noMatches ? '没有放宽条件' : '长沙');
+      expect(invokeChat).toHaveBeenCalledTimes(1);
+    } finally { clock.mockRestore(); }
+  });
+
   it('accepts DeepSeek null for an unused destination exclusion', async () => {
     const { service, search, invokeChat } = setup();
     invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ id: 'search-1', name: 'search_round_trips',
       args: { ...prior, excludeDestinations: null, returnDepartAfter: null } }] }));
     await expect(service.chat({ messages })).resolves.toHaveProperty('results');
     expect(search).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 403])('directs users to manual search when the provider rejects credentials (HTTP %i)', async status => {
+    const { service, search, invokeChat } = setup();
+    invokeChat.mockRejectedValue(Object.assign(new Error('raw provider message'), { status }));
+    await expect(service.chat({ messages })).rejects.toMatchObject({
+      status: 503,
+      message: '行程助手暂不可用，请先使用手动查航班',
+    });
+    expect(invokeChat).toHaveBeenCalledTimes(1);
+    expect(search).not.toHaveBeenCalled();
   });
 
   it('rejects an invalid tool call without running the flight engine', async () => {

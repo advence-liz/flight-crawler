@@ -33,7 +33,12 @@ const puppeteer = backend('puppeteer');
       assert.equal(input.tools[0].function.name, 'search_round_trips');
       assert.equal(input.max_tokens, 4096);
       assert.deepEqual(input.thinking, { type: 'disabled' });
-      const args = requests.length === 1 ? criteria : requests.length === 2 ? { ...criteria, returnDepartAfter: '14:00' } : requests.length === 3 ? labCriteria : { ...labCriteria, returnDepartAfter: '14:00' };
+      const latest = input.messages.at(-1).content;
+      const args = latest === '666卡，明后天想找个地方直飞来回' ? { ...criteria, origin: null }
+        : latest === '那帮我找不下雨、酒店不超过500的地方' ? { ...criteria, unresolved: ['天气', '酒店预算'] }
+        : latest === '上海浦东出发，666卡，有哪些直飞往返？' ? { ...criteria, startDate: null, endDate: null }
+        : requests.length === 1 ? criteria : requests.length === 2 ? { ...criteria, returnDepartAfter: '14:00' }
+        : requests.length === 3 ? labCriteria : { ...labCriteria, returnDepartAfter: '14:00' };
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ id: 'fixture', model: 'deepseek-flash', usage: { prompt_tokens: 41, completion_tokens: 13, total_tokens: 54 }, choices: [{ index: 0, finish_reason: 'tool_calls',
         message: { role: 'assistant', content: null, tool_calls: [{ id: 'flight-search', type: 'function',
@@ -203,6 +208,19 @@ const puppeteer = backend('puppeteer');
     await page.waitForFunction(() => document.querySelector('header button[aria-label="打开导航菜单"]'));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.setViewport({ width: 1280, height: 800 });
+    await page.goto(`${origin}/#/guide`, { waitUntil: 'domcontentloaded' });
+    await clickButton('行程助手');
+    await send('666卡，明后天想找个地方直飞来回');
+    await visible('你想从哪座城市或哪个机场出发？');
+    await send('那帮我找不下雨、酒店不超过500的地方');
+    await visible('我还没有查航班');
+    assert.equal(await page.evaluate(() => document.querySelector('[role=log]').innerText.includes('找到')), false);
+    assert.equal(requests.length, 6, 'two clarifications should each use one model request');
+    await send('上海浦东出发，666卡，有哪些直飞往返？');
+    await visible('你没限定日期，我先按');
+    await visible('找到 1 个符合条件的方案：长沙');
+    assert.equal(requests.length, 7, 'one model request should be enough to apply dates and search');
+    console.log('PASS assistant: clarifications return no flights; flexible dates default to a disclosed window and return a flight (model fixture)');
     const requestsBeforeSettings = requests.length;
     const settingsUrl = `${origin}/api/admin/ai-settings`;
     assert.equal((await fetch(settingsUrl)).status, 401);
