@@ -59,6 +59,17 @@ test('clean-room context excludes diagnostic output as well as credentials and c
   for (const pattern of ['**/*.log', '**/debug-screenshots', '**/debug-screenshots-view', '**/debug-*.png', '**/coverage', '**/.nyc_output', '**/*.tsbuildinfo']) assert(patterns.has(pattern), `Missing ${pattern}`);
 });
 
+test('clean-room database exclusions retain SQLite implementation and test source files', () => {
+  const patterns = readFileSync(resolve(root, '.dockerignore'), 'utf8').split('\n').filter(pattern => pattern.includes('.sqlite'));
+  for (const file of ['backend/src/modules/maintenance/retention.sqlite.ts', 'backend/src/modules/maintenance/retention.sqlite.spec.ts']) {
+    assert(!patterns.some(pattern => matchesGlob(file, pattern)), `Source excluded from build: ${file}`);
+  }
+  for (const file of ['data/test.sqlite', 'data/test.sqlite3', 'data/test.sqlite-wal', 'data/test.sqlite-shm',
+    'data/test.sqlite-journal', 'data/test.sqlite3-wal', 'data/test.sqlite3-shm']) {
+    assert(patterns.some(pattern => matchesGlob(file, pattern)), `Database file included in build: ${file}`);
+  }
+});
+
 test('the reusable maintenance skill is included in Git and clean-room distributions', () => {
   const gitPatterns = new Set(readFileSync(resolve(root, '.gitignore'), 'utf8').split('\n'));
   const dockerPatterns = new Set(readFileSync(resolve(root, '.dockerignore'), 'utf8').split('\n'));
