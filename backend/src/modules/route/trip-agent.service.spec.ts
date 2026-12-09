@@ -2,6 +2,9 @@ import { AIMessage } from '@langchain/core/messages';
 import { TripAgentService } from './trip-agent.service';
 import { AiTripService } from './ai-trip.service';
 import { DeepSeekTripModel } from './deepseek-trip-model';
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { tripTelemetry, TripTelemetry } from './trip-telemetry';
+import { TripSettings } from './trip-settings';
 
 const prior = {
   origin: '上海', destination: null, startDate: '2026-12-01', endDate: '2026-12-25',
@@ -10,7 +13,7 @@ const prior = {
 };
 const messages = [{ role: 'user', content: '不去北京，其他条件不变' }];
 
-function setup() {
+function setup(telemetry?: TripTelemetry) {
   const invokeChat = jest.fn().mockResolvedValue(new AIMessage({ content: '', tool_calls: [
     { id: 'search-1', name: 'search_round_trips', args: { ...prior, excludeDestinations: ['北京'] } },
   ] }));
@@ -20,9 +23,62 @@ function setup() {
       stayMinutes: 1920, leaveDays: 0, travelMinutes: 240 }],
   });
   const model = { enabled: () => true, invokeChat };
-  const service = new TripAgentService(searchAdapter(search), model as unknown as DeepSeekTripModel);
+  const service = new TripAgentService(searchAdapter(search), model as unknown as DeepSeekTripModel, telemetry, undefined,
+    telemetry ? { runtime: async () => ({ tracing: true, prompt: false }) } as TripSettings : undefined);
   return { service, search, invokeChat };
 }
+
+describe('redacted agent diagnostics', () => {
+  it.each([
+    { patch: { origin: null }, reason: 'missing_origin' },
+    { patch: { startDate: null }, reason: 'missing_start_date' },
+    { patch: { endDate: null }, reason: 'missing_end_date' },
+    { patch: { unresolved: ['天气'] }, reason: 'unsupported_constraints' },
+  ])('records the actual gate and reply without searching: $reason', async ({ patch, reason }) => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    try {
+      const { service, search, invokeChat } = setup({ spans: tripTelemetry(provider.getTracer('test')) } as TripTelemetry);
+      invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ id: 'fixture', name: 'search_round_trips', args: { ...prior, ...patch } }] }));
+      const reply = await service.chat({ messages: [{ role: 'user', content: '上海出发；13800138000' }] });
+      const root = exporter.getFinishedSpans().find(s => s.name === 'trip-chat')!;
+      const output = JSON.parse(String(root.attributes['langfuse.observation.output']));
+      expect(output).toMatchObject({ outcome: 'invalid_criteria', clarificationReason: reason, reply: reply.text, proposedCriteria: { ...prior, ...patch } });
+      expect(JSON.parse(String(root.attributes['langfuse.observation.input']))).toHaveProperty('messages.0.content', '上海出发；[电话]');
+      expect(search).not.toHaveBeenCalled();
+    } finally { await provider.shutdown(); }
+  });
+
+  it('captures model-only replies without claiming a known clarification reason', async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    try {
+      const { service, search, invokeChat } = setup({ spans: tripTelemetry(provider.getTracer('test')) } as TripTelemetry);
+      invokeChat.mockResolvedValue(new AIMessage({ content: '你想从哪座城市出发？', response_metadata: { finish_reason: 'stop' } }));
+      await service.chat({ messages });
+      const output = JSON.parse(String(exporter.getFinishedSpans()[0].attributes['langfuse.observation.output']));
+      expect(output).toMatchObject({ outcome: 'assistant_reply', reply: '你想从哪座城市出发？' });
+      expect(output).not.toHaveProperty('clarificationReason');
+      expect(search).not.toHaveBeenCalled();
+    } finally { await provider.shutdown(); }
+  });
+
+  it('records proposed null dates separately from the executed default window', async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+    try {
+      const { service, invokeChat } = setup({ spans: tripTelemetry(provider.getTracer('test')) } as TripTelemetry);
+      invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ id: 'fixture', name: 'search_round_trips', args: { ...prior, startDate: null, endDate: null } }] }));
+      const reply = await service.chat({ messages });
+      const spans = exporter.getFinishedSpans();
+      const tool = spans.find(s => s.name === 'search_round_trips')!;
+      const root = spans.find(s => s.name === 'trip-chat')!;
+      expect(JSON.parse(String(tool.attributes['langfuse.observation.input']))).toEqual(reply.criteria);
+      expect(JSON.parse(String(tool.attributes['langfuse.observation.output']))).toMatchObject({ coverage: 'full', resultCount: 1, cities: ['长沙'] });
+      expect(JSON.parse(String(root.attributes['langfuse.observation.output']))).toMatchObject({ reply: reply.text, proposedCriteria: { startDate: null, endDate: null } });
+    } finally { await provider.shutdown(); }
+  });
+});
 
 function searchAdapter(search: jest.Mock) { return { search } as unknown as AiTripService; }
 
