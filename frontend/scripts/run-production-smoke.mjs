@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
+import { verifyOAuthStart } from './regression-production-auth.mjs';
 
 const site = 'https://flight-crawler-frontend.onrender.com';
 const mcp = 'https://flight-crawler.onrender.com/api/mcp';
@@ -67,9 +68,10 @@ await check('mcp-guest-denied', async () => {
   assert.equal((await reply.json()).id, 1);
   return 'unsigned request rejected';
 });
+await check('oauth-production-entry', () => verifyOAuthStart());
 skip('mcp-authorized-tools', 'Requires a dedicated flight MCP fixture token; isolated MCP tests still run.');
 skip('assistant-real-model', 'Run the separate OIDC Trip regression workflow; this probe never spends model quota.');
-skip('oauth-real-provider', 'Requires a dedicated real OAuth test account; no personal session is reused.');
+skip('oauth-real-provider', 'Manual real-provider login after auth integration/config changes; callback/session automation runs in isolated CI.');
 
 const table = '\n| Production check | Status | Time (ms) | Evidence |\n|---|---|---:|---|\n' + report.map(row =>
   `| ${row.name} | ${row.status} | ${row.ms} | ${row.summary.replace(/[\r\n|]/g, ' ')} |`).join('\n') + '\n';
