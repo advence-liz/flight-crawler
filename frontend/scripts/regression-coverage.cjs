@@ -2,6 +2,7 @@ const browserSuites = Object.freeze([
   ['account', 'smoke-account.cjs'],
   ['destination-preview', 'smoke-default-preview.cjs'],
   ['guide', 'smoke-guide.cjs'],
+  ['oauth-local-provider', 'smoke-oauth.cjs'],
   ['search-performance', 'smoke-search-speed.cjs'],
   ['trip-assistant-ui', 'smoke-trip-agent.cjs'],
   ['user-management', 'smoke-user-management.cjs'],

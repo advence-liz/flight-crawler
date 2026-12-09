@@ -28,7 +28,7 @@ const frontend = step('frontend-build', ['npm', '--prefix', 'frontend', 'run', '
 step('backend-tests-postgres', ['npm', '--prefix', 'backend', 'test', '--', '--runInBand'], { ready: dbReady });
 for (const [name, script] of browserSuites) {
   step(name, [process.execPath, `frontend/scripts/${script}`], { ready: frontend
-    && (name !== 'trip-assistant-ui' || backend) && (name !== 'user-management' || (backend && dbReady)) });
+    && (name !== 'trip-assistant-ui' || backend) && (!['user-management', 'oauth-local-provider'].includes(name) || (backend && dbReady)) });
 }
 const summary = '\n| Isolated check | Status | Time (ms) |\n|---|---|---:|\n'
   + rows.map(row => `| ${row.name} | ${row.status} | ${row.ms} |`).join('\n') + '\n';
