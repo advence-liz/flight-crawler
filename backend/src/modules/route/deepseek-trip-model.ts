@@ -92,9 +92,11 @@ export class DeepSeekTripModel implements OnApplicationBootstrap {
       const invoke = () => client.invoke(messages, { signal });
       const send = () => this.telemetry ? this.telemetry.spans.model(model, async report => {
         const response = await invoke();
-        report(response.usage_metadata);
+        report(response.usage_metadata, { text: response.text,
+          toolCalls: (response.tool_calls ?? []).map(({ name, args }) => ({ tool: name, args })) });
         return response;
-      }, prompt) : invoke();
+      }, prompt, messages.map(message => ({ role: message.getType() === 'human' ? 'user' : message.getType() === 'ai' ? 'assistant' : message.getType(),
+        content: message.content }))) : invoke();
       return databaseUrl ? this.budget.run(databaseUrl, 'chat', send, () => usage, signal) : send();
     };
     try {

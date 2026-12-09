@@ -147,7 +147,7 @@ export default function TripAgent() {
         <div className={styles.composer}>
           <Sender value={draft} onChange={(value) => setDraft(value.slice(0, 500))} onSubmit={(value) => void send(value)}
             disabled={busy || historyError} placeholder="说说你想怎么飞" autoSize={{ minRows: 1, maxRows: 3 }} />
-          <small>消息会发送给 DeepSeek 并保存在账号会话中，请勿填写敏感信息。</small>
+          <small>消息会发送给 DeepSeek 并保存在账号会话中；观测开启时，脱敏后的对话与查询条件会发送至 Langfuse Japan 用于排障。自动脱敏可能遗漏，请勿填写敏感信息。</small>
         </div>
       </div>
     </Modal>

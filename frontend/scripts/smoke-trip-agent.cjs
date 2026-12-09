@@ -111,6 +111,16 @@ const puppeteer = backend('puppeteer');
       await page.keyboard.press('Enter');
     };
     await clickButton('行程助手');
+    await visible('观测开启时，脱敏后的对话与查询条件会发送至 Langfuse Japan');
+    await visible('自动脱敏可能遗漏，请勿填写敏感信息');
+    await page.setViewport({ width: 390, height: 844 });
+    await page.waitForFunction(() => {
+      const notice = document.querySelector('textarea[placeholder="说说你想怎么飞"]')?.closest('[class*="composer"]')?.querySelector('small');
+      if (!notice) return false;
+      const rect = notice.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= innerHeight && document.documentElement.scrollWidth <= innerWidth;
+    });
+    await page.setViewport({ width: 1280, height: 800 });
     await send(`上海浦东到长沙，${day(3)} 到 ${day(5)}，666卡`);
     await visible('找到 1 个符合条件的方案：长沙');
     await page.click('[role=log] details summary');
@@ -249,6 +259,11 @@ const puppeteer = backend('puppeteer');
     }
     await page.goto(`${origin}/#/ai-settings`, { waitUntil: 'domcontentloaded' });
     await visible('当前 10 次／人');
+    await visible('脱敏后的对话输入、助手回复和查询条件');
+    await visible('不采集 Cookie 或账号身份');
+    await visible('规则脱敏可能遗漏');
+    await visible('Langfuse 的访问权限与数据保留期限需单独配置');
+    assert.equal(await page.evaluate(() => document.body.innerText.includes('不上传对话原文、查询条件或用户身份')), false);
     const usageUrl = `${origin}/api/routes/ai-trip/usage`;
     const budgetPatch = (cookie, dailyLimitCny) => fetch(usageUrl, { method: 'PATCH',
       headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ dailyLimitCny }) });

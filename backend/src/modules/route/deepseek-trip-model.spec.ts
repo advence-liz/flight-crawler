@@ -1,6 +1,8 @@
 import { HumanMessage } from '@langchain/core/messages';
 import { DeepSeekTripModel } from './deepseek-trip-model';
 import { TripAiBudget } from './trip-ai-budget';
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { tripTelemetry, TripTelemetry } from './trip-telemetry';
 
 it('budgets each LangChain attempt separately and preserves raw DeepSeek usage on success', async () => {
   const env = process.env;
@@ -16,16 +18,26 @@ it('budgets each LangChain attempt separately and preserves raw DeepSeek usage o
   });
   process.env = { ...env, SITE_AUTH_ENABLED: 'true', TRIP_AI_ENABLED: 'true', DEEPSEEK_API_KEY: 'fixture',
     DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_BASE_URL: 'https://api.deepseek.com', TRIP_AI_BUDGET_DATABASE_URL: 'fixture' };
+  const exporter = new InMemorySpanExporter();
+  const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const spans = tripTelemetry(provider.getTracer('test'));
   try {
-    const model = new DeepSeekTripModel({ run } as unknown as TripAiBudget);
-    const reply = await model.invokeChat([new HumanMessage('查航班')], {
+    const model = new DeepSeekTripModel({ run } as unknown as TripAiBudget, { spans } as TripTelemetry);
+    const reply = await spans.turn(() => model.invokeChat([new HumanMessage('上海出发；13800138000')], {
       type: 'function', function: { name: 'search_round_trips', parameters: { type: 'object' } },
-    }, AbortSignal.timeout(5000));
+    }, AbortSignal.timeout(5000)));
     expect(reply.text).toBe('从哪里出发？');
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(run.mock.calls.map(([db, channel]) => [db, channel])).toEqual([['fixture', 'chat'], ['fixture', 'chat']]);
     expect(receipts).toEqual([usage]);
+    const generations = exporter.getFinishedSpans().filter(s => s.name === 'model-attempt');
+    expect(generations).toHaveLength(2);
+    expect(JSON.parse(String(generations[1].attributes['langfuse.observation.input']))).toEqual([{ role: 'user', content: '上海出发；[电话]' }]);
+    expect(JSON.parse(String(generations[1].attributes['langfuse.observation.output']))).toEqual({ text: '从哪里出发？', toolCalls: [] });
+    expect(JSON.stringify(generations.map(s => s.attributes))).not.toContain('13800138000');
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body)).messages.at(-1).content).toBe('上海出发；13800138000');
   } finally {
+    await provider.shutdown();
     process.env = env;
     fetch.mockRestore();
   }

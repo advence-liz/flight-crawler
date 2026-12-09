@@ -21,10 +21,10 @@ const DEFAULT_WINDOW_DAYS = 14;
 
 function clarify(criteria: z.infer<typeof tripSearchCriteria>) {
   // Never silently drop a constraint that the model flagged as unresolved.
-  if (criteria.unresolved.length) return '有些条件目前无法用于航班筛选，我还没有查航班。如果这些条件可以不参与筛选，我可以按日期、城市、权益卡等航班条件查。要先这样查吗？';
-  if (!criteria.origin) return '你想从哪座城市或哪个机场出发？';
-  if (!criteria.startDate && criteria.endDate) return '你最早哪天可以出发？';
-  if (criteria.startDate && !criteria.endDate) return '你最晚哪天要回来？';
+  if (criteria.unresolved.length) return { reason: 'unsupported_constraints', text: '有些条件目前无法用于航班筛选，我还没有查航班。如果这些条件可以不参与筛选，我可以按日期、城市、权益卡等航班条件查。要先这样查吗？' } as const;
+  if (!criteria.origin) return { reason: 'missing_origin', text: '你想从哪座城市或哪个机场出发？' } as const;
+  if (!criteria.startDate && criteria.endDate) return { reason: 'missing_start_date', text: '你最早哪天可以出发？' } as const;
+  if (criteria.startDate && !criteria.endDate) return { reason: 'missing_end_date', text: '你最晚哪天要回来？' } as const;
 }
 
 function summarize(result: SearchResult) {
@@ -47,7 +47,11 @@ export class TripAgentService {
 
   async chat(input: unknown, trace?: TripTrace, timings?: LabTimings) {
     const switches = await this.settings?.runtime();
-    const run = () => this.answer(input, switches?.prompt ?? false, timings);
+    const run = async () => {
+      const reply = await this.answer(input, switches?.prompt ?? false, timings);
+      this.telemetry?.spans.reply(reply.text);
+      return reply;
+    };
     return switches?.tracing && this.telemetry ? this.telemetry.spans.turn(run, trace) : run();
   }
 
@@ -69,6 +73,7 @@ export class TripAgentService {
     const deadline = AbortSignal.timeout(45_000);
     const { messages, previous } = request.data;
     try {
+      spans?.request(messages, previous);
       spans?.phase('prompt');
       const today = beijingNow().slice(0, 10);
       const variables = { beijing_date: today, previous_criteria: JSON.stringify(previous ?? null) };
@@ -93,10 +98,12 @@ export class TripAgentService {
       if (call) {
         const parsed = tripSearchCriteria.safeParse(call.args);
         if (!parsed.success) throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
+        spans?.proposed(parsed.data);
         const question = clarify(parsed.data);
         if (question) {
           spans?.outcome('invalid_criteria');
-          return { text: question };
+          spans?.clarification(question.reason);
+          return { text: question.text };
         }
         const assumed = !parsed.data.startDate && !parsed.data.endDate;
         const criteria = assumed ? { ...parsed.data, startDate: today,
@@ -108,10 +115,10 @@ export class TripAgentService {
             const started = performance.now();
             const result = await searchTool.invoke(criteria);
             if (timings) timings.searchMs = Math.round(performance.now() - started);
-            spans?.searchResult(result.coverage, result.destinations.length);
+            spans?.searchResult(result.coverage, result.destinations.length, result.destinations.map(item => item.city));
             return result;
           };
-          const results = await (spans ? spans.search(search) : search());
+          const results = await (spans ? spans.search(search, criteria) : search());
           if (deadline.aborted) throw new GatewayTimeoutException('行程助手响应超时，请稍后重试');
           spans?.phase('response');
           spans?.outcome(results.coverage === 'none' ? 'outside_coverage' : results.destinations.length ? 'matches' : 'no_matches');
@@ -119,6 +126,7 @@ export class TripAgentService {
         } catch (error) {
           if (error instanceof BadRequestException) {
             spans?.outcome('invalid_criteria');
+            spans?.clarification('search_validation');
             return { text: `${error.message}。你可以直接补充或更正，我再查。` };
           }
           if (error instanceof HttpException) throw error;
