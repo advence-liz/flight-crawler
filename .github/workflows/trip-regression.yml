@@ -17,7 +17,7 @@ jobs:
   trip:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 5
     permissions:
       id-token: write
     steps:
@@ -35,24 +35,57 @@ jobs:
           const endpoint = 'https://flight-crawler-frontend.onrender.com/api/routes/ai-trip/regression';
           const tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
           tokenUrl.searchParams.set('audience', 'flight-crawler:trip-regression');
-          const tokenReply = await fetch(tokenUrl, { headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` }, signal: AbortSignal.timeout(10000) });
+          async function fetchStage(stage, url, options, timeout, retries = 0) {
+            for (let attempt = 0; ; attempt++) {
+              let reply;
+              try {
+                reply = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(timeout) });
+              } catch (error) {
+                const reason = ['TimeoutError', 'AbortError'].includes(error?.name) ? 'request timed out' : 'network request failed';
+                if (attempt >= retries) throw new Error(`${stage}: ${reason}`);
+                console.log(`${stage}: ${reason}; retrying preflight once`);
+              }
+              if (reply && (attempt >= retries || ![502, 503, 504].includes(reply.status))) return reply;
+              if (reply) {
+                console.log(`${stage}: HTTP ${reply.status}; retrying preflight once`);
+                await reply.body?.cancel().catch(() => {});
+              }
+              await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+          }
+          async function readJson(stage, reply) {
+            try { return await reply.json(); }
+            catch { throw new Error(`${stage}: expected a complete JSON response`); }
+          }
+          const tokenReply = await fetchStage('OIDC token issuance', tokenUrl, { headers: { Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` } }, 10000, 1);
           assert(tokenReply.ok, `OIDC token issuance: HTTP ${tokenReply.status}`);
-          const token = (await tokenReply.json()).value;
+          const token = (await readJson('OIDC token issuance', tokenReply))?.value;
           assert(typeof token === 'string' && token.length > 0, 'Missing OIDC token');
           console.log(`::add-mask::${token}`);
-          const guest = await fetch(endpoint, { redirect: 'error', signal: AbortSignal.timeout(12000) });
-          assert.equal(guest.status, 401, 'unauthenticated regression requests must be rejected');
-          const site = await fetch(endpoint.replace(/regression$/, 'conversation'), { headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(12000) });
-          assert.equal(site.status, 401, 'regression identity must not authenticate as a website user');
+          const guest = await fetchStage('public regression entry', endpoint, {}, 22000, 1);
+          assert.equal(guest.status, 401, `public regression entry: HTTP ${guest.status}; expected guest HTTP 401`);
+          const headers = { Authorization: `Bearer ${token}` };
+          const site = await fetchStage('site identity isolation', endpoint.replace(/regression$/, 'conversation'), { headers }, 12000, 1);
+          assert.equal(site.status, 401, 'site identity isolation: regression token unexpectedly accepted or site returned an error');
           const request = async (method, path = '') => {
+            const stage = `${method} ${path || '/'}`;
             const time = performance.now();
-            const res = await fetch(endpoint + path, { method, headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(65000) });
-            console.log(`${method} ${path || '/'}: HTTP ${res.status} (${Math.round(performance.now() - time)} ms)`);
-            if (res.status === 422) {
-              throw new Error(`No usable flight fixture for ${path}; no model turn was sent for this step`);
+            const res = await fetchStage(stage, endpoint + path, { method, headers }, method === 'POST' ? 65000 : 15000);
+            console.log(`${stage}: HTTP ${res.status} (${Math.round(performance.now() - time)} ms)`);
+            if (res.status === 422 && method === 'POST') {
+              throw new Error(`${stage}: no usable flight fixture; no model turn was sent for this step (HTTP 422)`);
             }
-            assert(res.ok, `${method} ${path || '/'} failed (HTTP ${res.status})`);
-            return res.status === 204 ? undefined : res.json();
+            if (res.status === 429) {
+              // Classify known values without printing response bodies or credentials.
+              const body = await res.json().catch(() => null);
+              const reason = body?.code === 'TRIP_AI_DAILY_BUDGET' ? 'site model budget limit'
+                : body?.message === 'Regression daily limit reached' ? 'regression daily limit reached'
+                : body?.message === 'Regression authentication busy' ? 'regression authentication busy' : 'rate limited';
+              throw new Error(`${stage}: ${reason} (HTTP 429)`);
+            }
+            if (res.status === 409 && method === 'POST') throw new Error(`${stage}: regression assertion or conversation conflict (HTTP 409)`);
+            assert(res.ok, `${stage} failed (HTTP ${res.status})`);
+            return res.status === 204 ? undefined : readJson(stage, res);
           };
           const verifySearch = (reply, step) => {
             assert(reply.criteria, `${step}: no executed search criteria`);
@@ -60,6 +93,7 @@ jobs:
             assert(reply.results?.length > 0, `${step}: no flight cards`);
             assert(reply.results.every(r => r.outboundSegments === 1 && typeof r.returnDeparture === 'string'), `${step}: invalid cards`);
           };
+          let journeyFailed = false;
           try {
             assert.deepEqual((await request('GET')).turns, [], 'run must start with an isolated conversation');
             const first = await request('POST', `/${firstStep}`);
@@ -99,8 +133,17 @@ jobs:
             assert.equal(after.sessionId, before.sessionId);
             console.log(`TRIP_TRACE_SESSION=${after.sessionId}`);
             console.log(`verified ${suite}: first=${dates ? first.cardCount : first.results.length} cards; follow-up=${dates ? follow.cardCount : follow.results.length} cards; history=2 turns`);
+          } catch (error) {
+            journeyFailed = true;
+            throw error;
           } finally {
-            await request('DELETE');
-            assert.deepEqual((await request('GET')).turns, [], 'test conversation was not removed');
+            try {
+              await request('DELETE');
+              const state = await request('GET');
+              assert(Array.isArray(state?.turns) && state.turns.length === 0, 'test conversation was not removed');
+            } catch (cleanupError) {
+              if (!journeyFailed) throw cleanupError;
+              console.error(`Regression cleanup failed: ${cleanupError.message}`);
+            }
           }
           JS
