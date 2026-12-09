@@ -15,6 +15,7 @@ const state = Annotation.Root({
   incoming: Annotation<Message | null>(),
   turns: Annotation<Turn[]>(),
   previous: Annotation<z.infer<typeof tripSearchCriteria> | undefined>(),
+  unverifiedConstraints: Annotation<string[] | undefined>(),
   traceSession: Annotation<string>(),
   traceTurn: Annotation<number>(),
 });
@@ -31,14 +32,15 @@ export class TripConversationService implements OnModuleDestroy {
 
   private createGraph(saver: BaseCheckpointSaver) {
     return new StateGraph(state)
-      .addNode('answer', async ({ incoming, turns = [], previous, traceSession, traceTurn }) => {
+      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn }) => {
         if (!incoming) throw new BadRequestException('请提供一条有效的对话消息');
         const messages = turns.slice(-5).flatMap(({ message, reply }) => [
           { role: 'user', content: message.text }, { role: 'assistant', content: reply.text },
         ]);
-        const reply = await this.agent.chat({ messages: [...messages, { role: 'user', content: incoming.text }], previous }, { sessionId: traceSession, turn: traceTurn });
+        const reply = await this.agent.chat({ messages: [...messages, { role: 'user', content: incoming.text }], previous,
+          ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) }, { sessionId: traceSession, turn: traceTurn });
         return { incoming: null, turns: [...turns, { message: incoming, reply }].slice(-MAX_TURNS),
-          previous: reply.criteria ?? previous };
+          previous: reply.criteria ?? previous, unverifiedConstraints: reply.unverifiedConstraints ?? unverifiedConstraints };
       })
       .addEdge(START, 'answer')
       .addEdge('answer', END)

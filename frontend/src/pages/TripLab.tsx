@@ -161,7 +161,9 @@ export default function TripLab() {
       </Card></Col>
       <Col xs={24} md={12}><Card size="small" title="现有 AI 助手 · 实际查询结果">
         {aiError ? <Alert type="error" message={aiError.message} action={aiError.retryable && graph && <Button size="small" disabled={busy} onClick={() => void execute(true, graph)}>只重试 AI（原条件）</Button>} /> : ai ? <Space direction="vertical" style={{ width: '100%' }}>
-          <Typography.Text>请求往返 {ai.durationMs} ms · 模型阶段 {ai.timings.modelMs ?? "—"} ms · 查航班 {ai.timings.searchMs ?? "—"} ms</Typography.Text><Typography.Paragraph>{ai.reply.text}</Typography.Paragraph><Results results={ai.reply.results} />
+          <Typography.Text>请求往返 {ai.durationMs} ms · 模型阶段 {ai.timings.modelMs ?? "—"} ms · 查航班 {ai.timings.searchMs ?? "—"} ms</Typography.Text><Typography.Paragraph>{ai.reply.text}</Typography.Paragraph>
+          {!!ai.reply.unverifiedConstraints?.length && <Alert type="warning" showIcon message={`尚未核验：${ai.reply.unverifiedConstraints.join('、')}`} description="这些附加要求未参与航班筛选；候选不代表已满足全部要求。" />}
+          <Results results={ai.reply.results} />
         </Space> : <Typography.Text type="secondary">{busy && runAi ? '等待模型结果' : '仅在点击运行对照时调用'}</Typography.Text>}
       </Card></Col>
     </Row>

@@ -73,7 +73,7 @@ export class DeepSeekTripModel implements OnApplicationBootstrap {
     return this.budget.setDailyLimit(this.budgetDatabase(), limitNanoCny);
   }
 
-  async invokeChat(messages: BaseMessage[], searchTool: Parameters<ChatOpenAI['bindTools']>[0][number], signal: AbortSignal, prompt?: TripPromptReference) {
+  async invokeChat(messages: BaseMessage[], tools: Parameters<ChatOpenAI['bindTools']>[0], signal: AbortSignal, prompt?: TripPromptReference) {
     const { baseURL, model, apiKey, databaseUrl } = this.requireTarget();
     // Each actual HTTP attempt gets its own ticket; disable SDK retries.
     const attempt = () => {
@@ -88,7 +88,7 @@ export class DeepSeekTripModel implements OnApplicationBootstrap {
           if (databaseUrl && response.ok) usage = (await response.clone().json().catch(() => null))?.usage;
           return response;
         } },
-      }).bindTools([searchTool]);
+      }).bindTools(tools);
       const invoke = () => client.invoke(messages, { signal });
       const send = () => this.telemetry ? this.telemetry.spans.model(model, async report => {
         const response = await invoke();

@@ -9,6 +9,7 @@ on:
         options:
           - late-return
           - dates
+          - answer-first
 permissions: {}
 concurrency:
   group: production-trip-regression
@@ -29,9 +30,10 @@ jobs:
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
           const suite = process.env.TRIP_REGRESSION_SUITE || 'late-return';
-          assert(['late-return', 'dates'].includes(suite), 'Unknown regression suite');
+          assert(['late-return', 'dates', 'answer-first'].includes(suite), 'Unknown regression suite');
           const dates = suite === 'dates';
-          const [firstStep, followStep] = dates ? ['weekend', 'relative-date'] : ['first', 'follow-up'];
+          const answerFirst = suite === 'answer-first';
+          const [firstStep, followStep] = dates ? ['weekend', 'relative-date'] : answerFirst ? ['candidates', 'candidate-follow-up'] : ['first', 'follow-up'];
           const endpoint = 'https://flight-crawler-frontend.onrender.com/api/routes/ai-trip/regression';
           const tokenUrl = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
           tokenUrl.searchParams.set('audience', 'flight-crawler:trip-regression');
@@ -93,6 +95,12 @@ jobs:
             assert(reply.results?.length > 0, `${step}: no flight cards`);
             assert(reply.results.every(r => r.outboundSegments === 1 && typeof r.returnDeparture === 'string'), `${step}: invalid cards`);
           };
+          const verifyPending = reply => {
+            const pending = reply.unverifiedConstraints;
+            assert(Array.isArray(pending) && pending.every(item => typeof item === 'string'), 'invalid unverified requirements');
+            assert(pending.some(item => /雨|天气/.test(item)), 'unverified weather requirement missing');
+            assert(pending.some(item => /酒店|住宿/.test(item) && /500|五百/.test(item)), 'unverified hotel budget missing');
+          };
           let journeyFailed = false;
           try {
             assert.deepEqual((await request('GET')).turns, [], 'run must start with an isolated conversation');
@@ -104,6 +112,11 @@ jobs:
             } else {
               verifySearch(first, 'first');
               assert.equal(first.criteria.card, '666');
+              if (answerFirst) {
+                assert.equal(first.criteria.origin, '上海浦东');
+                assert.equal(first.criteria.maxTransfers, 0);
+                verifyPending(first);
+              }
             }
             const follow = await request('POST', `/${followStep}`);
             if (dates) {
@@ -126,13 +139,21 @@ jobs:
               }
               assert.equal(follow.criteria.returnDepartAfter, '14:00');
               assert(follow.results.every(r => r.returnDeparture.slice(11, 16) >= '14:00'), 'return cards violate the requested time');
+              if (answerFirst) {
+                verifyPending(follow);
+                assert.deepEqual({ ...follow.criteria, excludeDestinations: follow.criteria.excludeDestinations ?? [] },
+                  { ...first.criteria, excludeDestinations: first.criteria.excludeDestinations ?? [], returnDepartAfter: '14:00' }, 'follow-up should only change return departure time');
+                assert.deepEqual(follow.unverifiedConstraints, first.unverifiedConstraints, 'follow-up lost unverified requirements');
+              }
             }
+            if (answerFirst) assert.equal((await request('POST', '/clear-requirements')).cleared, true, 'requirements were not cleared without searching');
             const after = await request('GET');
-            assert.deepEqual(after.turns, [firstStep, followStep]);
+            const expectedTurns = [firstStep, followStep, ...(answerFirst ? ['clear-requirements'] : [])];
+            assert.deepEqual(after.turns, expectedTurns);
             assert.match(after.sessionId, /^[a-f0-9-]{36}$/);
             assert.equal(after.sessionId, before.sessionId);
             console.log(`TRIP_TRACE_SESSION=${after.sessionId}`);
-            console.log(`verified ${suite}: first=${dates ? first.cardCount : first.results.length} cards; follow-up=${dates ? follow.cardCount : follow.results.length} cards; history=2 turns`);
+            console.log(`verified ${suite}: first=${dates ? first.cardCount : first.results.length} cards; follow-up=${dates ? follow.cardCount : follow.results.length} cards; history=${expectedTurns.length} turns`);
           } catch (error) {
             journeyFailed = true;
             throw error;
