@@ -31,6 +31,27 @@ Render 构建入口为 [render-build.sh](../render-build.sh)，它在构建时�
 
 需要执行 CI 回归时先区分无凭证隔离、生产只读、生产 MCP 和付费 Trip lane。对应 [Flight regression](../.github/workflows/flight-regression.yml) 与 [Trip regression](../.github/workflows/trip-regression.yml)。
 
+## 自动清理默认关闭，启用后先预演再授权删除
+
+独立维护任务每小时北京时间第 23 分钟执行，不依赖爬虫开关，不在启动时立即清理。默认不连接 PostgreSQL 或操作 SQLite；配置只通过已授权的后端进程环境设置，不把生产连接复制到本地。
+
+| 设置 | 默认值 | 含义 |
+|---|---|---|
+| `DATA_RETENTION_ENABLED` | `false` | `true` 才运行维护任务 |
+| `DATA_RETENTION_DRY_RUN` | `true` | 只统计待清理数量；删除还需显式设为 `false` |
+| `DATA_RETENTION_CONVERSATION_DAYS` | `30` | checkpoint 保留天数；整段超过期限未写入的会话才整体删除 |
+| `DATA_RETENTION_USAGE_DAYS` | `90` | 日次数保留天数，按北京时间日界计算 |
+| `DATA_RETENTION_LOG_DAYS` | `30` | 爬虫日志保留天数，跳过 `running` |
+| `DATA_RETENTION_SQLITE_WARN_MB` | `64` | SQLite 主文件与 WAL/SHM 合计告警阈值，单位 MiB |
+| `DATA_RETENTION_POSTGRES_WARN_MB` | `400` | 每个已配置 PostgreSQL 数据库的大小告警阈值，单位 MiB；不是服务商额度 |
+
+- SQLite 删除北京时间今天之前的航班、已过期缓存和旧日志。普通表每轮最多 500 条；航班变更时同一事务清空全部查询缓存。保留今天航班，不在线运行全库 `VACUUM`。
+- 对话按写入使用的同一账号锁跳过活跃写入，每轮最多检查 100 个候选会话。仍有近期写入的会话只剪除过期历史 checkpoint，保留各 namespace 最新状态及恢复依赖；不会清空仍在使用的最新状态。
+- 日次数仅清理 `flight_mcp_daily_quota`、`flight_trip_regression_daily`、`flight_site_daily_email`、`flight_site_daily_chat`、`flight_mcp_user_daily_usage`，每表每轮最多 500 条。账号、Token、会话登录与 `trip_ai_*` 金额账本不在删除范围。
+- 日志仅记录数据源角色、预演标记、数量和字节阈值，不记录连接串、账号或对话。超过阈值发出 `storage` 警告；默认单轮 30 秒取消，数据库另设锁与语句超时，多个实例用数据库锁互斥。
+
+生产启用和取消预演分别需要明确授权：先检查预演数量、配置对应的数据源及可恢复备份，再允许删除。删除使数据库页可复用，不保证物理文件立即缩小；SQLite 离线发布链路仍负责压缩，PostgreSQL 空间回收依赖托管库自身维护。当前实现与隔离测试见 [maintenance 模块](../backend/src/modules/maintenance/retention.service.ts)。
+
 ## 数据恢复不能混用 SQLite 与 PostgreSQL
 
 - 航班快照在 SQLite，来自 data 分支；本地安全开发使用副本，不写受跟踪的初始快照。

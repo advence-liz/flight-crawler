@@ -20,7 +20,10 @@
 !.claude/skills/project-self-maintenance
 **/.DS_Store
 **/*.db
-**/*.sqlite*
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite-*
+**/*.sqlite3-*
 !backend/data/flight-crawler.db
 **/*.db-wal
 **/*.db-shm
