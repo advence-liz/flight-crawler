@@ -11,4 +11,4 @@ paths: "backend/src/modules/flight/**,backend/src/modules/crawler/**"
 - 修改快照、重爬和删除旧数据属于写操作；本地查不到航班先核对日期覆盖，不以触发真实爬取作为默认诊断。
 - 航班 SQLite 可从 data 分支恢复，网站账号、预算及 checkpoint 不在该快照中；替换航班库不等于备份或恢复 PostgreSQL。
 
-目前航班归一与爬取入库仍缺少独立行为 spec；间接 MCP/浏览器覆盖不能替代新增行为的失败测试。开发入口见 [开发技能](../skills/flight-crawler-dev/SKILL.md)，数据运维见 [数据技能](../skills/flight-crawler-data/SKILL.md)。
+专项行为验证见 [JSON 协议](../../backend/src/modules/crawler/hnair-json.spec.ts)、[真实 Chrome 构造网络](../../backend/src/modules/crawler/hnair-json.browser.spec.ts) 与 [SQLite 原子替换](../../backend/src/modules/flight/flight.service.spec.ts)；间接 MCP/浏览器覆盖不能替代新增行为的失败测试。开发入口见 [开发技能](../skills/flight-crawler-dev/SKILL.md)，数据运维见 [数据技能](../skills/flight-crawler-data/SKILL.md)。

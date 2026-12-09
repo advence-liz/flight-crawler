@@ -1,4 +1,178 @@
+import { EventEmitter } from 'node:events';
 import { CrawlerService } from './crawler.service';
+import * as puppeteer from 'puppeteer';
+import * as json from './hnair-json';
+
+jest.mock('puppeteer', () => ({ launch: jest.fn() }));
+
+describe('crawler strategy routing', () => {
+  const original = process.env.CRAWLER_STRATEGY;
+  afterEach(() => {
+    if (original === undefined) delete process.env.CRAWLER_STRATEGY;
+    else process.env.CRAWLER_STRATEGY = original;
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+  const invoke = (service: any) => Reflect.apply(CrawlerService.prototype['crawlFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班', '2666权益卡航班']]);
+  it.each([undefined, 'dom'])('keeps old implementation for %s', async value => {
+    if (value === undefined) delete process.env.CRAWLER_STRATEGY;
+    else process.env.CRAWLER_STRATEGY = value;
+    const service = { crawlDomFlightsByDate: jest.fn().mockResolvedValue(['legacy']), crawlJsonFlightsByDate: jest.fn() };
+    await expect(invoke(service)).resolves.toEqual(['legacy']);
+    expect(service.crawlJsonFlightsByDate).not.toHaveBeenCalled();
+  });
+  it.each(['dom', 'json'])('leaves normalization-sensitive deduplication to persistence for %s', async strategy => {
+    process.env.CRAWLER_STRATEGY = strategy;
+    const flight = { flightNo: 'HU1234', origin: '北京首都', destination: '深圳', departureTime: new Date('2026-12-16T07:30Z'), cardType: '666权益卡航班' };
+    const rows = [flight, { ...flight }, { ...flight, cardType: '2666权益卡航班' }];
+    const service = { crawlDomFlightsByDate: jest.fn().mockResolvedValue(rows), crawlJsonFlightsByDate: jest.fn().mockResolvedValue(rows) };
+    expect(await invoke(service)).toHaveLength(3);
+  });
+  it('explicitly chooses JSON without DOM fallback', async () => {
+    process.env.CRAWLER_STRATEGY = 'json';
+    const service = { crawlDomFlightsByDate: jest.fn(), crawlJsonFlightsByDate: jest.fn().mockRejectedValue(new Error('business_failure')) };
+    await expect(invoke(service)).rejects.toThrow('business_failure');
+    expect(service.crawlDomFlightsByDate).not.toHaveBeenCalled();
+  });
+  it('rejects invalid config without opening pages', async () => {
+    process.env.CRAWLER_STRATEGY = 'typo';
+    await expect(invoke({})).rejects.toThrow('invalid_schedule_strategy');
+  });
+  it.each(['context', 'page'])('releases a hung %s setup at 45 seconds and closes late resources', async stage => {
+    jest.useFakeTimers();
+    let release!: (value: any) => void;
+    const delayed = new Promise(resolve => { release = resolve; });
+    const page = { close: jest.fn().mockResolvedValue(undefined) };
+    const context = { newPage: jest.fn().mockReturnValue(stage === 'page' ? delayed : Promise.resolve(page)), close: jest.fn().mockResolvedValue(undefined) };
+    const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn().mockReturnValue(stage === 'context' ? delayed : Promise.resolve(context)) });
+    const service = { browser, activeJsonQueries: new Set() };
+    let outcome = 'pending';
+    const pending = Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']])
+      .then(() => { outcome = 'resolved'; }, (error: Error) => { outcome = error.message; });
+    await jest.advanceTimersByTimeAsync(45000);
+    expect(outcome).toBe('schedule_query_aborted');
+    release(stage === 'context' ? context : page);
+    await jest.advanceTimersByTimeAsync(0);
+    await pending;
+    expect(context.close).toHaveBeenCalled();
+    expect(service.activeJsonQueries.size).toBe(0);
+    expect(browser.listenerCount('disconnected')).toBe(0);
+  });
+  it('bounds cleanup when closing a context also hangs', async () => {
+    jest.useFakeTimers();
+    const context = { newPage: jest.fn().mockReturnValue(new Promise(() => {})), close: jest.fn().mockReturnValue(new Promise(() => {})) };
+    const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn().mockResolvedValue(context) });
+    const service = { browser, activeJsonQueries: new Set() };
+    let outcome = 'pending';
+    const pending = Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']])
+      .catch((error: Error) => { outcome = error.message; });
+    await jest.advanceTimersByTimeAsync(45000);
+    expect(context.close).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1000);
+    await pending;
+    expect(outcome).toBe('schedule_query_aborted');
+    expect(service.activeJsonQueries.size).toBe(0);
+    expect(browser.listenerCount('disconnected')).toBe(0);
+  });
+  it('reports a sanitized browser disconnect instead of an airline failure', async () => {
+    jest.useFakeTimers();
+    const context = { newPage: jest.fn().mockReturnValue(new Promise(() => {})), close: jest.fn().mockResolvedValue(undefined) };
+    const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn().mockResolvedValue(context) });
+    const service = { browser, activeJsonQueries: new Set() };
+    const pending = Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']]);
+    let outcome = 'pending';
+    void pending.then(() => { outcome = 'resolved'; }, (error: Error) => { outcome = error.message; });
+    browser.connected = false;
+    browser.emit('disconnected');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(outcome).toBe('schedule_browser_disconnected');
+  });
+  it.each([false, true])('preserves the completed query outcome when cleanup disconnects the browser: failure=%s', async failure => {
+    const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn() });
+    const context = {
+      newPage: jest.fn().mockResolvedValue({}),
+      close: jest.fn().mockImplementation(async () => { browser.connected = false; browser.emit('disconnected'); }),
+    };
+    browser.createBrowserContext.mockResolvedValue(context);
+    const service = { browser, activeJsonQueries: new Set() };
+    const query = jest.spyOn(json, 'querySchedulePage');
+    if (failure) query.mockRejectedValue(new Error('http_failure'));
+    else query.mockResolvedValue([]);
+    const pending = Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']]);
+    if (failure) await expect(pending).rejects.toThrow(/^schedule_query_failed$/);
+    else await expect(pending).resolves.toEqual([]);
+    expect(context.close).toHaveBeenCalledTimes(1);
+    expect(service.activeJsonQueries.size).toBe(0);
+  });
+  it.each([false, true])('closes isolated JSON context on success/failure=%s', async failure => {
+    const page = { close: jest.fn().mockResolvedValue(undefined) };
+    const context = { newPage: jest.fn().mockResolvedValue(page), close: jest.fn().mockResolvedValue(undefined) };
+    const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn().mockResolvedValue(context) });
+    const service = { browser, activeJsonQueries: new Set() };
+    const query = jest.spyOn(json, 'querySchedulePage');
+    if (failure) query.mockRejectedValue(new Error('private signed URL'));
+    else query.mockResolvedValue([]);
+    const pending = Reflect.apply((CrawlerService.prototype as any)['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']]);
+    if (failure) await expect(pending).rejects.toThrow(/^schedule_query_failed$/);
+    else await expect(pending).resolves.toEqual([]);
+    expect(context.close).toHaveBeenCalledTimes(1);
+    expect(service.activeJsonQueries.size).toBe(0);
+  });
+});
+
+describe('daily browser recovery', () => {
+  const original = process.env.CRAWLER_STRATEGY;
+  afterEach(() => {
+    jest.useRealTimers(); jest.clearAllMocks();
+    if (original === undefined) delete process.env.CRAWLER_STRATEGY;
+    else process.env.CRAWLER_STRATEGY = original;
+  });
+  it.each([
+    ['dom', 'schedule_browser_disconnected'], ['json', 'schedule_browser_disconnected'],
+    ['dom', 'schedule_query_failed'], ['json', 'schedule_query_failed'],
+  ])('retries local browser crashes, never airline rejection: %s / %s', async (strategy, errorCode) => {
+    process.env.CRAWLER_STRATEGY = strategy;
+    jest.useFakeTimers();
+    const oldBrowser = { connected: true, close: jest.fn().mockResolvedValue(undefined) };
+    const newBrowser = { connected: true, close: jest.fn().mockResolvedValue(undefined) };
+    const launch = jest.mocked(puppeteer.launch).mockReset().mockResolvedValueOnce(oldBrowser as any).mockResolvedValue(newBrowser as any);
+    const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const service = {
+      logger, stopRequested: false,
+      createCrawlerLog: jest.fn().mockResolvedValue({ id: 1 }), updateCrawlerLog: jest.fn(), completeCrawlerLog: jest.fn(),
+      flightService: { replaceFlightsByOriginAndDate: jest.fn().mockResolvedValue(0) },
+      crawlSinglePageWithBrowser: jest.fn().mockImplementation((browser: unknown) => browser === oldBrowser ? Promise.reject(new Error(errorCode)) : Promise.resolve([])),
+    };
+    const pending = Reflect.apply(CrawlerService.prototype['executeDailyTask'], service, ['2026-12-16', ['北京首都', '深圳', '上海浦东'], 1]);
+    await jest.advanceTimersByTimeAsync(2000);
+    const result = await pending;
+    if (errorCode === 'schedule_browser_disconnected') {
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(service.crawlSinglePageWithBrowser).toHaveBeenCalledTimes(6);
+      expect(service.flightService.replaceFlightsByOriginAndDate).toHaveBeenCalledTimes(3);
+      expect(service.flightService.replaceFlightsByOriginAndDate).toHaveBeenCalledWith(expect.any(String), '2026-12-16', [], { deduplicate: strategy === 'dom' });
+      expect(result.success).toBe(true);
+    } else {
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(service.crawlSinglePageWithBrowser).toHaveBeenCalledTimes(3);
+      expect(service.flightService.replaceFlightsByOriginAndDate).not.toHaveBeenCalled();
+      expect(result.success).toBe(false);
+    }
+  });
+  it.each(['dom', 'json'])('passes the same persistence policy through airport discovery: %s', async strategy => {
+    process.env.CRAWLER_STRATEGY = strategy;
+    const browser = { close: jest.fn().mockResolvedValue(undefined) };
+    jest.mocked(puppeteer.launch).mockReset().mockResolvedValue(browser as any);
+    const service = {
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() }, stopRequested: false,
+      crawlSinglePageWithBrowser: jest.fn().mockResolvedValue([]), completeCrawlerLog: jest.fn(),
+      flightService: { replaceFlightsByOriginAndDate: jest.fn().mockResolvedValue(0), getEnabledOriginAirports: jest.fn().mockResolvedValue(['北京首都']) },
+    };
+    await Reflect.apply(CrawlerService.prototype['executeDiscoverAirportsBackground'], service, [1, 1, ['北京首都'], ['2026-12-16'], {}]);
+    expect(service.flightService.replaceFlightsByOriginAndDate).toHaveBeenCalledWith('北京首都', '2026-12-16', [], { deduplicate: strategy === 'dom' });
+    expect(browser.close).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('crawler delays without deprecated browser APIs', () => {
   it.each([
