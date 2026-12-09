@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "随心飞特价行程爬虫前端应用",
   "type": "module",
+  "engines": { "node": ">=24 <25", "npm": ">=11 <12" },
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",

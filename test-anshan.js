@@ -1,8 +1,10 @@
 const puppeteer = require('./backend/node_modules/puppeteer');
+const { setTimeout: delay } = require('node:timers/promises');
+const { browserPath } = require('./scripts/project.cjs');
 
 (async () => {
   console.log('启动浏览器...');
-  const browser = await puppeteer.launch({ headless: false });
+  const browser = await puppeteer.launch({ executablePath: browserPath(), headless: false });
   const page = await browser.newPage();
 
   // 设置视口
@@ -20,7 +22,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   });
 
   console.log('页面加载完成');
-  await page.waitForTimeout(2000);
+  await delay(2000);
 
   // 选择666权益卡
   console.log('选择666权益卡...');
@@ -34,17 +36,17 @@ const puppeteer = require('./backend/node_modules/puppeteer');
     }
   });
 
-  await page.waitForTimeout(1000);
+  await delay(1000);
 
   // 点击出发地
   console.log('点击出发地...');
   await page.click('.dep-box');
-  await page.waitForTimeout(500);
+  await delay(500);
 
   // 输入鞍山
   console.log('输入鞍山...');
   await page.keyboard.type('鞍山');
-  await page.waitForTimeout(1000);
+  await delay(1000);
 
   // 选择鞍山
   console.log('选择鞍山...');
@@ -63,7 +65,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   });
 
   console.log(`城市选择结果: ${citySelected}`);
-  await page.waitForTimeout(1000);
+  await delay(1000);
 
   // 点击查询按钮
   console.log('点击查询按钮...');
@@ -86,7 +88,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
     console.log('等待异常:', error.message);
   }
 
-  await page.waitForTimeout(1000);
+  await delay(1000);
 
   // 检查页面状态
   const pageState = await page.evaluate(() => {
@@ -111,7 +113,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   console.log('截图已保存到: /tmp/anshan-test.png');
 
   console.log('等待30秒供查看...');
-  await page.waitForTimeout(30000);
+  await delay(30000);
 
   await browser.close();
   console.log('完成');

@@ -69,7 +69,7 @@ async function bootstrap() {
     Logger.log('Crawler CI listening on a private Unix socket', 'Bootstrap');
     return;
   }
-  await app.listen(port);
+  await app.listen(port, process.env.HOST || '0.0.0.0');
 
   console.log(`🚀 应用已启动: http://localhost:${port}`);
   console.log(`📚 API 文档: http://localhost:${port}/api`);

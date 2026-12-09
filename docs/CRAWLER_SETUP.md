@@ -359,11 +359,13 @@ page.on('pageerror', error => {
 
 **解决**:
 ```typescript
+import { setTimeout as delay } from 'node:timers/promises';
+
 // 滚动到底部
 await page.evaluate(() => {
   window.scrollTo(0, document.body.scrollHeight);
 });
-await page.waitForTimeout(2000);
+await delay(2000);
 ```
 
 ### Q4: 被反爬虫拦截

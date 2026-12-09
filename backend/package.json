@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "description": "随心飞特价行程爬虫后端服务",
   "main": "src/main.ts",
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11 <12"
+  },
   "scripts": {
     "start": "nest start",
     "start:prod": "node dist/main.js",
@@ -65,7 +69,7 @@
     "typescript": "^5.1.3"
   },
   "optionalDependencies": {
-    "puppeteer": "^21.11.0"
+    "puppeteer": "26.0.0"
   },
   "keywords": [
     "flight",
