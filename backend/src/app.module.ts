@@ -20,7 +20,7 @@ import { winstonConfig } from './config/logger.config';
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: '.env',
-      ignoreEnvFile: process.env.NODE_ENV === 'test',
+      ignoreEnvFile: process.env.NODE_ENV === 'test' || process.env.FLIGHT_IGNORE_ENV_FILE === 'true',
     }),
 
     // Winston 日志模块

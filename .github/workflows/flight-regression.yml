@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: |
             backend/package-lock.json
@@ -42,13 +42,48 @@ jobs:
         env:
           PUPPETEER_SKIP_DOWNLOAD: 'true'
       - run: npm ci --prefix frontend
+      - name: Verify real CLI context loading without an external model
+        run: |
+          version="$(node -p "require('./package.json').config.contextCliVersion")"
+          npm exec --yes --package="@anthropic-ai/claude-code@$version" -- npm run test:context
       - name: Run isolated regression and publish coverage table
         env:
           TEST_TRIP_AI_DATABASE_URL: postgresql://postgres:fixture-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/flight_regression_test
         run: |
           export PUPPETEER_EXECUTABLE_PATH="$(command -v google-chrome)"
           test -x "$PUPPETEER_EXECUTABLE_PATH"
+          node scripts/project.cjs doctor
+          npm run lint
+          npm run test:startup
           node frontend/scripts/run-isolated-regression.cjs
+  clean-machine:
+    if: github.event_name == 'pull_request' || inputs.suite == 'isolated' || inputs.suite == 'all-safe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build without host dependencies or caches
+        run: docker build --no-cache -f scripts/clean-room.Dockerfile -t flight-crawler-clean .
+      - name: Verify bootstrap, startup and full isolated regression
+        run: docker run --rm --init --shm-size=1g flight-crawler-clean
+  native-macos:
+    if: github.event_name == 'pull_request' || inputs.suite == 'isolated' || inputs.suite == 'all-safe'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm run bootstrap
+      - run: npm run test:contracts
+      - run: npm run doctor
+      - run: npm run lint
+      - run: npm run test:startup
   production-readonly:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.suite == 'production-readonly' || inputs.suite == 'all-safe')
     runs-on: ubuntu-latest
@@ -59,7 +94,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
       - run: node frontend/scripts/run-production-smoke.mjs
   snapshot-audit:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.suite == 'snapshot-audit'
@@ -74,7 +109,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
       - name: Compare crawler status, data branch and production
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -91,7 +126,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
       - run: node frontend/scripts/regression-production-auth.mjs mcp
         env:
           FLIGHT_REGRESSION_MCP_TOKEN: ${{ secrets.FLIGHT_REGRESSION_MCP_TOKEN }}
@@ -105,5 +140,5 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
       - run: node frontend/scripts/regression-production-auth.mjs oauth-start

@@ -9,6 +9,8 @@ description: 随心飞项目整体运维入口。用于查看项目基建、跨�
 
 | 现象或目标 | 进入对应技能 |
 |---|---|
+| 新电脑安装、平台重新授权、开发启动 | [开发技能](../flight-crawler-dev/SKILL.md)；平台安装与授权见[部署指南](../../../docs/DEPLOYMENT.md) |
+| 隔离测试、浏览器回归、迁移验收 | [测试技能](../flight-crawler-test/SKILL.md) |
 | 发布、核对线上 SHA、页面访问、API rewrite、OAuth 回调或 Render 请求日志 | [`/flight-crawler-release`](../flight-crawler-release/SKILL.md) |
 | 核对 Neon 连接、登录持久化、MCP/用户次数、全站金额账本、对话检查点 | [`/flight-crawler-db`](../flight-crawler-db/SKILL.md) |
 | 航班过期、日期覆盖、爬取失败、`data` 分支与本地 SQLite | [`/flight-crawler-data`](../flight-crawler-data/SKILL.md) |

@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+*.cjs text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+.nvmrc text eol=lf
+*.db binary

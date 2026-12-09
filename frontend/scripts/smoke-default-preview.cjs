@@ -39,7 +39,7 @@ const result = (...cities) => ({ destinations: cities.map(city), totalCount: cit
       ['different dates', builds[0], '/#/destination?origin=北京&departureDate=2026-12-01&returnDate=2026-12-02', 1280, false],
       ['different route', builds[0], '/#/guide', 1280, false],
     ]) {
-      const context = await browser.createIncognitoBrowserContext();
+      const context = await browser.createBrowserContext();
       try {
         const page = await context.newPage();
         if (cookie) await page.setCookie({ url: base, name: 'flight_origin', value: encodeURIComponent(cookie) });

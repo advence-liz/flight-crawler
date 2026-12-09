@@ -1,8 +1,10 @@
 const puppeteer = require('./backend/node_modules/puppeteer');
+const { setTimeout: delay } = require('node:timers/promises');
+const { browserPath } = require('./scripts/project.cjs');
 
 (async () => {
   console.log('🚀 启动浏览器...');
-  const browser = await puppeteer.launch({
+  const browser = await puppeteer.launch({ executablePath: browserPath(),
     headless: false,
     slowMo: 100  // 放慢操作速度，便于观察
   });
@@ -23,7 +25,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   });
 
   console.log('✅ 页面加载完成');
-  await page.waitForTimeout(2000);
+  await delay(2000);
 
   // 选择666权益卡
   console.log('🎫 选择666权益卡...');
@@ -37,7 +39,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
     }
   });
 
-  await page.waitForTimeout(1000);
+  await delay(1000);
 
   // 截图：初始状态
   await page.screenshot({ path: '/tmp/daxing-01-init.png', fullPage: true });
@@ -46,7 +48,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   // 点击出发地
   console.log('🛫 点击出发地...');
   await page.click('.dep-box');
-  await page.waitForTimeout(500);
+  await delay(500);
 
   // 截图：出发地输入框打开
   await page.screenshot({ path: '/tmp/daxing-02-dep-box-opened.png', fullPage: true });
@@ -55,7 +57,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   // 输入"北京大兴"
   console.log('⌨️  输入"北京大兴"...');
   await page.keyboard.type('北京大兴');
-  await page.waitForTimeout(1500);
+  await delay(1500);
 
   // 截图：输入后的下拉列表
   await page.screenshot({ path: '/tmp/daxing-03-after-input.png', fullPage: true });
@@ -135,7 +137,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   }, '北京大兴');
 
   console.log(`\n选择结果: ${JSON.stringify(citySelected, null, 2)}`);
-  await page.waitForTimeout(1000);
+  await delay(1000);
 
   // 截图：选择后
   await page.screenshot({ path: '/tmp/daxing-04-after-select.png', fullPage: true });
@@ -152,7 +154,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   // 点击查询按钮
   console.log('\n🔍 点击查询按钮...');
   await page.click('.query-btn');
-  await page.waitForTimeout(3000);
+  await delay(3000);
 
   // 截图：查询结果
   await page.screenshot({ path: '/tmp/daxing-05-result.png', fullPage: true });
@@ -176,7 +178,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   console.log(`  - 页面文本预览: ${pageState.bodyTextSample}`);
 
   console.log('\n⏳ 等待30秒供查看...');
-  await page.waitForTimeout(30000);
+  await delay(30000);
 
   await browser.close();
   console.log('\n✅ 测试完成！');
