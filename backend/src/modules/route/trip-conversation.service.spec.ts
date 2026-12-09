@@ -42,10 +42,33 @@ it('restores completed turns by account, deduplicates, preserves criteria and cl
   }
 });
 
+it('retains unchecked requirements beyond the model message window, then clears them explicitly', async () => {
+  const { service, chat, criteria } = setup();
+  const account = randomUUID();
+  const reserve = async () => {};
+  chat.mockReset().mockResolvedValueOnce({ text: '航班候选，天气未核验', criteria, unverifiedConstraints: ['不下雨'] })
+    .mockResolvedValue({ text: '继续说明' });
+  try {
+    const first = await service.send(account, message, reserve);
+    await expect(service.read(account)).resolves.toEqual({ turns: [first] });
+    for (let i = 2; i <= 8; i++) await service.send(account, { id: `turn-${i}`, text: '解释一下' }, reserve);
+    expect(chat.mock.calls[7][0]).toMatchObject({ previous: criteria, unverifiedConstraints: ['不下雨'] });
+    expect(chat.mock.calls[7][0].messages.some((item: { content: string }) => item.content.includes('天气未核验'))).toBe(false);
+    chat.mockResolvedValueOnce({ text: '已取消天气要求', criteria, unverifiedConstraints: [] });
+    await service.send(account, { id: 'turn-9', text: '不要求天气了' }, reserve);
+    await service.send(account, { id: 'turn-10', text: '返程晚一点' }, reserve);
+    expect(chat.mock.calls[9][0]).toMatchObject({ unverifiedConstraints: [] });
+    await service.reset(account);
+    await service.send(account, message, reserve);
+    expect(chat.mock.calls[10][0]).not.toHaveProperty('unverifiedConstraints');
+  } finally { await service.onModuleDestroy(); }
+});
+
 (database ? it : it.skip)('restores a PostgreSQL checkpoint in a new service instance', async () => {
   const prior = process.env.TRIP_CHAT_DATABASE_URL;
   process.env.TRIP_CHAT_DATABASE_URL = database!;
   const { service, chat } = setup();
+  chat.mockReset().mockResolvedValue({ text: '仅为航班候选', unverifiedConstraints: ['不下雨'] });
   const next = setup();
   const account = randomUUID();
   try {
@@ -54,6 +77,7 @@ it('restores completed turns by account, deduplicates, preserves criteria and cl
     expect(next.chat).not.toHaveBeenCalled();
     await next.service.send(account, { id: 'turn-2', text: '返程晚一点' }, async () => {});
     expect(next.chat.mock.calls[0][1]).toEqual({ ...chat.mock.calls[0][1], turn: 2 });
+    expect(next.chat.mock.calls[0][0]).toMatchObject({ unverifiedConstraints: ['不下雨'] });
     await next.service.reset(account);
     await expect(service.read(account)).resolves.toEqual({ turns: [] });
   } finally {

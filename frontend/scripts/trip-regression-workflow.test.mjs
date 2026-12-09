@@ -28,10 +28,12 @@ const prelude = (label, options) => {
   if (label === 'GET /api/routes/ai-trip/conversation') return json(401);
 };
 
-test('runs both suites to completion and cleans their isolated history', async () => {
-  for (const suite of ['', 'dates']) {
+test('runs all three suites to completion and cleans their isolated history', async () => {
+  assert.match(workflow, /- answer-first/);
+  for (const suite of ['', 'dates', 'answer-first']) {
     const dates = suite === 'dates';
-    const steps = dates ? ['weekend', 'relative-date'] : ['first', 'follow-up'];
+    const answerFirst = suite === 'answer-first';
+    const steps = dates ? ['weekend', 'relative-date'] : answerFirst ? ['candidates', 'candidate-follow-up', 'clear-requirements'] : ['first', 'follow-up'];
     const sessionId = '00000000-0000-4000-8000-000000000001';
     const turns = [];
     const { result, calls, output } = run((label, options) => {
@@ -45,18 +47,81 @@ test('runs both suites to completion and cleans their isolated history', async (
       const step = steps[turns.length];
       assert.equal(label, `POST ${root}/${step}`);
       turns.push(step);
+      if (step === 'clear-requirements') return json(200, { cleared: true });
       const follow = turns.length === 2;
       const criteria = { startDate: dates && follow ? '2026-12-05' : '2026-12-04', endDate: dates && follow ? '2026-12-06' : '2026-12-17',
         origin: dates ? '深圳' : '上海浦东', card: dates ? null : '666', destination: null, maxTransfers: 0 };
       const coverage = 'full';
       if (dates) return json(200, { criteria, coverage, cardCount: follow ? 0 : 3, expectedCards: follow ? 0 : 3 });
       if (follow) criteria.returnDepartAfter = '14:00';
-      return json(200, { criteria, coverage, results: [{ outboundSegments: 1, returnDeparture: '2026-12-12T14:10:00.000Z' }] });
+      if (follow && answerFirst) criteria.excludeDestinations = [];
+      return json(200, { criteria, coverage, results: [{ outboundSegments: 1, returnDeparture: '2026-12-12T14:10:00.000Z' }],
+        ...(answerFirst && { unverifiedConstraints: ['全程不下雨', '住宿每晚不超过500元'] }) });
     }, suite);
     await result;
     assert.deepEqual(calls.filter(call => call.startsWith('POST ')), steps.map(step => `POST ${root}/${step}`));
     assert.deepEqual(calls.slice(-2), [`DELETE ${root}`, `GET ${root}`]);
     assert(output.some(line => line.includes(`verified ${suite || 'late-return'}:`)));
+  }
+});
+
+const answerFirstReply = follow => ({ criteria: { origin: '上海浦东', destination: null, startDate: '2026-12-04', endDate: '2026-12-17',
+  card: '666', maxTransfers: 0, minStayHours: null, ...(follow && { returnDepartAfter: '14:00' }) }, coverage: 'full',
+  results: [{ outboundSegments: 1, returnDeparture: '2026-12-12T14:10:00.000Z' }], unverifiedConstraints: ['不下雨', '酒店每晚500元以内'] });
+
+test('rejects malformed answer-first requirements before paying for a follow-up and still cleans history', async () => {
+  for (const pending of [null, [], ['酒店每晚500元以内'], ['不下雨', '酒店便宜'], ['不下雨', 500]]) {
+    const { calls, result } = run((label, options) => {
+      const early = prelude(label, options);
+      if (early) return early;
+      if (label === `GET ${root}`) return json(200, { sessionId: '00000000-0000-4000-8000-000000000001', turns: calls.includes(`DELETE ${root}`) ? [] : calls.includes(`POST ${root}/candidates`) ? ['candidates'] : [] });
+      if (label === `DELETE ${root}`) return new Response(null, { status: 204 });
+      assert.equal(label, `POST ${root}/candidates`);
+      return json(200, { ...answerFirstReply(false), unverifiedConstraints: pending });
+    }, 'answer-first');
+    await assert.rejects(result, /unverified|weather|hotel/i);
+    assert.deepEqual(calls.filter(call => call.startsWith('POST ')), [`POST ${root}/candidates`]);
+    assert.deepEqual(calls.slice(-2), [`DELETE ${root}`, `GET ${root}`]);
+  }
+});
+
+test('rejects answer-first follow-ups that change other criteria or lose pending requirements', async () => {
+  for (const patch of [{ criteria: { ...answerFirstReply(true).criteria, minStayHours: 36 } }, { unverifiedConstraints: ['天气晴朗', '酒店每晚500元以内'] }]) {
+    const turns = [];
+    const { calls, result } = run((label, options) => {
+      const early = prelude(label, options);
+      if (early) return early;
+      if (label === `GET ${root}`) return json(200, { sessionId: '00000000-0000-4000-8000-000000000001', turns });
+      if (label === `DELETE ${root}`) { turns.length = 0; return new Response(null, { status: 204 }); }
+      if (label === `POST ${root}/candidates`) { turns.push('candidates'); return json(200, answerFirstReply(false)); }
+      assert.equal(label, `POST ${root}/candidate-follow-up`);
+      turns.push('candidate-follow-up');
+      return json(200, { ...answerFirstReply(true), ...patch });
+    }, 'answer-first');
+    await assert.rejects(result);
+    assert(!calls.includes(`POST ${root}/clear-requirements`));
+    assert.deepEqual(calls.slice(-2), [`DELETE ${root}`, `GET ${root}`]);
+  }
+});
+
+test('does not retry any paid answer-first step when it fails', async () => {
+  const steps = ['candidates', 'candidate-follow-up', 'clear-requirements'];
+  for (const failed of steps) {
+    const turns = [];
+    const { calls, result } = run((label, options) => {
+      const early = prelude(label, options);
+      if (early) return early;
+      if (label === `GET ${root}`) return json(200, { sessionId: '00000000-0000-4000-8000-000000000001', turns });
+      if (label === `DELETE ${root}`) { turns.length = 0; return new Response(null, { status: 204 }); }
+      const step = steps[turns.length];
+      assert.equal(label, `POST ${root}/${step}`);
+      if (step === failed) return json(503);
+      turns.push(step);
+      return json(200, answerFirstReply(step === 'candidate-follow-up'));
+    }, 'answer-first');
+    await assert.rejects(result, /HTTP 503/);
+    assert.equal(calls.filter(call => call === `POST ${root}/${failed}`).length, 1);
+    assert.deepEqual(calls.slice(-2), [`DELETE ${root}`, `GET ${root}`]);
   }
 });
 

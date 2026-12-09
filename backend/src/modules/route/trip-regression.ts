@@ -123,20 +123,31 @@ export class TripRegressionController {
   async send(@Req() req: Request, @Param('step') step: string) {
     const id = await this.subject(req);
     if (step === 'weekend' || step === 'relative-date') return this.sendDate(id, step);
-    if (step !== 'first' && step !== 'follow-up') throw new ConflictException('Unknown regression step');
+    const candidate = ['candidates', 'candidate-follow-up', 'clear-requirements'].includes(step);
+    const steps = candidate ? ['candidates', 'candidate-follow-up', 'clear-requirements'] : ['first', 'follow-up'];
+    const index = steps.indexOf(step);
+    if (index < 0) throw new ConflictException('Unknown regression step');
     const state = await this.conversation.read(id);
     const existing = state.turns.find(turn => turn.message.id === step);
-    if (!existing && !isDeepStrictEqual(state.turns.map(turn => turn.message.id), step === 'first' ? [] : ['first'])) {
-      throw new ConflictException('Late-return regression steps must run in order');
+    if (!existing && !isDeepStrictEqual(state.turns.map(turn => turn.message.id), steps.slice(0, index))) {
+      throw new ConflictException('Regression steps must run in order');
     }
-    if (step === 'follow-up' && !state.turns[0]?.reply.criteria) throw new ConflictException('First search not completed');
-    const window = step === 'first' && !existing ? await selectRegressionWindow(beijingNow(), async criteria =>
+    const first = state.turns[0]?.reply;
+    if (index > 0 && !first?.criteria) throw new ConflictException('First search not completed');
+    const window = index === 0 && !existing ? await selectRegressionWindow(beijingNow(), async criteria =>
       (await this.planner.search(criteria)).destinations.length > 0) : undefined;
-    const text = window ? `查${REGRESSION_ORIGIN}出发，整趟行程在 ${window.startDate} 至 ${window.endDate} 内，直飞往返，目的地不限，用666权益卡。`
-      : `其他条件不变，只筛选返程 ${REGRESSION_RETURN_AFTER} 后起飞的航班。`;
+    const text = window ? `查${REGRESSION_ORIGIN}出发，整趟行程在 ${window.startDate} 至 ${window.endDate} 内，直飞往返，目的地不限，用666权益卡。${candidate ? '希望不下雨，酒店每晚不超过500元。' : ''}`
+      : step === 'clear-requirements' ? '取消天气和酒店预算要求，先别重新查航班。'
+        : `其他条件不变，只筛选返程 ${REGRESSION_RETURN_AFTER} 后起飞的航班。`;
     const turn = existing ?? await this.conversation.send(id, { id: step, text }, () => this.reserve());
     const criteria = turn.reply.criteria;
-    if (step === 'first') {
+    if (step === 'clear-requirements') {
+      if (criteria || turn.reply.results || !isDeepStrictEqual(turn.reply.unverifiedConstraints, [])) {
+        throw new ConflictException('Requirements were not cleared without searching');
+      }
+      return { cleared: true };
+    }
+    if (index === 0) {
       // Check stored requests too, so replay cannot turn a mismatched first turn into success.
       const dates = /整趟行程在 (\d{4}-\d{2}-\d{2}) 至 (\d{4}-\d{2}-\d{2}) 内/.exec(turn.message.text);
       if (!dates || criteria?.origin !== REGRESSION_ORIGIN || criteria.card !== '666' || criteria.maxTransfers !== 0
@@ -144,7 +155,20 @@ export class TripRegressionController {
         throw new ConflictException('First turn did not preserve the preflight criteria');
       }
     }
-    return { criteria, coverage: turn.reply.results?.coverage,
+    const pending = turn.reply.unverifiedConstraints;
+    if (candidate) {
+      if (!criteria || !turn.reply.results?.destinations.length || turn.reply.results.coverage === 'none'
+        || !pending?.some(value => /天气|雨/.test(value)) || !pending.some(value => /酒店|住宿/.test(value) && /500|五百/.test(value))
+        || !turn.reply.text.includes('尚未核验') || /要先这样查吗|符合全部条件|符合条件的方案/.test(turn.reply.text)) {
+        throw new ConflictException('Expected flight candidates with unchecked requirements, not clarification or fully verified recommendations');
+      }
+      if (index === 1) {
+        const comparable = (value: typeof criteria) => ({ ...value, returnDepartAfter: null, excludeDestinations: value.excludeDestinations ?? [] });
+        if (criteria.returnDepartAfter !== REGRESSION_RETURN_AFTER || !isDeepStrictEqual(comparable(criteria), comparable(first!.criteria!))
+          || !isDeepStrictEqual(pending, first!.unverifiedConstraints)) throw new ConflictException('Follow-up lost flight or unchecked requirements');
+      }
+    }
+    return { criteria, coverage: turn.reply.results?.coverage, ...(candidate ? { unverifiedConstraints: pending } : {}),
       results: turn.reply.results?.destinations.map(item => ({ outboundSegments: item.bestOutbound.segments.length,
         returnDeparture: item.bestReturn.segments[0].departureTime })) };
   }

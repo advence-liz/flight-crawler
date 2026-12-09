@@ -113,6 +113,74 @@ describe('date regression journey', () => {
   });
 });
 
+describe('answer-first production regression journey', () => {
+  const request = {} as Parameters<TripRegressionController['send']>[0];
+  const pending = ['不下雨', '酒店每晚不超过500元'];
+  const criteria = { origin: '上海浦东', destination: null, startDate: '2026-12-06', endDate: '2026-12-13', card: '666', maxTransfers: 0,
+    maxLeaveDays: null, minStayHours: null, maxStayHours: null, departureWeekday: null, arrivalWeekday: null, departAfter: null, arriveBefore: null, unresolved: [] };
+  const results = { coverage: 'full', destinations: [{ bestOutbound: { segments: [{}] }, bestReturn: { segments: [{ departureTime: '2026-12-12T14:10:00.000Z' }] } }] };
+  const first = { message: { id: 'candidates', text: '查上海浦东出发，整趟行程在 2026-12-06 至 2026-12-13 内，直飞往返，目的地不限，用666权益卡。希望不下雨，酒店每晚不超过500元。' },
+    reply: { criteria, results, unverifiedConstraints: pending, text: '尚未核验：不下雨、酒店每晚不超过500元；航班候选。' } };
+  const follow = { message: { id: 'candidate-follow-up', text: '其他条件不变，只筛选返程 14:00 后起飞的航班。' },
+    reply: { ...first.reply, criteria: { ...criteria, returnDepartAfter: '14:00' } } };
+  function setup(turns: unknown[] = []) {
+    const reserve = jest.fn().mockResolvedValue(true);
+    const send = jest.fn().mockImplementation(async (_id, message, approve) => { await approve(); return { ...first, message }; });
+    const search = jest.fn().mockResolvedValue(results);
+    const deps = [{ read: async () => ({ turns }), send }, { reserveTripRegression: reserve }, { runtime: async () => ({ chat: true }) },
+      { enabled: () => true }, { search }] as unknown as ConstructorParameters<typeof TripRegressionController>;
+    const controller = new TripRegressionController(...deps);
+    jest.spyOn(controller as unknown as { subject: () => Promise<string> }, 'subject').mockResolvedValue('test-regression');
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse(now) - 8 * 3_600_000);
+    return { controller, reserve, send, search };
+  }
+  afterEach(() => jest.restoreAllMocks());
+
+  it('requests fixed unchecked requirements, checks candidates and never accepts caller prompts', async () => {
+    const { controller, send, reserve } = setup();
+    await expect(controller.send(request, 'candidates')).resolves.toMatchObject({ unverifiedConstraints: pending, coverage: 'full', results: expect.any(Array) });
+    expect(send.mock.calls[0][1].text).toMatch(/不下雨.*酒店.*500/);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    await expect(controller.send(request, 'arbitrary-prompt')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('fails before spending quota when no snapshot fixture exists', async () => {
+    const { controller, send, search, reserve } = setup();
+    search.mockResolvedValue({ destinations: [] });
+    await expect(controller.send(request, 'candidates')).rejects.toMatchObject({ status: 422 });
+    expect(send).not.toHaveBeenCalled();
+    expect(reserve).not.toHaveBeenCalled();
+  });
+
+  it('checks all flight conditions and unchecked requirements on the follow-up', async () => {
+    const { controller, send } = setup([first]);
+    send.mockResolvedValue(follow);
+    await expect(controller.send(request, 'candidate-follow-up')).resolves.toHaveProperty('criteria.returnDepartAfter', '14:00');
+    for (const reply of [{ ...follow.reply, unverifiedConstraints: [] }, { ...follow.reply, criteria: { ...follow.reply.criteria, card: null } },
+      { ...follow.reply, text: '找到符合全部条件的方案' }]) {
+      send.mockResolvedValue({ ...follow, reply });
+      await expect(controller.send(request, 'candidate-follow-up')).rejects.toMatchObject({ status: 409 });
+    }
+  });
+
+  it('requires both earlier turns, then verifies cancellation without a search', async () => {
+    await expect(setup([first]).controller.send(request, 'clear-requirements')).rejects.toMatchObject({ status: 409 });
+    const { controller, send, search } = setup([first, follow]);
+    send.mockResolvedValue({ reply: { text: '已取消，不重查', unverifiedConstraints: [] } });
+    await expect(controller.send(request, 'clear-requirements')).resolves.toEqual({ cleared: true });
+    expect(search).not.toHaveBeenCalled();
+    send.mockResolvedValue({ reply: { ...first.reply, unverifiedConstraints: [] } });
+    await expect(controller.send(request, 'clear-requirements')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('rechecks a saved candidate without spending a second model turn', async () => {
+    const { controller, send, reserve } = setup([first]);
+    await expect(controller.send(request, 'candidates')).resolves.toHaveProperty('unverifiedConstraints', pending);
+    expect(send).not.toHaveBeenCalled();
+    expect(reserve).not.toHaveBeenCalled();
+  });
+});
+
 it('accepts only a signed token for the exact main-branch workflow and audience', async () => {
   const { privateKey, publicKey } = await generateKeyPair('RS256');
   const claims = { repository_id: '1185061458', repository_owner_id: '18550990', ref: 'refs/heads/main', event_name: 'workflow_dispatch',

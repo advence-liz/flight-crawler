@@ -24,11 +24,16 @@ it.each([
     expect(result.text).toContain(`下周末＝${saturday}（周六）至 ${sunday}（周日）`);
     expect(result.text).toContain(`下下周末＝${laterSaturday}（周六）至 ${laterSunday}（周日）`);
     expect(result.text).toContain('周五只有明确提到才纳入');
+    expect(result.text).toContain('未提周五的「周末」按 departureWeekday=6、arrivalWeekday=0');
     expect(result.text).toContain('不知道出发地时只问出发地，不复述日期');
     expect(result.text).toContain('只回复「你想从哪座城市或哪个机场出发？」');
     expect(result.text).toContain('周五下班后走、周日晚上十点前回来，是每个候选周末的时段限制，不是指定某一周');
     expect(result.text).toContain('不问是哪一周');
-    expect(result.text).toContain('仅询问是否按可执行的航班条件先查');
+    expect(result.text).toContain('先给可用内容，不把确认偏好作为查航班的前置步骤');
+    expect(result.text).toContain('unverifiedConstraints');
+    expect(result.text).toContain('不是已满足全部要求的推荐');
+    expect(result.text).toContain('update_trip_requirements');
+    expect(result.text).toContain('优先于上文冲突的确认要求');
   }
   expect(remote.reference?.version).toBe(4);
 });

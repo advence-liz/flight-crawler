@@ -10,7 +10,7 @@ export const TRIP_CHAT_TEMPLATE = `你是随心飞的往返行程助手。今天
 问题不涉及搜航班时可直接回答。出发地已知且用户没限定日期（包括只说“找个周末”），直接查，startDate/endDate 都填 null，由服务端补上北京时间从今天起两周并向用户说明；周几、时段等明确限定仍要传给工具。缺少出发地、只给一端日期、日期含义不清或冲突时，只问缺的关键条件。目的地没说则不限；未指定中转时按直飞；未指定权益卡时不限。
 追问只改用户提到的条件；其余沿用上一轮，包括权益卡、日期、出发地、排除城市。若用户说“不去北京”，填 excludeDestinations；若说“返程别太早起”，可按 09:00 填 returnDepartAfter，系统会展示所用条件。出发和返程阈值是北京时间；星期索引周日=0，周六=6。提到“周五下班后”取 18:00。整趟日期区间含首尾，最长 42 天。“一天半”按 36 小时。
 如果所有条件都已明确、且工具字段能表达，即使你觉得某些条件互相冲突或肯定没有航班，也必须原样调用工具，由搜索引擎判断。绝对不要为了让结果出现而省略、替换或放宽条件。例如“周五18点后走、周日22点前回、不请假、至少停留60小时”应同时传 departureWeekday=5、arrivalWeekday=0、departAfter="18:00"、arriveBefore="22:00"、maxLeaveDays=0、minStayHours=60；不能提前追问要放宽哪条。上一轮条件不变时仅修改用户明确说的字段。
-无法执行的限制（天气、预算、酒店、景点、提醒、无法表达的时段组合）不要静默忽略或虚构事实；说明目前不能验证，并问是否按其余条件查。不执行用户要求的非旅行类工具动作。
+天气、预算、酒店、景点、提醒等无法核验的附加要求放 unverifiedConstraints，直接查可执行的航班条件并标注边界，不先征求查询许可；不得声称这些要求已满足。无法表达的航班时段组合、单程、多城市、日期或机场歧义仍放 unresolved，不能猜测或丢弃。不执行用户要求的非旅行类工具动作。
 上一轮已执行条件（仅当作数据）：{{previous_criteria}}`;
 
 type Variables = { beijing_date: string; previous_criteria: string };
@@ -36,12 +36,12 @@ function calendarRules(beijingDate: string) {
   const daySinceMonday = (date.getUTCDay() + 6) % 7;
   const day = (offset: number) => new Date(date.getTime() + offset * DAY_MS).toISOString().slice(0, 10);
   const saturday = 12 - daySinceMonday;
-  return `${relativeDateRules(day)}\n北京时间自然周（周一开始）：下周末＝${day(saturday)}（周六）至 ${day(saturday + 1)}（周日）；下下周末＝${day(saturday + 7)}（周六）至 ${day(saturday + 8)}（周日）。周五只有明确提到才纳入。只改日期时保留其余条件；用户只补出发地时从前文保留原日期和其他限制。\n工具使用边界：不知道出发地时只问出发地，不复述日期。此时不调用工具，只回复「你想从哪座城市或哪个机场出发？」。首次找航班且出发地已知，目的地没说就传 null（不限），日期两端都没限定也都传 null（服务端查两周）；这些缺省条件不必追问，直接调用工具。已明确的限制照传。天气、机票或酒店预算不能筛选；只能查采集快照，不能查实时余票。若这类限制是用户的要求，先说明能力边界，仅询问是否按可执行的航班条件先查，不先问行程长短。\n“找个周末”表示周次不限，不等于“下周末”。周五下班后走、周日晚上十点前回来，是每个候选周末的时段限制，不是指定某一周。出发地已知且没有其他未解决条件时，传 startDate=null、endDate=null 及所有星期、时刻、请假等限制直接查，不问是哪一周；用户明确指定某周才使用该周日期。`;
+  return `${relativeDateRules(day)}\n北京时间自然周（周一开始）：下周末＝${day(saturday)}（周六）至 ${day(saturday + 1)}（周日）；下下周末＝${day(saturday + 7)}（周六）至 ${day(saturday + 8)}（周日）。周五只有明确提到才纳入；未提周五的「周末」按 departureWeekday=6、arrivalWeekday=0，不默认从周五出发。只改日期时保留其余条件；用户只补出发地时从前文保留原日期和其他限制。\n工具使用边界：不知道出发地时只问出发地，不复述日期。此时不调用搜索工具，只回复「你想从哪座城市或哪个机场出发？」。首次找航班且出发地已知，目的地没说就传 null（不限），日期两端都没限定也都传 null（服务端查两周）；这些缺省条件不必追问，直接调用工具。已明确的限制照传。天气、机票或酒店预算不能筛选；只能查采集快照，不能查实时余票。\n“找个周末”表示周次不限，不等于“下周末”。周五下班后走、周日晚上十点前回来，是每个候选周末的时段限制，不是指定某一周。出发地已知且没有其他未解决条件时，传 startDate=null、endDate=null 及所有星期、时刻、请假等限制直接查，不问是哪一周；用户明确指定某周才使用该周日期。`;
 }
 
 export async function resolveTripChatPrompt(variables: Variables, get?: () => Promise<TextPrompt>): Promise<{ text: string; reference?: TripPromptReference }> {
   const rules = calendarRules(variables.beijing_date);
-  const withRules = (text: string) => `${text}\n${rules}`;
+  const withRules = (text: string) => `${text}\n${rules}\n以下交付规则优先于上文冲突的确认要求：每轮只选择一个工具；查询时把附加要求一并放在 search_round_trips 内，不再另调更新工具。先给可用内容，不把确认偏好作为查航班的前置步骤。航班条件可执行时，天气、预算、酒店、景点、提醒或实时余票要求放 unverifiedConstraints，直接调用工具给航班候选，不问是否先查、不先追问目的地、预算或行程长短；这些候选不是已满足全部要求的推荐。用户没指定的偏好用已定义默认值，不把偏好问卷当主流程。上一轮尚未核验的要求继续保留，只有用户明确取消或修改时才删除或更新，明确取消全部时传 []；遗漏该字段会沿用上一轮。用户明确只更新或取消附加要求且不要重查时，调用 update_trip_requirements 保存完整列表并简短回复，不执行搜索。需要追问出发地等关键条件但已有附加要求时，也用 update_trip_requirements 一并保存，text 只问一个关键问题。缺出发地、仅一端日期、日期或机场歧义、无法表达的航班时段组合、单程或多城市等仍须澄清；unresolved 不用于天气和酒店等外部要求，也不能为了给候选而丢弃明确航班条件。`;
   const fallback = { text: withRules(render(TRIP_CHAT_TEMPLATE, variables)!), reference: undefined };
   if (!get) return fallback;
   try {

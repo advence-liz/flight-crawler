@@ -23,10 +23,12 @@ it('budgets each LangChain attempt separately and preserves raw DeepSeek usage o
   const spans = tripTelemetry(provider.getTracer('test'));
   try {
     const model = new DeepSeekTripModel({ run } as unknown as TripAiBudget, { spans } as TripTelemetry);
-    const reply = await spans.turn(() => model.invokeChat([new HumanMessage('上海出发；13800138000')], {
+    const reply = await spans.turn(() => model.invokeChat([new HumanMessage('上海出发；13800138000')], [{
       type: 'function', function: { name: 'search_round_trips', parameters: { type: 'object' } },
-    }, AbortSignal.timeout(5000)));
+    }, { type: 'function', function: { name: 'update_trip_requirements', parameters: { type: 'object' } } }], AbortSignal.timeout(5000)));
     expect(reply.text).toBe('从哪里出发？');
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body)).tools.map((entry: { function: { name: string } }) => entry.function.name))
+      .toEqual(['search_round_trips', 'update_trip_requirements']);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(run.mock.calls.map(([db, channel]) => [db, channel])).toEqual([['fixture', 'chat'], ['fixture', 'chat']]);
     expect(receipts).toEqual([usage]);

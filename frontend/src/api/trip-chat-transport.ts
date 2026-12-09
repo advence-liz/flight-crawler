@@ -11,7 +11,7 @@ export function tripMessageText(message: TripChatUiMessage) {
 export function restoreTripMessages(turns: TripConversationTurn[]): TripChatUiMessage[] {
   return turns.flatMap(({ message, reply }): TripChatUiMessage[] => {
     const parts: TripChatUiMessage['parts'] = [{ type: 'text', text: reply.text }];
-    if (reply.results || reply.criteria) parts.push({ type: 'data-flight-search', data: { results: reply.results, criteria: reply.criteria } });
+    if (reply.results || reply.criteria || reply.unverifiedConstraints?.length) parts.push({ type: 'data-flight-search', data: { results: reply.results, criteria: reply.criteria, unverifiedConstraints: reply.unverifiedConstraints } });
     return [
       { id: message.id, role: 'user', parts: [{ type: 'text', text: message.text }] },
       { id: `reply-${message.id}`, role: 'assistant', parts },
@@ -31,8 +31,8 @@ export const tripChatTransport: ChatTransport<TripChatUiMessage> = {
         controller.enqueue({ type: 'text-start', id: 'trip-answer' });
         controller.enqueue({ type: 'text-delta', id: 'trip-answer', delta: reply.text });
         controller.enqueue({ type: 'text-end', id: 'trip-answer' });
-        if (reply.results || reply.criteria) {
-          controller.enqueue({ type: 'data-flight-search', data: { results: reply.results, criteria: reply.criteria } });
+        if (reply.results || reply.criteria || reply.unverifiedConstraints?.length) {
+          controller.enqueue({ type: 'data-flight-search', data: { results: reply.results, criteria: reply.criteria, unverifiedConstraints: reply.unverifiedConstraints } });
         }
         controller.enqueue({ type: 'finish', finishReason: 'stop' });
         controller.close();

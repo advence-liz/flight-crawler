@@ -34,11 +34,13 @@ const puppeteer = backend('puppeteer');
       requests.push(input);
       assert.equal(req.url, '/chat/completions');
       assert.equal(input.tools[0].function.name, 'search_round_trips');
+      assert.equal(input.tools[1].function.name, 'update_trip_requirements');
       assert.equal(input.max_tokens, 4096);
       assert.deepEqual(input.thinking, { type: 'disabled' });
       const latest = input.messages.at(-1).content;
       const args = latest === '666卡，明后天想找个地方直飞来回' ? { ...criteria, origin: null }
-        : latest === '那帮我找不下雨、酒店不超过500的地方' ? { ...criteria, unresolved: ['天气', '酒店预算'] }
+        : latest === '上海浦东出发，帮我找不下雨、酒店不超过500的地方' ? { ...criteria, startDate: null, endDate: null, unverifiedConstraints: ['不下雨', '酒店不超过500'] }
+        : latest === '不要求天气和酒店预算了，先别重查' ? { text: '已取消天气和酒店预算要求，不重新查航班。', unverifiedConstraints: [] }
         : latest === '上海浦东到长沙，666卡，有哪些直飞往返？' ? { ...criteria, startDate: null, endDate: null }
         : latest === '改成下周末，其他照旧' ? { ...criteria, ...nextWeekend }
         : requests.length === 1 ? criteria : requests.length === 2 ? { ...criteria, returnDepartAfter: '14:00' }
@@ -46,7 +48,7 @@ const puppeteer = backend('puppeteer');
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ id: 'fixture', model: 'deepseek-flash', usage: { prompt_tokens: 41, completion_tokens: 13, total_tokens: 54 }, choices: [{ index: 0, finish_reason: 'tool_calls',
         message: { role: 'assistant', content: null, tool_calls: [{ id: 'flight-search', type: 'function',
-          function: { name: 'search_round_trips', arguments: JSON.stringify(args) } }] } }] }));
+          function: { name: latest === '不要求天气和酒店预算了，先别重查' ? 'update_trip_requirements' : 'search_round_trips', arguments: JSON.stringify(args) } }] } }] }));
     } catch (err) {
       res.writeHead(400).end(String(err));
     }
@@ -226,31 +228,75 @@ const puppeteer = backend('puppeteer');
     await clickButton('行程助手');
     await send('666卡，明后天想找个地方直飞来回');
     await visible('你想从哪座城市或哪个机场出发？');
-    await send('那帮我找不下雨、酒店不超过500的地方');
-    await visible('我还没有查航班');
-    assert.equal(await page.evaluate(() => document.querySelector('[role=log]').innerText.includes('找到')), false);
-    assert.equal(requests.length, 6, 'two clarifications should each use one model request');
     const nextTurn = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/routes/ai-trip/conversation' &&
       response.request().method() === 'POST' && response.ok()).then(response => response.json());
+    const candidateTurn = nextTurn();
+    await send('上海浦东出发，帮我找不下雨、酒店不超过500的地方');
+    const { reply: candidateReply } = await candidateTurn;
+    await visible('仅按航班条件筛出的航班候选：长沙');
+    await visible('尚未核验：不下雨、酒店不超过500');
+    assert.deepEqual(candidateReply.unverifiedConstraints, ['不下雨', '酒店不超过500']);
+    assert.equal(candidateReply.criteria.unresolved.length, 0);
+    assert.equal('unverifiedConstraints' in candidateReply.criteria, false);
+    assert.doesNotMatch(candidateReply.text, /要先这样查吗|符合全部条件|符合条件的方案/);
+    const warningBeforeCards = () => page.evaluate(() => {
+      const turns = [...document.querySelectorAll('[role=log] [class*=turn]')];
+      const turn = turns.findLast(el => el.querySelector('details'));
+      const warning = turn?.querySelector('.ant-alert-warning');
+      const card = turn?.querySelector('details');
+      return !!warning && !!card && !!(warning.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+    assert.equal(await warningBeforeCards(), true, 'unchecked requirements must be visible before flight cards');
+    assert.equal(requests.length, 6, 'one missing-origin question and one candidate search use two model requests');
     const firstTurn = nextTurn();
     await send('上海浦东到长沙，666卡，有哪些直飞往返？');
     const { reply: defaultReply } = await firstTurn;
     await visible('你没限定日期，我先按');
-    await visible('找到 1 个符合条件的方案：长沙');
+    await visible('仅按航班条件筛出的航班候选：长沙');
+    assert.deepEqual(defaultReply.unverifiedConstraints, candidateReply.unverifiedConstraints);
     assert.equal(requests.length, 7, 'one model request should be enough to apply dates and search');
     assert.equal(defaultReply.criteria.startDate, beijingDay(0));
     assert.equal(defaultReply.criteria.endDate, beijingDay(13));
     await page.reload({ waitUntil: 'domcontentloaded' });
     await clickButton('行程助手');
     await visible('你没限定日期，我先按');
+    assert.equal(await warningBeforeCards(), true, 'reload must restore the warning with the flight cards');
     assert.equal(requests.length, 7, 'reload restores the conversation without another model call');
     const secondTurn = nextTurn();
     await send('改成下周末，其他照旧');
     const { reply: changedReply } = await secondTurn;
     assert.deepEqual(changedReply.criteria, { ...defaultReply.criteria, ...nextWeekend });
+    assert.deepEqual(changedReply.unverifiedConstraints, candidateReply.unverifiedConstraints);
     assert.equal(requests.length, 8, 'the date-only follow-up makes one model call');
     assert.ok(requests[7].messages[0].content.includes(JSON.stringify(defaultReply.criteria)), 'the model receives the actual executed defaults');
-    console.log('PASS assistant: open dates return a flight; reload restores the turn and a follow-up changes only dates (model fixture)');
+    assert.match(requests[7].messages[0].content, /上一轮尚未核验的附加要求.*不下雨/);
+    await page.setViewport({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
+    const clearTurn = nextTurn();
+    await send('不要求天气和酒店预算了，先别重查');
+    const { reply: clearedReply } = await clearTurn;
+    assert.deepEqual(clearedReply.unverifiedConstraints, []);
+    assert.equal('results' in clearedReply, false, 'cancelling alone must not search');
+    assert.equal('criteria' in clearedReply, false, 'cancelling alone must not replace executed flight criteria');
+    assert.doesNotMatch(clearedReply.text, /尚未核验/);
+    await page.waitForFunction(text => {
+      const turns = [...document.querySelectorAll('[role=log] [class*=turn]')];
+      const latest = turns.at(-1);
+      return latest?.innerText.includes(text) && !latest.querySelector('.ant-alert-warning');
+    }, {}, clearedReply.text);
+    assert.equal(requests.length, 9, 'clearing external requirements does not add another model call');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await clickButton('行程助手');
+    await visible(clearedReply.text);
+    const afterClearTurn = nextTurn();
+    await send('上海浦东到长沙，666卡，有哪些直飞往返？');
+    const { reply: afterClearReply } = await afterClearTurn;
+    assert.deepEqual(afterClearReply.unverifiedConstraints, []);
+    assert.doesNotMatch(afterClearReply.text, /尚未核验/);
+    await visible('找到 1 个符合条件的方案：长沙');
+    assert.equal(requests.length, 10, 'restoring cleared requirements must not call the model');
+    await page.setViewport({ width: 1280, height: 800 });
+    console.log('PASS assistant: candidates before clarification, unchecked warning before cards/restored/follow-up, explicit removal, mobile layout (model fixture)');
     const requestsBeforeSettings = requests.length;
     const settingsUrl = `${origin}/api/admin/ai-settings`;
     assert.equal((await fetch(settingsUrl)).status, 401);

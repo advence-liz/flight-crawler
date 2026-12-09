@@ -131,6 +131,9 @@ export default function TripAgent() {
             <Bubble content={tripMessageText(message)} placement={message.role === 'user' ? 'end' : 'start'}
               variant={message.role === 'user' ? 'filled' : 'borderless'} styles={{ content: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }} />
             {message.parts.map((part, index) => part.type === 'data-flight-search' && <div key={index}>
+              {!!part.data.unverifiedConstraints?.length && <Alert type="warning" showIcon
+                message={`尚未核验：${part.data.unverifiedConstraints.join('、')}`}
+                description="这些附加要求未参与航班筛选；候选不代表已满足全部要求。" />}
               {part.data.results && <FlightOptions results={part.data.results} />}
               {part.data.criteria && <SearchCriteria value={part.data.criteria} />}
             </div>)}

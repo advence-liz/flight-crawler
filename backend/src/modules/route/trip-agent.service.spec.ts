@@ -33,7 +33,7 @@ describe('redacted agent diagnostics', () => {
     { patch: { origin: null }, reason: 'missing_origin' },
     { patch: { startDate: null }, reason: 'missing_start_date' },
     { patch: { endDate: null }, reason: 'missing_end_date' },
-    { patch: { unresolved: ['天气'] }, reason: 'unsupported_constraints' },
+    { patch: { unresolved: ['单程行程'] }, reason: 'unsupported_constraints' },
   ])('records the actual gate and reply without searching: $reason', async ({ patch, reason }) => {
     const exporter = new InMemorySpanExporter();
     const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
@@ -80,6 +80,96 @@ describe('redacted agent diagnostics', () => {
   });
 });
 
+describe('answer-first flight candidates', () => {
+  it.each([1, 0])('searches once and labels unchecked requirements without asking permission (%i candidates)', async count => {
+    const { service, search, invokeChat } = setup();
+    const pending = ['不下雨', '酒店每晚不超过500元'];
+    const criteria = { ...prior, excludeDestinations: ['北京'] };
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+      { id: 'preview', name: 'search_round_trips', args: { ...criteria, unverifiedConstraints: pending } },
+    ] }));
+    if (!count) search.mockResolvedValue({ coverage: 'full', range: { minDate: null, maxDate: null }, crawledAt: null, destinations: [] });
+    const reply = await service.chat({ messages: [{ role: 'user', content: '上海出发，想找不下雨、酒店每晚500以内的地方' }] });
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenCalledWith(criteria);
+    expect(reply).toMatchObject({ criteria, unverifiedConstraints: pending, results: { destinations: expect.any(Array) } });
+    expect(reply.text).toContain('尚未核验：不下雨、酒店每晚不超过500元');
+    expect(reply.text).not.toMatch(/要先这样查吗|是否.*查|符合全部条件|符合条件的方案/);
+    expect(reply.text).toContain(count ? '航班候选' : '航班条件');
+    expect(invokeChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes earlier unchecked requirements explicitly and inherits them when omitted by the model', async () => {
+    const { service, search, invokeChat } = setup();
+    const pending = ['不下雨'];
+    const reply = await service.chat({ messages, previous: prior, unverifiedConstraints: pending });
+    expect(JSON.stringify(invokeChat.mock.calls[0][0])).toContain('上一轮尚未核验的附加要求');
+    expect(JSON.stringify(invokeChat.mock.calls[0][0])).toContain('不下雨');
+    expect(reply).toMatchObject({ unverifiedConstraints: pending });
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ unresolved: [] }));
+  });
+
+  it('allows an explicit empty list to clear the pending requirements', async () => {
+    const { service, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+      { id: 'clear', name: 'search_round_trips', args: { ...prior, unverifiedConstraints: [] } },
+    ] }));
+    const reply = await service.chat({ messages: [{ role: 'user', content: '不要求天气了，其他照旧' }], previous: prior, unverifiedConstraints: ['不下雨'] });
+    expect(reply).toMatchObject({ unverifiedConstraints: [] });
+    expect(reply.text).not.toContain('尚未核验');
+  });
+
+  it('clears unchecked requirements without searching when the user asks only to cancel them', async () => {
+    const { service, search, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+      { id: 'clear-only', name: 'update_trip_requirements', args: { text: '已取消天气要求，不重新查航班。', unverifiedConstraints: [] } },
+    ] }));
+    const reply = await service.chat({ messages: [{ role: 'user', content: '取消天气要求，先别重新查' }], previous: prior, unverifiedConstraints: ['不下雨'] });
+    expect(reply).toEqual({ text: '已取消天气要求，不重新查航班。', unverifiedConstraints: [] });
+    expect(search).not.toHaveBeenCalled();
+    expect(invokeChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves external requirements alongside a necessary question without searching', async () => {
+    const { service, search, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+      { id: 'origin', name: 'update_trip_requirements', args: { text: '你想从哪座城市或哪个机场出发？', unverifiedConstraints: ['不下雨'] } },
+    ] }));
+    await expect(service.chat({ messages: [{ role: 'user', content: '找个不下雨的地方' }] }))
+      .resolves.toEqual({ text: '你想从哪座城市或哪个机场出发？', unverifiedConstraints: ['不下雨'] });
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid requirements update without searching', async () => {
+    const { service, search, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+      { id: 'invalid-update', name: 'update_trip_requirements', args: { text: '已取消', unverifiedConstraints: null } },
+    ] }));
+    await expect(service.chat({ messages })).rejects.toMatchObject({ status: 502 });
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it.each(['search-first', 'update-first', 'duplicate-update'])('rejects conflicting state/search actions instead of dropping an update: %s', async order => {
+    const { service, search, invokeChat } = setup();
+    const update = { id: 'update', name: 'update_trip_requirements', args: { text: '已取消', unverifiedConstraints: [] } };
+    const find = { id: 'find', name: 'search_round_trips', args: prior };
+    const calls = order === 'search-first' ? [find, update] : order === 'update-first' ? [update, find] : [update, { ...update, id: 'second-update' }];
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: calls }));
+    await expect(service.chat({ messages, previous: prior, unverifiedConstraints: ['不下雨'] })).rejects.toMatchObject({ status: 502 });
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('still refuses to drop an ambiguous flight constraint even when candidates would be useful', async () => {
+    const { service, search, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+      { id: 'ambiguous', name: 'search_round_trips', args: { ...prior, unresolved: ['周五或周六出发的时段组合'], unverifiedConstraints: ['不下雨'] } },
+    ] }));
+    const reply = await service.chat({ messages });
+    expect(reply).not.toHaveProperty('results');
+    expect(search).not.toHaveBeenCalled();
+  });
+});
+
 function searchAdapter(search: jest.Mock) { return { search } as unknown as AiTripService; }
 
 describe('Trip conversational agent', () => {
@@ -106,16 +196,16 @@ describe('Trip conversational agent', () => {
     invokeChat.mockResolvedValue(new AIMessage({ content: '你想从哪里出发？', response_metadata: { finish_reason: 'stop' } }));
     await expect(service.chat({ messages })).resolves.toEqual({ text: '你想从哪里出发？' });
     expect(search).not.toHaveBeenCalled();
-    expect(invokeChat.mock.calls[0][1].description).toContain('没有用户提供或已确认的出发地就不要调用');
+    expect(invokeChat.mock.calls[0][1][0].description).toContain('没有用户提供或已确认的出发地就不要调用');
   });
 
   it.each([
-    { text: '666卡，明后天想找个地方直飞来回', patch: { origin: null }, answer: '你想从哪座城市或哪个机场出发？' },
-    { text: '12月12号上海出发，666卡', patch: { startDate: '2026-12-12', endDate: null }, answer: '你最晚哪天要回来？' },
+    { text: '666卡，明后天想找个地方直飞来回', patch: { origin: null, unresolved: ['出发地未指定'] }, answer: '你想从哪座城市或哪个机场出发？' },
+    { text: '12月12号上海出发，666卡', patch: { startDate: '2026-12-12', endDate: null, unresolved: ['返程日期未指定'] }, answer: '你最晚哪天要回来？' },
     { text: '上海出发，12月14号前回来，666卡', patch: { startDate: null, endDate: '2026-12-14' }, answer: '你最早哪天可以出发？' },
     { text: '帮我找随心飞直飞往返', patch: { origin: null, startDate: null, endDate: null }, answer: '你想从哪座城市或哪个机场出发？' },
-    { text: '12月广州出发，找不会下雨且酒店500以内的地方', patch: { unresolved: ['天气', '酒店预算'] },
-      answer: '有些条件目前无法用于航班筛选，我还没有查航班。如果这些条件可以不参与筛选，我可以按日期、城市、权益卡等航班条件查。要先这样查吗？' },
+    { text: '周五或周六出发，各自有不同起飞时段', patch: { unresolved: ['分时段的 OR 条件'] },
+      answer: '有些航班条件还不明确或暂不支持：分时段的 OR 条件。请改成明确的往返日期、城市或时段条件，我再查。' },
   ])('clarifies without executing an incomplete tool call: $text', async ({ text, patch, answer }) => {
     const { service, search, invokeChat } = setup();
     // Use the real planner's early input validation; no flight I/O is needed.

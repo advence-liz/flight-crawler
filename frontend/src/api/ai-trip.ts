@@ -37,6 +37,7 @@ export interface TripAgentReply {
   text: string;
   results?: AiTripResults;
   criteria?: TripSearchCriteria;
+  unverifiedConstraints?: string[];
 }
 
 export const getAiTripStatus = () => api.get<unknown, { chatEnabled?: boolean }>('/routes/ai-trip/status');
