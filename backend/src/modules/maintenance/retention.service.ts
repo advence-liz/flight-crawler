@@ -15,7 +15,9 @@ export class RetentionService implements OnModuleDestroy {
   private controller?: AbortController;
   private stopped = false;
 
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(private readonly dataSource: DataSource) {
+    this.logger.log(`retention enabled=${this.config.enabled} dryRun=${this.config.dryRun}`);
+  }
 
   @Cron('23 * * * *', { name: 'data-retention', timeZone: 'Asia/Shanghai' })
   async run() {

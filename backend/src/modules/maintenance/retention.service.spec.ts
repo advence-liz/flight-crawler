@@ -29,6 +29,12 @@ beforeEach(() => {
 });
 afterEach(() => { process.env = environment; jest.restoreAllMocks(); jest.clearAllMocks(); });
 
+it('reports the effective safe mode at startup without inspecting any store', () => {
+  const untouched = { get options() { throw new Error('startup must not inspect SQLite'); } } as unknown as DataSource;
+  new RetentionService(untouched);
+  expect(Logger.prototype.log).toHaveBeenCalledWith('retention enabled=false dryRun=true');
+});
+
 it('does not connect to any store or collect data unless explicitly enabled', async () => {
   process.env.TRIP_CHAT_DATABASE_URL = 'postgres://synthetic.invalid/chat';
   process.env.FLIGHT_MCP_QUOTA_DATABASE_URL = 'postgres://synthetic.invalid/quota';
