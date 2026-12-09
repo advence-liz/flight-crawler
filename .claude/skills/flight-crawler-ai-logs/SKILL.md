@@ -39,13 +39,13 @@ description: 随心飞行程助手日志与 LLM 运维：查 Langfuse Japan Trac
 在终端先替换并设置 `FROM_UTC`、`TO_UTC` 为该次查询的 ISO 8601 时间窗，然后运行（需要已注入 Langfuse 项目凭证）：
 
 ```sh
-langfuse --host https://jp.cloud.langfuse.com api observations list \
+npx @langfuse/cli --host https://jp.cloud.langfuse.com api observations list \
   --environment production --name trip-chat --limit 20 \
   --from-start-time "$FROM_UTC" --to-start-time "$TO_UTC" \
   --fields basic,io,metadata,metrics --json
 ```
 
-查子节点时，把 `--name trip-chat` 换成 `--trace-id "$TRACE_ID"`，并按需加字段组 `model,usage,prompt`。查会话时保留 `--name trip-chat` 并加 `--session-id "$SESSION_ID"`。遇到分页或 CLI 版本差异，先看 `langfuse api observations list --help`；必要时用 `--cursor`，不要无界扫全项目。
+查子节点时，把 `--name trip-chat` 换成 `--trace-id "$TRACE_ID"`，并按需加字段组 `model,usage,prompt`。查会话时保留 `--name trip-chat` 并加 `--session-id "$SESSION_ID"`。遇到分页或 CLI 版本差异，先看 `npx @langfuse/cli api observations list --help`；必要时用 `--cursor`，不要无界扫全项目。
 
 ```sh
 render logs --resources srv-d6t91fua2pns738l8iqg \

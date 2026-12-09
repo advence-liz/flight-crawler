@@ -139,7 +139,7 @@ const puppeteer = backend('puppeteer');
     assert.equal(exhausted.status, 429);
     assert.equal(reservedLimit, 10);
     assert.equal(requests.length, 2, 'exhausted member must not reach the model');
-    const memberContext = await browser.createIncognitoBrowserContext();
+    const memberContext = await browser.createBrowserContext();
     try {
       const memberPage = await memberContext.newPage();
       await memberPage.setCookie({ name: 'trip-smoke', value: 'member', url: origin });
@@ -154,7 +154,7 @@ const puppeteer = backend('puppeteer');
       }, { origin: labCriteria.origin, startDate: labCriteria.startDate, endDate: labCriteria.endDate, card: '666', maxTransfers: 0 });
       assert.deepEqual(rules, { status: 200, outcome: 'matches' });
     } finally { await memberContext.close(); }
-    const guestContext = await browser.createIncognitoBrowserContext();
+    const guestContext = await browser.createBrowserContext();
     try {
       const guestPage = await guestContext.newPage();
       await guestPage.goto(`${origin}/#/trip-lab`, { waitUntil: 'domcontentloaded' });

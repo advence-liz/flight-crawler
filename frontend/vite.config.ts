@@ -1,23 +1,34 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
+import { mkdtempSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { defaultPreview } from './scripts/default-preview-plugin';
+
+const isolatedEnvDir = process.env.FLIGHT_IGNORE_ENV_FILE === 'true'
+  ? mkdtempSync(path.join(tmpdir(), 'flight-vite-env-')) : undefined;
+if (isolatedEnvDir) process.once('exit', () => rmdirSync(isolatedEnvDir));
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react(), defaultPreview()],
+  plugins: [react(), defaultPreview(), {
+    name: 'local-network-isolation',
+    transformIndexHtml: html => isolatedEnvDir
+      ? html.replace(/<link\b[^>]*\brel=["'](?:dns-prefetch|preconnect)["'][^>]*>/gi, '') : html,
+  }],
+  envDir: isolatedEnvDir,
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
     },
   },
   server: {
-    host: '0.0.0.0',
+    host: '127.0.0.1',
     port: 8899,
-    allowedHosts: true,
+    strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:3000',
+        target: process.env.FLIGHT_DEV_API_URL || 'http://127.0.0.1:3000',
         changeOrigin: true,
       },
     },

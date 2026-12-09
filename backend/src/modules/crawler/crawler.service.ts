@@ -7,6 +7,7 @@ import { Cron, SchedulerRegistry } from '@nestjs/schedule';
 const puppeteer = (() => { try { return require('puppeteer'); } catch { return null; } })();
 import * as fs from 'fs';
 import * as path from 'path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { FlightService } from '../flight/flight.service';
 import { RouteService } from '../route/route.service';
 import { Flight } from '../flight/entities/flight.entity';
@@ -120,7 +121,7 @@ export class CrawlerService implements OnApplicationBootstrap {
   /**
    * 页面等待的缩放系数。
    *
-   * 整个爬取流程里大量 `waitForTimeout(1~3s)`，按 44 机场 × 30 天 × 2 卡种算，
+   * 整个爬取流程里有大量固定等待(1~3s)，按 44 机场 × 30 天 × 2 卡种算，
    * 光是"干等"就占了整轮 40 多分钟里的绝大部分。海航页面本身是接口驱动、
    * `goto(networkidle2)` 已经等到网络空闲，很多固定等待是冗余的。
    *
@@ -133,8 +134,8 @@ export class CrawlerService implements OnApplicationBootstrap {
   })();
 
   /** 带缩放的固定等待（下限 100ms，避免缩放到 0 把页面点崩） */
-  private async pause(page: any, ms: number): Promise<void> {
-    await page.waitForTimeout(Math.max(100, Math.round(ms * this.waitScale)));
+  private async pause(ms: number): Promise<void> {
+    await delay(Math.max(100, Math.round(ms * this.waitScale)));
   }
 
   async crawlFlights(
@@ -287,7 +288,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       });
 
       // 等待页面加载（goto 已经等到 networkidle2，这里保留固定等待兜底）
-      await this.pause(page, 3000);
+      await this.pause(3000);
 
       // 先截图看看初始状态
       const timestamp = new Date().getTime();
@@ -364,7 +365,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       this.logger.log(`✅ 所有权益卡选择完成: ${cardTypeLabel}`);
 
       // 等待页面响应
-      await this.pause(page, 1000);
+      await this.pause(1000);
 
       // 截图查看权益卡选择后的状态
       if (enableScreenshot) await this.safeScreenshot(page, path.join(this.screenshotDir, `${timestamp}-${origin}-${date}-${cardTypeShort}-card-selected.png`), '权益卡选择后截图');
@@ -380,7 +381,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       this.logger.log(`✅ 出发地选择成功: ${origin}`);
 
       // 等待页面响应
-      await this.pause(page, 1000);
+      await this.pause(1000);
 
       // 选择日期
       this.logger.log(`📅 开始选择日期: ${date}`);
@@ -393,7 +394,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       this.logger.log(`✅ 日期选择成功: ${date}`);
 
       // 等待页面响应
-      await this.pause(page, 1000);
+      await this.pause(1000);
 
       // 截图查看操作后的状态
       if (enableScreenshot) await this.safeScreenshot(page, path.join(this.screenshotDir, `${timestamp}-${origin}-${date}-${cardTypeShort}-after.png`), '操作后截图');
@@ -414,7 +415,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       // 每次快 2~4 秒），但它无法排除"列表渐进渲染、只解析到前几条"的风险——
       // 而爬取是"先删后写"，少解析几条会直接丢掉数据。收益约 20%，
       // 不值得拿数据完整性去换，保持固定等待。
-      await this.pause(page, 3000);
+      await this.pause(3000);
 
       // 检查页面状态（通过文本内容判断）
       const pageState = await page.evaluate(() => {
@@ -915,7 +916,7 @@ export class CrawlerService implements OnApplicationBootstrap {
         timeout: 30000,
       });
 
-      await this.pause(page, 2000);
+      await this.pause(2000);
 
       // 1. 选择出发地
       // 2. 选择日期
@@ -976,12 +977,12 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy1) {
         this.logger.log('✅ [策略1] 点击 .dep-box 成功');
-        await this.pause(page, 1000);
+        await this.pause(1000);
 
         // 输入城市名称
         this.logger.log(`⌨️ 输入城市: ${origin}`);
         await page.keyboard.type(origin, { delay: 100 });
-        await this.pause(page, 1500);
+        await this.pause(1500);
 
         // 选择城市
         const citySelected = await this.selectCityFromDropdown(page, origin);
@@ -1014,7 +1015,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy2) {
         this.logger.log('✅ [策略2] 找到出发地输入框');
-        await this.pause(page, 1000);
+        await this.pause(1000);
 
         // 清空输入框
         await page.keyboard.down('Control');
@@ -1025,7 +1026,7 @@ export class CrawlerService implements OnApplicationBootstrap {
         // 输入城市名称
         await page.keyboard.type(origin, { delay: 100 });
         this.logger.log(`⌨️ 输入城市: ${origin}`);
-        await this.pause(page, 1500);
+        await this.pause(1500);
 
         // 查找并点击匹配的城市选项
         const citySelected = await this.selectCityFromDropdown(page, origin);
@@ -1055,12 +1056,12 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy3) {
         this.logger.log('✅ [策略3] 点击出发地选择器');
-        await this.pause(page, 1000);
+        await this.pause(1000);
 
         // 输入城市名称
         await page.keyboard.type(origin, { delay: 100 });
         this.logger.log(`⌨️ 输入城市: ${origin}`);
-        await this.pause(page, 1500);
+        await this.pause(1500);
 
         // 选择城市
         const citySelected = await this.selectCityFromDropdown(page, origin);
@@ -1095,7 +1096,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy4) {
         this.logger.log(`✅ [策略4] 通过 select 下拉框选择成功: ${origin}`);
-        await this.pause(page, 1000);
+        await this.pause(1000);
         return true;
       }
 
@@ -1132,7 +1133,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy1) {
         this.logger.log('✅ [策略1] 点击 .query-btn 成功');
-        await this.pause(page, 3000);
+        await this.pause(3000);
         return true;
       }
 
@@ -1157,7 +1158,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy2) {
         this.logger.log('✅ [策略2] 通过文本匹配找到查询按钮');
-        await this.pause(page, 3000);
+        await this.pause(3000);
         return true;
       }
 
@@ -1187,7 +1188,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy3) {
         this.logger.log('✅ [策略3] 通过属性找到查询按钮');
-        await this.pause(page, 3000);
+        await this.pause(3000);
         return true;
       }
 
@@ -1215,7 +1216,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy4) {
         this.logger.log('✅ [策略4] 通过文本模糊匹配找到查询按钮');
-        await this.pause(page, 3000);
+        await this.pause(3000);
         return true;
       }
 
@@ -1237,7 +1238,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy5) {
         this.logger.log('✅ [策略5] 通过表单提交');
-        await this.pause(page, 3000);
+        await this.pause(3000);
         return true;
       }
 
@@ -1286,14 +1287,14 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (citySelected) {
         this.logger.log(`✅ 选择城市成功: ${cityName}`);
-        await this.pause(page, 1000);
+        await this.pause(1000);
         return true;
       }
 
       // 如果没有找到下拉项，尝试直接回车确认
       this.logger.log('⚠️ 未找到下拉项，尝试回车确认');
       await page.keyboard.press('Enter');
-      await this.pause(page, 1000);
+      await this.pause(1000);
       this.logger.log('✅ 已按回车键');
       return true;
 
@@ -1334,7 +1335,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy1) {
         this.logger.log(`✅ [策略1] 通过 .search-item 选择成功: ${cardType}`);
-        await this.pause(page, 1500);
+        await this.pause(1500);
         return true;
       }
 
@@ -1386,7 +1387,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy2) {
         this.logger.log(`✅ [策略2] 通过 radio 选择成功: ${cardType}`);
-        await this.pause(page, 1500);
+        await this.pause(1500);
         return true;
       }
 
@@ -1425,7 +1426,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
         if (strategy3) {
           this.logger.log(`✅ [策略3] 通过文本匹配选择成功: ${cardType}`);
-          await this.pause(page, 1500);
+          await this.pause(1500);
           return true;
         }
       }
@@ -1456,7 +1457,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy4) {
         this.logger.log(`✅ [策略4] 通过属性选择成功: ${cardType}`);
-        await this.pause(page, 1500);
+        await this.pause(1500);
         return true;
       }
 
@@ -1481,7 +1482,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (strategy5) {
         this.logger.log(`✅ [策略5] 通过完全匹配选择成功: ${cardType}`);
-        await this.pause(page, 1500);
+        await this.pause(1500);
         return true;
       }
 
@@ -1528,7 +1529,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       this.logger.log('✅ 日期选择器已点击');
 
       // 等待日历弹出并渲染
-      await this.pause(page, 1000);
+      await this.pause(1000);
 
       // 等待日历容器渲染（最多等待 5 秒）
       let calendarReady = false;
@@ -1541,7 +1542,7 @@ export class CrawlerService implements OnApplicationBootstrap {
           this.logger.log(`[诊断] 日历已渲染 (等待 ${(i + 1) * 500}ms)`);
           break;
         }
-        await this.pause(page, 500);
+        await this.pause(500);
       }
 
       if (!calendarReady) {
@@ -1579,7 +1580,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       if (dateSelected) {
         this.logger.log(`✅ 日期选择成功: ${targetDate}`);
-        await this.pause(page, 1000);
+        await this.pause(1000);
         return true;
       }
 

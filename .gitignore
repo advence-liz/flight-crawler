@@ -57,14 +57,13 @@ debug-screenshots/
 debug-screenshots-view/
 debug-*.png
 .deploy.pid
-# Keep local Claude configuration, downloaded skills, and worktrees private.
+# Project knowledge travels with the repo; local agent state does not.
+.local/
 /.claude/*
 !/.claude/skills/
 /.claude/skills/*
-!/.claude/skills/flight-crawler-ops/
-!/.claude/skills/flight-crawler-release/
-!/.claude/skills/flight-crawler-db/
-!/.claude/skills/flight-crawler-data/
-!/.claude/skills/flight-crawler-ai-logs/
-/.claude/skills/*/*
-!/.claude/skills/flight-crawler-*/SKILL.md
+!/.claude/skills/flight-crawler-*/
+!/.claude/skills/project-self-maintenance/
+!/.claude/rules/
+/.claude/rules/*
+!/.claude/rules/*.md

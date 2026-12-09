@@ -1,8 +1,10 @@
 const puppeteer = require('./backend/node_modules/puppeteer');
+const { setTimeout: delay } = require('node:timers/promises');
+const { browserPath } = require('./scripts/project.cjs');
 
 (async () => {
   console.log('🚀 启动浏览器...');
-  const browser = await puppeteer.launch({
+  const browser = await puppeteer.launch({ executablePath: browserPath(),
     headless: false,
     slowMo: 100
   });
@@ -20,7 +22,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   });
 
   console.log('✅ 页面加载完成');
-  await page.waitForTimeout(2000);
+  await delay(2000);
 
   // 选择666权益卡
   console.log('🎫 选择666权益卡...');
@@ -34,7 +36,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
     }
   });
 
-  await page.waitForTimeout(1000);
+  await delay(1000);
 
   // 截图：初始状态
   await page.screenshot({ path: '/tmp/daxing-dates-01-init.png', fullPage: true });
@@ -43,12 +45,12 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   // 点击出发地
   console.log('🛫 点击出发地...');
   await page.click('.dep-box');
-  await page.waitForTimeout(500);
+  await delay(500);
 
   // 输入"北京大兴"
   console.log('⌨️  输入"北京大兴"...');
   await page.keyboard.type('北京大兴');
-  await page.waitForTimeout(1500);
+  await delay(1500);
 
   // 选择"北京大兴"
   console.log('🎯 选择"北京大兴"...');
@@ -86,7 +88,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
   }, '北京大兴');
 
   console.log(`\n选择结果: ${JSON.stringify(citySelected, null, 2)}`);
-  await page.waitForTimeout(1000);
+  await delay(1000);
 
   // 截图：选择出发地后
   await page.screenshot({ path: '/tmp/daxing-dates-02-origin-selected.png', fullPage: true });
@@ -107,7 +109,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
     // 点击日期选择器
     console.log('📅 点击日期选择器...');
     await page.click('.date-box, .dep-date, [class*="date"]');
-    await page.waitForTimeout(1000);
+    await delay(1000);
 
     // 截图：日期选择器打开
     await page.screenshot({ path: `/tmp/daxing-dates-03-calendar-${offset}days.png`, fullPage: true });
@@ -139,7 +141,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
     }, offset);
 
     console.log(`日期选择结果: ${JSON.stringify(dateSelected, null, 2)}`);
-    await page.waitForTimeout(1000);
+    await delay(1000);
 
     // 点击查询按钮
     console.log('🔍 点击查询按钮...');
@@ -147,7 +149,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
 
     // 智能等待
     console.log('⏳ 智能等待页面加载...');
-    await page.waitForTimeout(3000);
+    await delay(3000);
 
     // 检查页面状态
     const pageState = await page.evaluate(() => {
@@ -208,7 +210,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
 
       // 找到有数据的日期，等待查看
       console.log(`\n⏳ 找到有数据的日期 (${label})，等待30秒供查看...`);
-      await page.waitForTimeout(30000);
+      await delay(30000);
       break; // 找到数据后退出循环
     } else if (pageState.hasNoDataText) {
       console.log(`\nℹ️ ${label} 无数据，继续测试下一个日期...`);
@@ -217,7 +219,7 @@ const puppeteer = require('./backend/node_modules/puppeteer');
     }
 
     // 等待2秒后测试下一个日期
-    await page.waitForTimeout(2000);
+    await delay(2000);
   }
 
   await browser.close();

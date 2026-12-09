@@ -6,7 +6,7 @@ const { browserSuites, assertDisposableDatabase, stepStatus } = require('./regre
 const root = resolve(__dirname, '../..');
 const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'CI', 'LANG', 'PUPPETEER_EXECUTABLE_PATH', 'XDG_CACHE_HOME']
   .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
-Object.assign(env, { DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false' });
+Object.assign(env, { DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false', FLIGHT_IGNORE_ENV_FILE: 'true', VITE_API_BASE_URL: '/api' });
 const rows = [];
 function step(name, args, { ready = true, nodeEnv = 'test' } = {}) {
   const started = performance.now();
@@ -20,6 +20,7 @@ function step(name, args, { ready = true, nodeEnv = 'test' } = {}) {
 let dbReady = false;
 try { env.TEST_TRIP_AI_DATABASE_URL = assertDisposableDatabase(process.env.TEST_TRIP_AI_DATABASE_URL); dbReady = true; }
 catch (error) { console.error(`PostgreSQL preflight: ${error.message}`); }
+step('project-portability-contracts', [process.execPath, '--test', 'scripts/project.test.cjs']);
 step('regression-contracts', [process.execPath, '--test', 'frontend/scripts/regression-coverage.test.cjs', 'frontend/scripts/regression-mcp.test.mjs',
   'frontend/scripts/regression-snapshot.test.mjs', 'frontend/scripts/regression-production-auth.test.mjs', 'frontend/scripts/trip-regression-workflow.test.mjs']);
 const backend = step('backend-build', ['npm', '--prefix', 'backend', 'run', 'build']);

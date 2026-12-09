@@ -2,7 +2,9 @@
  * 快速测试脚本 - 同步运行
  */
 
-const puppeteer = require('puppeteer');
+const puppeteer = require('./backend/node_modules/puppeteer');
+const { setTimeout: delay } = require('node:timers/promises');
+const { browserPath } = require('./scripts/project.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -16,7 +18,7 @@ if (!fs.existsSync(screenshotDir)) {
   console.log('🚀 启动快速测试...');
   const timestamp = Date.now();
 
-  const browser = await puppeteer.launch({
+  const browser = await puppeteer.launch({ executablePath: browserPath(),
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox'],
   });
@@ -35,7 +37,7 @@ if (!fs.existsSync(screenshotDir)) {
       timeout: 30000,
     });
 
-    await page.waitForTimeout(3000);
+    await delay(3000);
 
     // 初始截图
     const initPath = path.join(screenshotDir, `${timestamp}-test-init.png`);
@@ -70,7 +72,7 @@ if (!fs.existsSync(screenshotDir)) {
     });
 
     console.log(cardTypeClicked ? '✅ 权益卡点击成功' : '❌ 权益卡点击失败');
-    await page.waitForTimeout(2000);
+    await delay(2000);
 
     // 最终截图
     const finalPath = path.join(screenshotDir, `${timestamp}-test-final.png`);

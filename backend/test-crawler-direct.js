@@ -3,6 +3,8 @@
  */
 
 const puppeteer = require('puppeteer');
+const { setTimeout: delay } = require('node:timers/promises');
+const { browserPath } = require('../scripts/project.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -21,7 +23,7 @@ async function testCrawl() {
   const cardType = '666权益卡航班';
   const cardTypeShort = '666';
 
-  const browser = await puppeteer.launch({
+  const browser = await puppeteer.launch({ executablePath: browserPath(),
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
   });
@@ -44,7 +46,7 @@ async function testCrawl() {
       timeout: 30000,
     });
 
-    await page.waitForTimeout(3000);
+    await delay(3000);
 
     // 初始截图
     const screenshotInitPath = path.join(
@@ -83,7 +85,7 @@ async function testCrawl() {
 
     if (cardTypeClicked) {
       console.log(`✅ 已选择权益卡: ${cardType}`);
-      await page.waitForTimeout(1500);
+      await delay(1500);
     } else {
       console.log(`⚠️ 未找到权益卡选项: ${cardType}`);
     }
@@ -105,12 +107,12 @@ async function testCrawl() {
 
     if (originSelected) {
       console.log('✅ 点击了出发地选择器');
-      await page.waitForTimeout(1000);
+      await delay(1000);
 
       // 输入城市名称
       await page.keyboard.type(origin, { delay: 100 });
       console.log(`⌨️ 输入城市名称: ${origin}`);
-      await page.waitForTimeout(1500);
+      await delay(1500);
 
       // 查找并点击匹配的城市选项
       const cityClicked = await page.evaluate((cityName) => {
@@ -128,7 +130,7 @@ async function testCrawl() {
 
       if (cityClicked) {
         console.log(`✅ 已选择出发地: ${origin}`);
-        await page.waitForTimeout(1000);
+        await delay(1000);
       } else {
         console.log(`⚠️ 未找到城市选项: ${origin}`);
       }
@@ -161,7 +163,7 @@ async function testCrawl() {
 
     if (queryClicked) {
       console.log('✅ 点击查询按钮成功');
-      await page.waitForTimeout(3000);
+      await delay(3000);
     } else {
       console.log('⚠️ 未找到查询按钮');
     }

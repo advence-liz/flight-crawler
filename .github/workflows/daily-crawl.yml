@@ -47,7 +47,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: 'npm'
           cache-dependency-path: backend/package-lock.json
 
@@ -68,7 +68,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: backend/node_modules
-          key: node-modules-${{ hashFiles('backend/package-lock.json') }}
+          key: node-modules-${{ runner.os }}-${{ hashFiles('.nvmrc', 'backend/package-lock.json') }}
 
       - name: 安装后端依赖（含 puppeteer，CI 环境不省这个）
         if: ${{ github.event.inputs.skip_crawl != 'true' && steps.nm-cache.outputs.cache-hit != 'true' }}

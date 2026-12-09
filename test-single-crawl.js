@@ -3,7 +3,9 @@
  * 用于调试页面交互逻辑
  */
 
-const puppeteer = require('puppeteer');
+const puppeteer = require('./backend/node_modules/puppeteer');
+const { setTimeout: delay } = require('node:timers/promises');
+const { browserPath } = require('./scripts/project.cjs');
 const fs = require('fs');
 const path = require('path');
 
@@ -18,7 +20,7 @@ async function testCrawl() {
   console.log('🚀 启动测试爬虫...');
   const timestamp = Date.now();
 
-  const browser = await puppeteer.launch({
+  const browser = await puppeteer.launch({ executablePath: browserPath(),
     headless: false, // 显示浏览器窗口，方便调试
     args: [
       '--no-sandbox',
@@ -44,7 +46,7 @@ async function testCrawl() {
       timeout: 30000,
     });
 
-    await page.waitForTimeout(3000);
+    await delay(3000);
 
     // 初始截图
     const initPath = path.join(screenshotDir, `${timestamp}-test-init.png`);
@@ -83,7 +85,7 @@ async function testCrawl() {
     });
 
     console.log(cardTypeClicked ? '✅ 权益卡点击成功' : '❌ 权益卡点击失败');
-    await page.waitForTimeout(2000);
+    await delay(2000);
 
     // 中间截图
     const afterCardPath = path.join(screenshotDir, `${timestamp}-test-after-card.png`);
@@ -95,7 +97,7 @@ async function testCrawl() {
     const originClicked = await page.evaluate(() => {
       const allElements = Array.from(document.querySelectorAll('*'));
       for (const el of allElements) {
-        const text = el.textContent || (el as any).placeholder || '';
+        const text = el.textContent || el.placeholder || '';
         if (text.includes('出发地') || text.includes('请选择出发')) {
           console.log('找到出发地元素:', text.substring(0, 50));
           el.click();
@@ -108,10 +110,10 @@ async function testCrawl() {
     console.log(originClicked ? '✅ 出发地点击成功' : '❌ 出发地点击失败');
 
     if (originClicked) {
-      await page.waitForTimeout(1000);
+      await delay(1000);
       await page.keyboard.type('北京', { delay: 100 });
       console.log('⌨️ 输入: 北京');
-      await page.waitForTimeout(2000);
+      await delay(2000);
 
       // 最终截图
       const finalPath = path.join(screenshotDir, `${timestamp}-test-final.png`);
@@ -123,7 +125,7 @@ async function testCrawl() {
     console.log('💡 提示：浏览器窗口将保持打开30秒，方便查看页面状态。');
 
     // 保持浏览器打开30秒
-    await page.waitForTimeout(30000);
+    await delay(30000);
 
   } catch (error) {
     console.error('❌ 测试失败:', error);

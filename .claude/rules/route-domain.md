@@ -1,0 +1,15 @@
+---
+paths: "backend/src/modules/route/**,backend/auth/**,frontend/src/pages/Trip*.tsx,frontend/src/pages/Account*.tsx"
+---
+# 账号、搜索和金额属于不同边界
+
+适用：修改行程助手、会话、身份认证、额度、预算或 AI 观测。
+
+- 正式助手通过校验后的航班工具生成结果；保留硬条件、安全默认日期和日历规则。模糊条件可披露默认值，但不得暗中放宽明确约束。源码：[trip agent](../../backend/src/modules/route/trip-agent.service.ts)。
+- 会话按账号隔离，已完成轮次持久化到 LangGraph checkpoint；保留消息去重先于额度消耗、跨实例互斥、超时与取消。内存存储不是生产回退。源码：[conversation](../../backend/src/modules/route/trip-conversation.service.ts)。
+- 网站写入验证真实会话和同源；管理员取已验证邮箱。MCP 是独立 Bearer 通道，不接受浏览器 Origin，不增加应用登录旁路。额度存储不可用时拒绝访问。源码：[site auth](../../backend/src/modules/route/site-auth.service.ts)、[MCP controller](../../backend/src/modules/route/flight-mcp.controller.ts)。
+- 模型每次 HTTP 尝试先原子预留预算，SDK 自动重试关闭；usage 不明与失败不得视为免费。整数金额及北京时间日界由账本定义，不用遥测金额代替。源码：[model](../../backend/src/modules/route/deepseek-trip-model.ts)、[ledger](../../backend/src/modules/route/trip-ai-ledger.ts)。
+- Langfuse 只接收白名单诊断摘要；不上传对话原文、查询参数、错误原文、Cookie 或账号标识。随机会话标识不是账号 ID。源码：[telemetry](../../backend/src/modules/route/trip-telemetry.ts)。
+- 实验规则图不调用模型；规则和 AI 排名使用同批候选，AI 重试不重跑规则图，不写正式对话。源码：[trip lab](../../backend/src/modules/route/trip-lab.ts)。
+
+测试选择和真实效果验收走 [测试技能](../skills/flight-crawler-test/SKILL.md) 与 [AI 开发技能](../skills/flight-crawler-ai-dev/SKILL.md)。
