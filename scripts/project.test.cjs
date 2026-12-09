@@ -2,9 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { resolve } = require('node:path');
+const { resolve, relative, matchesGlob } = require('node:path');
 const { createServer } = require('node:net');
-const { assertRuntime, safeEnv, parsePorts, checkKnowledge, databaseReady } = require('./project.cjs');
+const { assertRuntime, safeEnv, parsePorts, checkKnowledge, parseInstruction, databaseReady } = require('./project.cjs');
 const root = resolve(__dirname, '..');
 
 test('requires the same supported runtime as CI and both packages', () => {
@@ -57,6 +57,63 @@ test('the optional crawler uses the managed browser cache only when it exists', 
 test('clean-room context excludes diagnostic output as well as credentials and caches', () => {
   const patterns = new Set(readFileSync(resolve(root, '.dockerignore'), 'utf8').split('\n'));
   for (const pattern of ['**/*.log', '**/debug-screenshots', '**/debug-screenshots-view', '**/debug-*.png', '**/coverage', '**/.nyc_output', '**/*.tsbuildinfo']) assert(patterns.has(pattern), `Missing ${pattern}`);
+});
+
+test('the reusable maintenance skill is included in Git and clean-room distributions', () => {
+  const gitPatterns = new Set(readFileSync(resolve(root, '.gitignore'), 'utf8').split('\n'));
+  const dockerPatterns = new Set(readFileSync(resolve(root, '.dockerignore'), 'utf8').split('\n'));
+  assert(gitPatterns.has('!/.claude/skills/project-self-maintenance/'));
+  assert(dockerPatterns.has('!.claude/skills/project-self-maintenance'));
+  const evals = JSON.parse(readFileSync(resolve(root, '.claude/skills/project-self-maintenance/evals/evals.json'), 'utf8'));
+  assert.equal(evals.skill_name, 'project-self-maintenance');
+  assert(evals.evals.length >= 3);
+});
+
+test('instruction metadata accepts YAML lists, CSV, folded descriptions, field order and CRLF', () => {
+  const rule = parseInstruction('---\r\npaths:\r\n  - "src/api/**"\r\n  - "src/auth/**"\r\n---\r\n# Rule\r\n适用：认证改动。', 'rule');
+  assert.deepEqual(rule.metadata.paths, ['src/api/**', 'src/auth/**']);
+  assert.equal(rule.body, '# Rule\r\n适用：认证改动。');
+  assert.equal(parseInstruction('---\npaths: "src/api/**,src/auth/**"\n---\n# Rule', 'rule').metadata.paths, 'src/api/**,src/auth/**');
+  const skill = parseInstruction('---\ndescription: >-\n  Build and test\n  the project.\nname: portable-test\n---\n# Workflow', 'skill');
+  assert.equal(skill.metadata.name, 'portable-test');
+  assert.equal(skill.metadata.description, 'Build and test the project.');
+});
+
+test('instruction metadata rejects malformed YAML, empty paths and ignored rule fields', () => {
+  for (const text of ['# No metadata', '---\npaths: [broken\n---\n# Rule', '---\n- src/**\n---\n# Rule',
+    '---\npaths: src/**\npaths: other/**\n---\n# Rule', '---\npaths: []\n---\n# Rule', '---\npaths: [src/**, 42]\n---\n# Rule',
+    '---\npaths: ""\n---\n# Rule', '---\npaths: src/**\nwhen: hidden scenario\n---\n# Rule']) {
+    assert.throws(() => parseInstruction(text, 'rule'), /metadata|paths|ignored/i, text);
+  }
+  for (const text of ['---\nname: valid-name\ndescription: true\n---\n# Workflow',
+    '---\nname: bad name\ndescription: Test\n---\n# Workflow', '---\nname: valid-name\ndescription: Test\n---\n']) {
+    assert.throws(() => parseInstruction(text, 'skill'), /metadata|body/i, text);
+  }
+});
+
+test('every declared rule pattern matches an existing source file', () => {
+  const files = ['backend/src', 'backend/auth', 'frontend/src'].flatMap(directory =>
+    readdirSync(resolve(root, directory), { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+      .map(entry => relative(root, resolve(entry.parentPath, entry.name))));
+  for (const file of readdirSync(resolve(root, '.claude/rules'))) {
+    const { metadata } = parseInstruction(readFileSync(resolve(root, '.claude/rules', file), 'utf8'), 'rule');
+    const patterns = Array.isArray(metadata.paths) ? metadata.paths : metadata.paths.split(',').map(pattern => pattern.trim());
+    for (const pattern of patterns) assert(files.some(source => matchesGlob(source, pattern)), `Stale rule pattern in ${file}: ${pattern}`);
+  }
+});
+
+test('merge policy requires actual PR jobs and applies to administrators', () => {
+  const policy = JSON.parse(readFileSync(resolve(root, '.github/branch-protection.json'), 'utf8'));
+  const { load } = require('../backend/node_modules/js-yaml');
+  const workflow = load(readFileSync(resolve(root, '.github/workflows/flight-regression.yml'), 'utf8'));
+  assert.equal(policy.enforce_admins, true);
+  assert.equal(policy.required_status_checks.strict, true);
+  assert.equal(policy.required_pull_request_reviews.required_approving_review_count, 0);
+  assert.deepEqual(policy.required_status_checks.checks.map(check => check.context).sort(), ['clean-machine', 'isolated', 'native-macos']);
+  for (const check of policy.required_status_checks.checks) {
+    assert.equal(check.app_id, 15368);
+    assert(workflow.jobs[check.context].if.startsWith("github.event_name == 'pull_request' ||"));
+  }
 });
 
 test('project instructions are complete, internally linked and independent of personal files', () => {

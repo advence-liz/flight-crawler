@@ -10,6 +10,7 @@ NestJS + React 的随心飞航班查询与行程助手。先读项目内入口�
 | 单测、浏览器回归、干净环境验收、线上测试边界 | [flight-crawler-test](.claude/skills/flight-crawler-test/SKILL.md) |
 | 模型、提示词、LangGraph、Langfuse 接入与评估 | [flight-crawler-ai-dev](.claude/skills/flight-crawler-ai-dev/SKILL.md) |
 | 生产问题排查与运维分流 | [flight-crawler-ops](.claude/skills/flight-crawler-ops/SKILL.md) |
+| 项目自维护审计、新机验收改造、将方法复用到其他项目 | [project-self-maintenance](.claude/skills/project-self-maintenance/SKILL.md) |
 
 ## 开发边界
 

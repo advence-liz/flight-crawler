@@ -1,8 +1,9 @@
 ---
 paths: "backend/src/modules/route/**,backend/auth/**,frontend/src/pages/Trip*.tsx,frontend/src/pages/Account*.tsx"
-when: "修改行程助手、会话、身份认证、额度、预算或AI观测时"
 ---
 # 账号、搜索和金额属于不同边界
+
+适用：修改行程助手、会话、身份认证、额度、预算或 AI 观测。
 
 - 正式助手通过校验后的航班工具生成结果；保留硬条件、安全默认日期和日历规则。模糊条件可披露默认值，但不得暗中放宽明确约束。源码：[trip agent](../../backend/src/modules/route/trip-agent.service.ts)。
 - 会话按账号隔离，已完成轮次持久化到 LangGraph checkpoint；保留消息去重先于额度消耗、跨实例互斥、超时与取消。内存存储不是生产回退。源码：[conversation](../../backend/src/modules/route/trip-conversation.service.ts)。

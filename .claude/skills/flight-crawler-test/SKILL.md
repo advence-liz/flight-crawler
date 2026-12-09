@@ -31,6 +31,10 @@ npm --prefix backend test -- --runInBand --testPathPattern='trip-telemetry|trip-
 5. 新机验收运行 [快速开始中的容器链路](../../../docs/QUICK_START.md)。它从无 node_modules、无构建、无个人 HOME/凭证的 Linux 环境安装并启动浏览器与本地数据库；仅通过已安装工作区的测试不算冷启动。
 6. 生产回归通过 [Flight regression 工作流](../../../.github/workflows/flight-regression.yml) 选择独立 lane。只读健康不等于持 Token MCP 通过；OAuth entry 不等于真实 GitHub 授权；隔离 OAuth 只模拟供应商网络，应用回调/会话/数据库是真实的。付费模型仅在明确授权后运行独立 Trip 工作流，不增加或重置生产预算来强行跑通。
 
+## 上下文加载与模型选择分开验收
+
+变更项目指令、路径规则、技能或 Agent CLI 版本时，按 [快速开始](../../../docs/QUICK_START.md) 运行 `npm run test:context`。固定版本的真实 CLI 在临时 HOME 中连接本地协议桩，验证匹配与不匹配规则、技能发现和正文按需加载，以及只读工具集拒绝写入；不使用生产凭证或外部模型。协议桩预设 Read/Skill 动作，不能证明模型会主动选对技能；自然语言任务效果未执行时明确标为未验。
+
 ## 输出实际覆盖，而非“全绿”
 
 报告提交/工作区版本、环境、命令、通过/失败/未运行项目，以及谁是真实实现、谁是网络 fixture。超时先定位阶段；不要重试付费 POST 或把旧快照无覆盖当无匹配。生产诊断转 [运维入口](../flight-crawler-ops/SKILL.md)。

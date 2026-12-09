@@ -17,6 +17,7 @@
 !.claude/rules
 .claude/skills/*
 !.claude/skills/flight-crawler-*
+!.claude/skills/project-self-maintenance
 **/.DS_Store
 **/*.db
 **/*.sqlite*

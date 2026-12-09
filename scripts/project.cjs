@@ -8,7 +8,8 @@ const { parseArgs } = require('node:util');
 const root = resolve(__dirname, '..');
 const backend = createRequire(resolve(root, 'backend/package.json'));
 const local = resolve(root, '.local');
-const skillNames = ['dev', 'test', 'ai-dev', 'ops', 'release', 'db', 'data', 'ai-logs'];
+const skillNames = ['dev', 'test', 'ai-dev', 'ops', 'release', 'db', 'data', 'ai-logs']
+  .map(name => `flight-crawler-${name}`).concat('project-self-maintenance');
 const children = new Set();
 const cleanups = new Set();
 
@@ -46,19 +47,39 @@ function run(command, args, { env = safeEnv(), cwd = root, timeout = 180000, cap
   });
 }
 function npm(args, options) { return run('npm', args, options); }
+function parseInstruction(text, kind) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/.exec(text);
+  if (!match) throw new Error('Missing instruction metadata');
+  const { load, JSON_SCHEMA } = backend('js-yaml');
+  let metadata;
+  try { metadata = load(match[1], { schema: JSON_SCHEMA }); }
+  catch { throw new Error('Invalid YAML metadata'); }
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new Error('Expected metadata mapping');
+  const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+  if (kind === 'rule') {
+    if (Object.keys(metadata).some(key => key !== 'paths')) throw new Error('Rule metadata contains ignored fields; move guidance into the body');
+    const paths = metadata.paths;
+    if (!(nonempty(paths) || (Array.isArray(paths) && paths.length > 0 && paths.every(nonempty)))) throw new Error('Invalid rule paths');
+  } else if (!nonempty(metadata.name) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(metadata.name)
+    || !nonempty(metadata.description) || metadata.status === 'stub') throw new Error('Invalid skill metadata');
+  if (!match[2].trim()) throw new Error('Missing instruction body');
+  return { metadata, body: match[2] };
+}
 function checkKnowledge(directory) {
   const errors = [];
   const required = ['README.md', 'CLAUDE.md', 'docs/QUICK_START.md', 'docs/DEPLOYMENT.md',
     '.claude/rules/route-domain.md', '.claude/rules/flight-data.md',
-    ...skillNames.map(name => `.claude/skills/flight-crawler-${name}/SKILL.md`)];
+    ...skillNames.map(name => `.claude/skills/${name}/SKILL.md`)];
   for (const file of required) {
     const path = resolve(directory, file);
     if (!existsSync(path)) { errors.push(`Missing ${file}`); continue; }
     const text = readFileSync(path, 'utf8');
     if (/\/Users\/|\/home\/devtest|~\/\.claude|\/tmp\/flight-/.test(text)) errors.push(`Machine-specific dependency in ${file}`);
-    if (file.includes('/rules/') && !/^---\npaths: .+\nwhen: .+\n---\n/.test(text)) errors.push(`Invalid path rule metadata in ${file}`);
-    if (file.includes('/skills/')) {
-      if (!/^---\nname: flight-crawler-[\w-]+\ndescription: .+\n---\n/.test(text) || /status: stub/.test(text)) errors.push(`Invalid skill metadata in ${file}`);
+    if (file.includes('/rules/') || file.includes('/skills/')) {
+      try {
+        const { metadata } = parseInstruction(text, file.includes('/rules/') ? 'rule' : 'skill');
+        if (file.includes('/skills/') && metadata.name !== file.split('/').at(-2)) errors.push(`Skill name differs from its directory in ${file}`);
+      } catch (error) { errors.push(`${file}: ${error.message}`); }
     }
     for (const [, target] of text.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
       if (/^(https?:|#)/.test(target)) continue;
@@ -106,7 +127,7 @@ async function doctor() {
   } finally { await browser.close(); }
   const tracked = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, env: safeEnv(), encoding: 'utf8', timeout: 5000 });
   if (tracked.status === 0 && resolve(tracked.stdout.trim()) === root) {
-    for (const name of skillNames) await run('git', ['ls-files', '--error-unmatch', `.claude/skills/flight-crawler-${name}/SKILL.md`], { capture: true });
+    for (const name of skillNames) await run('git', ['ls-files', '--error-unmatch', `.claude/skills/${name}/SKILL.md`], { capture: true });
   }
   console.log('Doctor passed: Node 24, native SQLite, PostgreSQL client, browser, project skills and local links');
 }
@@ -286,5 +307,5 @@ async function main() {
   if (command === 'test') return regression();
   throw new Error('Use bootstrap, doctor, dev, smoke or test');
 }
-module.exports = { assertRuntime, safeEnv, parsePorts, checkKnowledge, databaseReady, browserPath };
+module.exports = { assertRuntime, safeEnv, parsePorts, checkKnowledge, parseInstruction, databaseReady, browserPath };
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });

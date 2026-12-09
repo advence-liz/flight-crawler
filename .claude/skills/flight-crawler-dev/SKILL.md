@@ -22,7 +22,7 @@ npm run dev -- --backend-port 3001 --frontend-port 5174
 
 4. 按改动读取 [route 约束](../../rules/route-domain.md) 或 [航班数据约束](../../rules/flight-data.md)。复现根因，先加失败测试，再改实现；不要用 mock 通过代替真实集成验证。
 5. 用 [测试技能](../flight-crawler-test/SKILL.md) 选择专项测试并跑完整隔离链路。UI 修改要浏览器操作成功路径及错误路径；交付报告实际命令和结果，未执行的部分明确标注。
-6. 日常项目知识只维护仓库内来源：可执行检查放脚本/CI，工作流放 skill，领域约束放路径规则，常驻入口只保留路由。新增依赖、命令或 skill 时同步 lockfile、doctor 和干净环境门禁。
+6. 日常项目知识只维护仓库内来源：可执行检查放脚本/CI，工作流放 skill，领域约束放路径规则，常驻入口只保留路由。新增依赖、命令或 skill 时同步 lockfile、doctor 和干净环境门禁；修改上下文或升级 CLI 时按测试技能重跑实际加载验收。
 
 ## 新电脑不需要复制旧机器状态
 

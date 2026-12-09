@@ -63,6 +63,7 @@ debug-*.png
 !/.claude/skills/
 /.claude/skills/*
 !/.claude/skills/flight-crawler-*/
+!/.claude/skills/project-self-maintenance/
 !/.claude/rules/
 /.claude/rules/*
 !/.claude/rules/*.md

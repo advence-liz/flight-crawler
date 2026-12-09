@@ -61,6 +61,23 @@ npm test
 
 详见 [测试技能](../.claude/skills/flight-crawler-test/SKILL.md)。新 smoke 要注册覆盖清单，模块修改先加失败测试；日常启动成功不能替代数据库集成、OAuth 回调和会话回归。
 
+## 上下文加载验收不调用外部模型
+
+项目指令、Rules、Skills 或 CLI 版本变更时，从仓库根运行下面的独立验收。CLI 版本以根 package 的 `config.contextCliVersion` 为准，无需全局安装或登录：
+
+```bash
+version="$(node -p "require('./package.json').config.contextCliVersion")"
+npm exec --yes --package="@anthropic-ai/claude-code@$version" -- npm run test:context
+```
+
+安装 CLI 需要公共 npm 网络；验收本身使用临时 HOME、一次性配置和 loopback 协议桩，无真实凭证，不调用外部模型、不写用户配置。它验证真实 CLI 的入口加载、6 类匹配路径与不匹配负例、技能发现与正文按需加载，以及受测只读工具集拒绝 shell 写入。协议桩预设 Read/Skill 动作，因此不证明模型会主动选对技能，也不证明其他会话拥有相同权限；自然语言任务效果是另行授权的验收。
+
+CI 的 `isolated` job 包含此项；干净容器入口不安装 Agent CLI。跨项目改造和持续维护方法见 [可复用维护技能](../.claude/skills/project-self-maintenance/SKILL.md)。
+
+## 合并门禁的策略保存在仓库，生效状态在 GitHub
+
+[门禁配置](../.github/branch-protection.json) 要求 `isolated`、`clean-machine`、`native-macos` 三项 GitHub Actions 检查在最新基线上通过，管理员同样遵守，必须走 PR；不要求单人仓库无法自批的人工 approval。修改策略前先回读远端现状并确认授权，不覆盖其他维护者的规则；不能仅凭本地 JSON 宣称门禁已生效。获准应用后使用 `gh api` 回读 `main` 的分支保护，核对 required checks、检查来源与 `enforce_admins`。
+
 ## 故障应定位处理，不应绕过边界
 
 | 现象 | 处理 |

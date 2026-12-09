@@ -42,6 +42,10 @@ jobs:
         env:
           PUPPETEER_SKIP_DOWNLOAD: 'true'
       - run: npm ci --prefix frontend
+      - name: Verify real CLI context loading without an external model
+        run: |
+          version="$(node -p "require('./package.json').config.contextCliVersion")"
+          npm exec --yes --package="@anthropic-ai/claude-code@$version" -- npm run test:context
       - name: Run isolated regression and publish coverage table
         env:
           TEST_TRIP_AI_DATABASE_URL: postgresql://postgres:fixture-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/flight_regression_test
