@@ -8,6 +8,7 @@ const puppeteer = (() => { try { return require('puppeteer'); } catch { return n
 import * as fs from 'fs';
 import * as path from 'path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { querySchedulePage, scheduleStrategy } from './hnair-json';
 import { FlightService } from '../flight/flight.service';
 import { RouteService } from '../route/route.service';
 import { Flight } from '../flight/entities/flight.entity';
@@ -21,6 +22,7 @@ import {
 export class CrawlerService implements OnApplicationBootstrap {
   private readonly logger = new Logger(CrawlerService.name);
   private browser: any | null = null;
+  private readonly activeJsonQueries = new Set<AbortController>();
   private readonly screenshotDir = path.join(process.cwd(), 'debug-screenshots');
   private isCrawlerRunning = false; // 并发锁：防止多个爬虫同时运行
   private runningTaskId: number | null = null; // 当前运行的任务 ID
@@ -52,6 +54,7 @@ export class CrawlerService implements OnApplicationBootstrap {
    * 默认关闭，CRAWLER_AUTO_CRAWL=true 时才开启
    */
   onApplicationBootstrap() {
+    scheduleStrategy();
     const enabled = process.env.CRAWLER_AUTO_CRAWL === 'true';
     if (!enabled) {
       try {
@@ -223,6 +226,74 @@ export class CrawlerService implements OnApplicationBootstrap {
    * @param enableScreenshot 是否开启截图（仅 debug 模式使用，默认 false）
    */
   private async crawlFlightsByDate(
+    origin: string,
+    date: string,
+    cardTypes: string | string[],
+    externalBrowser?: any,
+    enableScreenshot = false,
+  ): Promise<Partial<Flight>[]> {
+    if (scheduleStrategy() === 'json') {
+      return this.crawlJsonFlightsByDate(origin, date, Array.isArray(cardTypes) ? cardTypes : [cardTypes], externalBrowser);
+    }
+    return this.crawlDomFlightsByDate(origin, date, cardTypes, externalBrowser, enableScreenshot);
+  }
+
+  private async crawlJsonFlightsByDate(origin: string, date: string, cardTypes: string[], externalBrowser?: any): Promise<Partial<Flight>[]> {
+    const browser = externalBrowser || this.browser;
+    const controller = new AbortController();
+    this.activeJsonQueries.add(controller);
+    const deadline = setTimeout(() => controller.abort(), 45000);
+    let context: any;
+    let closing: Promise<void> | undefined;
+    let disconnected = false;
+    const closeContext = (): Promise<void> | undefined => {
+      if (context && !closing) closing = context.close().catch(() => {});
+      return closing;
+    };
+    const disconnect = () => { disconnected = true; controller.abort(); };
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(new Error('aborted'));
+      controller.signal.addEventListener('abort', abort, { once: true });
+    });
+    browser.on('disconnected', disconnect);
+    if (!browser.connected) disconnect();
+    const operation = async () => {
+      controller.signal.throwIfAborted();
+      context = await browser.createBrowserContext();
+      if (controller.signal.aborted) {
+        void closeContext();
+        controller.signal.throwIfAborted();
+      }
+      const page = await context.newPage();
+      if (controller.signal.aborted) {
+        void page.close().catch(() => {});
+        controller.signal.throwIfAborted();
+      }
+      return querySchedulePage(page, origin, date, cardTypes, controller.signal);
+    };
+    try {
+      return await Promise.race([operation(), cancelled]);
+    } catch {
+      throw new Error(disconnected || !browser.connected ? 'schedule_browser_disconnected' : controller.signal.aborted ? 'schedule_query_aborted' : 'schedule_query_failed');
+    } finally {
+      clearTimeout(deadline);
+      browser.off('disconnected', disconnect);
+      controller.signal.removeEventListener('abort', abort);
+      closeContext();
+      if (closing) {
+        let cleanupDeadline: ReturnType<typeof setTimeout>;
+        try {
+          await Promise.race([closing, new Promise<void>(resolve => { cleanupDeadline = setTimeout(resolve, 1000); })]);
+        } finally {
+          clearTimeout(cleanupDeadline!);
+        }
+      }
+      this.activeJsonQueries.delete(controller);
+    }
+  }
+
+  private async crawlDomFlightsByDate(
     origin: string,
     date: string,
     cardTypes: string | string[],
@@ -504,7 +575,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
                       // 格式2: 仅时间 "08:00" 或 "08:00:00"
                       if (/^\d{2}:\d{2}(:\d{2})?$/.test(timeValue)) {
-                        return new Date(`${fallbackDate} ${timeValue}`);
+                        return new Date(`${fallbackDate}T${timeValue.length === 5 ? `${timeValue}:00` : timeValue}.000Z`);
                       }
 
                       // 格式3: 尝试直接解析
@@ -851,12 +922,11 @@ export class CrawlerService implements OnApplicationBootstrap {
               // 解析时间：将 "HH:MM" 格式与日期组合
               const parseDatetime = (dateStr: string, timeStr: string | null, isDeparture: boolean, depTime?: Date): Date => {
                 if (timeStr && /^\d{2}:\d{2}$/.test(timeStr)) {
-                  // 组合日期和时间：YYYY-MM-DD HH:MM
-                  const datetime = new Date(`${dateStr} ${timeStr}`);
+                  const datetime = new Date(`${dateStr}T${timeStr}:00.000Z`);
 
                   // 如果是到达时间，且到达时间早于起飞时间，说明是第二天到达
                   if (!isDeparture && depTime && datetime < depTime) {
-                    datetime.setDate(datetime.getDate() + 1);
+                    datetime.setUTCDate(datetime.getUTCDate() + 1);
                   }
 
                   return datetime;
@@ -1697,6 +1767,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
     // 设置停止信号，后台任务会在下一个检查点退出
     this.stopRequested = true;
+    for (const controller of this.activeJsonQueries) controller.abort();
 
     // 强制释放锁
     this.isCrawlerRunning = false;
@@ -1957,12 +2028,7 @@ export class CrawlerService implements OnApplicationBootstrap {
               .then(async flights => {
                 const key = `${airport}@${date}`;
                 taskResults[key] = flights.length;
-                // 按机场+日期粒度删旧存新，只替换本次真正爬取成功的部分，
-                // 避免个别机场/日期失败时把整个日期区间的数据一并清空（数据洞）
-                await this.flightService.deleteFlightsByOriginAndDate(airport, date);
-                if (flights.length > 0) {
-                  await this.flightService.saveFlights(flights);
-                }
+                await this.flightService.replaceFlightsByOriginAndDate(airport, date, flights, { deduplicate: scheduleStrategy() === 'dom' });
                 allFlights.push(...flights);
                 this.logger.log(`  ✅ ${airport} / ${date}: ${flights.length} 条`);
               })
@@ -2327,25 +2393,32 @@ export class CrawlerService implements OnApplicationBootstrap {
       let totalDeleted = 0;
       const failedAirports: string[] = [];
 
-      // 浏览器崩溃检测：Connection closed 或 Target.createTarget timed out
       const isBrowserCrashError = (msg: string) =>
-        msg.includes('Connection closed') || msg.includes('Target.createTarget timed out');
+        msg === 'schedule_browser_disconnected' || msg.includes('Connection closed') || msg.includes('Target.createTarget timed out');
 
-      // 重建浏览器（最多重试 2 次）
       let browserRestartCount = 0;
       const MAX_BROWSER_RESTARTS = 2;
-      const restartBrowser = async (): Promise<boolean> => {
-        if (browserRestartCount >= MAX_BROWSER_RESTARTS) {
-          this.logger.error(`  ├─ [子任务 ${taskId}] 浏览器已重建 ${browserRestartCount} 次，放弃`);
-          return false;
-        }
+      let restarting: Promise<boolean> | undefined;
+      const restartBrowser = (failedBrowser: any): Promise<boolean> => {
+        if (restarting) return restarting;
+        if (browser !== failedBrowser) return Promise.resolve(true);
+        if (this.stopRequested || browserRestartCount >= MAX_BROWSER_RESTARTS) return Promise.resolve(false);
         browserRestartCount++;
-        this.logger.warn(`  ├─ [子任务 ${taskId}] 🔄 浏览器崩溃，重建中（第 ${browserRestartCount} 次）...`);
-        try { await browser?.close(); } catch { /* ignore */ }
-        await new Promise(r => setTimeout(r, 2000)); // 等 2 秒再重建
-        browser = await launchBrowser();
-        this.logger.log(`  ├─ [子任务 ${taskId}] ✅ 浏览器重建成功`);
-        return true;
+        restarting = (async () => {
+          try {
+            await failedBrowser.close();
+          } catch { /* The disconnected browser may already be closed. */ }
+          await new Promise(r => setTimeout(r, 2000));
+          if (this.stopRequested) return false;
+          try {
+            browser = await launchBrowser();
+            this.logger.log(`  ├─ [子任务 ${taskId}] 浏览器重建成功`);
+            return true;
+          } catch {
+            return false;
+          }
+        })().finally(() => { restarting = undefined; });
+        return restarting;
       };
 
       // 待重试队列（浏览器崩溃后放入此队列）
@@ -2358,12 +2431,6 @@ export class CrawlerService implements OnApplicationBootstrap {
             resolve();
             return;
           }
-          // 合并重试队列和剩余队列
-          const pendingAirports = [...retryQueue.splice(0), ...airports.slice(airportIndex)];
-          if (pendingAirports.length === 0 && airportIndex >= airports.length && running === 0) {
-            resolve();
-            return;
-          }
           if (airportIndex >= airports.length && retryQueue.length === 0 && running === 0) {
             resolve();
             return;
@@ -2371,14 +2438,11 @@ export class CrawlerService implements OnApplicationBootstrap {
           while (!this.stopRequested && running < MAX_CONCURRENT && (airportIndex < airports.length || retryQueue.length > 0)) {
             const airport = retryQueue.length > 0 ? retryQueue.shift()! : airports[airportIndex++];
             running++;
+            const taskBrowser = browser;
 
-            this.crawlSinglePageWithBrowser(browser!, airport, date)
+            this.crawlSinglePageWithBrowser(taskBrowser, airport, date)
               .then(async flights => {
-                // 爬取成功：删旧存新
-                const deleted = await this.flightService.deleteFlightsByOriginAndDate(airport, date);
-                if (flights.length > 0) {
-                  await this.flightService.saveFlights(flights);
-                }
+                const deleted = await this.flightService.replaceFlightsByOriginAndDate(airport, date, flights, { deduplicate: scheduleStrategy() === 'dom' });
                 this.logger.log(`  │  │  ✅ ${airport}: 删 ${deleted} 旧，存 ${flights.length} 新`);
                 totalSaved += flights.length;
                 totalDeleted += deleted;
@@ -2386,7 +2450,7 @@ export class CrawlerService implements OnApplicationBootstrap {
               .catch(async err => {
                 if (isBrowserCrashError(err.message)) {
                   // 浏览器崩溃：尝试重建，并将该机场放入重试队列
-                  const restarted = await restartBrowser();
+                  const restarted = await restartBrowser(taskBrowser);
                   if (restarted) {
                     this.logger.warn(`  │  │  🔁 ${airport}: 浏览器崩溃，加入重试队列`);
                     retryQueue.push(airport);

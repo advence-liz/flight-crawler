@@ -1,0 +1,167 @@
+import { Flight } from '../flight/entities/flight.entity';
+
+type ScheduleQuery = { orig: string; fltDate: string; rightsType: string[] };
+export type ScheduleRow = {
+  flightNo: string;
+  depCity: string;
+  arrCity: string;
+  depAirPort: string;
+  arrAirPort: string;
+  flightDate: string;
+  depTime: string;
+  arrTime: string;
+  cardType: string;
+};
+
+export function scheduleStrategy(value = process.env.CRAWLER_STRATEGY): 'dom' | 'json' {
+  if (value === undefined || value === 'dom') return 'dom';
+  if (value === 'json') return 'json';
+  throw new Error('invalid_schedule_strategy');
+}
+
+function matches(request: any, expected: ScheduleQuery): boolean {
+  try {
+    const url = new URL(request.url());
+    if (url.origin !== 'https://app.hnair.com' || url.pathname !== '/trip/flyPlus/rightsSearch' || request.method() !== 'POST') return false;
+    const data = JSON.parse(request.postData()).data;
+    return data.orig === expected.orig && data.fltDate === expected.fltDate && Array.isArray(data.rightsType)
+      && JSON.stringify([...data.rightsType].sort()) === JSON.stringify([...expected.rightsType].sort());
+  } catch { return false; }
+}
+
+export function parseSchedule(status: number, body: any, expected: ScheduleQuery): ScheduleRow[] {
+  if (status !== 200) throw new Error('http_failure');
+  if (body?.success === false && body.errorCode === 'TP00009') {
+    const flights = body.data?.flights;
+    if (flights != null && (!Array.isArray(flights) || flights.length !== 0)) throw new Error('invalid_schema');
+    return [];
+  }
+  if (body?.success !== true) throw new Error('business_failure');
+  if (!Array.isArray(body.data?.flights)) throw new Error('invalid_schema');
+  for (const row of body.data.flights) {
+    if (!row || typeof row.flightNo !== 'string' || !/^[A-Z0-9]{2}\d{3,4}$/.test(row.flightNo)
+      || !['depCity', 'arrCity', 'cardType'].every(key => typeof row[key] === 'string' && row[key].trim())
+      || !['depAirPort', 'arrAirPort'].every(key => typeof row[key] === 'string' && /^[A-Z]{3}$/.test(row[key]))
+      || !['depTime', 'arrTime'].every(key => typeof row[key] === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row[key]))
+      || row.flightDate !== expected.fltDate || row.depAirPort !== expected.orig
+      || !row.cardType.split('/').every((card: string) => ['666', '2666'].includes(card) && expected.rightsType.includes(card))
+      || new Set(row.cardType.split('/')).size !== row.cardType.split('/').length) throw new Error('invalid_flight');
+  }
+  return body.data.flights;
+}
+
+export function mapSchedule(rows: ScheduleRow[]): Partial<Flight>[] {
+  const crawledAt = new Date();
+  return rows.map(row => {
+    const date = `${row.flightDate.slice(0, 4)}-${row.flightDate.slice(4, 6)}-${row.flightDate.slice(6, 8)}`;
+    // SQLite stores Beijing wall time in UTC fields; this is not an instant conversion.
+    const departureTime = new Date(`${date}T${row.depTime}:00.000Z`);
+    const arrivalTime = new Date(`${date}T${row.arrTime}:00.000Z`);
+    if (arrivalTime < departureTime) arrivalTime.setUTCDate(arrivalTime.getUTCDate() + 1);
+    return {
+      flightNo: row.flightNo, origin: row.depCity, destination: row.arrCity,
+      departureTime, arrivalTime, crawledAt,
+      cardType: ['666', '2666'].filter(card => row.cardType.split('/').includes(card)).map(card => `${card}权益卡航班`).join(','),
+    };
+  });
+}
+
+export function readSchedule(
+  page: any,
+  trigger: () => unknown,
+  expected: ScheduleQuery,
+  { timeoutMs = 20000, signal }: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<ScheduleRow[]> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let activeRequest: any;
+    const finish = (error?: Error, value?: ScheduleRow[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const [name, listener] of Object.entries(listeners)) page.off(name, listener);
+      signal?.removeEventListener('abort', aborted);
+      if (error) reject(error); else resolve(value!);
+    };
+    const aborted = () => finish(new Error('aborted'));
+    const listeners = {
+      request(request: any) {
+        if (!matches(request, expected)) return;
+        if (activeRequest) { finish(new Error('ambiguous_query')); return; }
+        activeRequest = request;
+      },
+      response(response: any) {
+        if (!activeRequest || response.request() !== activeRequest) return;
+        if (response.status() !== 200) { finish(new Error('http_failure')); return; }
+        Promise.resolve().then(() => response.json()).then(data => {
+          if (settled) return;
+          try { finish(undefined, parseSchedule(response.status(), data, expected)); }
+          catch (error) { finish(error as Error); }
+        }, () => finish(new Error('invalid_json')));
+      },
+      requestfailed(request: any) { if (request === activeRequest) finish(new Error('network_failure')); },
+      close() { finish(new Error('page_closed')); },
+      error() { finish(new Error('page_error')); },
+    };
+    const timer = setTimeout(() => finish(new Error('timeout')), timeoutMs);
+    if (signal?.aborted) { finish(new Error('aborted')); return; }
+    for (const [name, listener] of Object.entries(listeners)) page.on(name, listener);
+    signal?.addEventListener('abort', aborted, { once: true });
+    Promise.resolve().then(() => { if (!settled) return trigger(); }).catch(() => finish(new Error('trigger_failure')));
+  });
+}
+
+export function parseAirportCode(status: number, body: any, origin: string): string {
+  if (status !== 200 || body?.success !== true || !Array.isArray(body.data?.sortObj?.airportList)) throw new Error('invalid_airports');
+  const airports = body.data.sortObj.airportList.filter((airport: any) => airport?.displayName === origin);
+  if (!airports.every((airport: any) => typeof airport.code === 'string' && /^[A-Z]{3}$/.test(airport.code))) throw new Error('invalid_airports');
+  const codes = new Set<string>(airports.map((airport: any) => airport.code));
+  if (codes.size !== 1) throw new Error('ambiguous_airport');
+  return [...codes][0];
+}
+
+export async function querySchedulePage(page: any, origin: string, date: string, cardTypes: string[], signal: AbortSignal): Promise<Partial<Flight>[]> {
+  const cards = cardTypes.map(card => {
+    if (card === '666权益卡航班') return '666';
+    if (card === '2666权益卡航班') return '2666';
+    throw new Error('invalid_cards');
+  });
+  if (!cards.length || new Set(cards).size !== cards.length) throw new Error('invalid_cards');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw new Error('invalid_date');
+  signal.throwIfAborted();
+  page.setDefaultTimeout(10000);
+  await page.setViewport({ width: 390, height: 844 });
+  const airportCode = page.waitForResponse((response: any) => {
+    const url = new URL(response.url());
+    return url.origin === 'https://app.hnair.com' && url.pathname === '/mapp/webservice/v2/common/airport/getAirportCityList' && response.request().method() !== 'OPTIONS';
+  }, { timeout: 15000, signal }).then(async (response: any) => parseAirportCode(response.status(), await response.json(), origin))
+    .then((code: string) => ({ code, error: undefined }), (error: unknown) => ({ code: undefined, error }));
+  await page.goto('https://m.hnair.com/hnams/plusMember/ableAirlineQuery', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  await page.waitForSelector('.dep-box');
+  await page.click('.dep-box');
+  const airport = await airportCode;
+  if (airport.error) throw airport.error;
+  await page.waitForFunction((name: string) => [...document.querySelectorAll('.hna-airport-modal span')].some(e => e.textContent?.trim() === name && (e as HTMLElement).getBoundingClientRect().height > 0), {}, origin);
+  await page.evaluate((name: string) => {
+    const option = [...document.querySelectorAll('.hna-airport-modal span')].find(e => e.textContent?.trim() === name && (e as HTMLElement).getBoundingClientRect().height > 0);
+    if (!option) throw new Error('missing_airport');
+    (option as HTMLElement).click();
+  }, origin);
+  await page.waitForSelector('.am-modal-wrap.hna-airport-modal', { hidden: true });
+  await page.click('.date-box');
+  await page.waitForSelector('.hna-calendar-container .cell[data-date]');
+  await page.evaluate((date: string) => {
+    const cell = [...document.querySelectorAll('.hna-calendar-container .cell[data-date]')].find(e => e.getAttribute('data-date') === date.replace(/-/g, ''));
+    if (!cell || cell.matches('.disabled,.past,.inactive,[disabled]')) throw new Error('unavailable_date');
+    (cell as HTMLElement).click();
+  }, date);
+  for (const card of cards) {
+    await page.evaluate((card: string) => {
+      const options = [...document.querySelectorAll('span,div,label')].filter(e => e.textContent?.trim() === `${card}权益卡航班`).sort((a, b) => a.outerHTML.length - b.outerHTML.length);
+      if (!options.length) throw new Error('missing_card');
+      (options[0] as HTMLElement).click();
+    }, card);
+  }
+  signal.throwIfAborted();
+  return mapSchedule(await readSchedule(page, () => page.click('::-p-text(查询航班)'), { orig: airport.code!, fltDate: date.replace(/-/g, ''), rightsType: cards }, { signal }));
+}
