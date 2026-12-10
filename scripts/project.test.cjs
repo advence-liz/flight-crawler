@@ -68,6 +68,11 @@ test('the optional crawler uses the managed browser cache only when it exists', 
   }
 });
 
+test('clean-room PostgreSQL encoding is explicit rather than inherited from its locale', () => {
+  const setup = readFileSync(resolve(root, 'scripts/container-check.sh'), 'utf8');
+  assert.match(setup, /"\$PG_BIN\/initdb"[^\n]*--encoding=UTF8/);
+});
+
 test('clean-room context excludes diagnostic output as well as credentials and caches', () => {
   const patterns = new Set(readFileSync(resolve(root, '.dockerignore'), 'utf8').split('\n'));
   for (const pattern of ['**/*.log', '**/debug-screenshots', '**/debug-screenshots-view', '**/debug-*.png', '**/coverage', '**/.nyc_output', '**/*.tsbuildinfo']) assert(patterns.has(pattern), `Missing ${pattern}`);
