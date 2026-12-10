@@ -20,7 +20,7 @@ function step(name, args, { ready = true, nodeEnv = 'test' } = {}) {
 let dbReady = false;
 try { env.TEST_TRIP_AI_DATABASE_URL = assertDisposableDatabase(process.env.TEST_TRIP_AI_DATABASE_URL); dbReady = true; }
 catch (error) { console.error(`PostgreSQL preflight: ${error.message}`); }
-step('project-portability-contracts', [process.execPath, '--test', 'scripts/project.test.cjs']);
+step('project-portability-contracts', ['npm', 'run', 'test:contracts']);
 step('regression-contracts', [process.execPath, '--test', 'frontend/scripts/regression-coverage.test.cjs', 'frontend/scripts/regression-mcp.test.mjs',
   'frontend/scripts/regression-snapshot.test.mjs', 'frontend/scripts/regression-production-auth.test.mjs', 'frontend/scripts/trip-regression-workflow.test.mjs']);
 const backend = step('backend-build', ['npm', '--prefix', 'backend', 'run', 'build']);

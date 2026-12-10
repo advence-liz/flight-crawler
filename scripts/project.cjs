@@ -117,6 +117,8 @@ async function doctor() {
   const errors = checkKnowledge(root);
   if (errors.length) throw new Error(errors.join('\n'));
   for (const name of ['sqlite3', 'pg', 'puppeteer']) backend(name);
+  await run(process.execPath, ['scripts/flight.cjs', 'help'], { env: safeEnv(), capture: true });
+  require('./flight-login.cjs');
   const executablePath = browserPath();
   if (!existsSync(executablePath)) throw new Error('Test browser missing; run npm run bootstrap');
   const browser = await backend('puppeteer').launch({ executablePath, headless: 'new', timeout: 20000, env: safeEnv() });

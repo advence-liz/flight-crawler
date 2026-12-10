@@ -7,7 +7,7 @@ import { FlightMcpQuota, type SiteIdentity } from './flight-mcp-quota';
 type Mailer = (email: string, code: string) => Promise<void>;
 type Provider = { clientId: string; clientSecret: string };
 type RuntimeConfig = { origin: string; secret: string; databaseUrl: string; github?: Provider; google?: Provider; mail?: Mailer; emailDayLimit: number };
-type Runtime = { handle(req: Request, res: Response): Promise<unknown>; session(headers: Request['headers']): Promise<SiteIdentity | null>; close(): Promise<void> };
+type Runtime = { handle(req: Request, res: Response): Promise<unknown>; session(headers: Request['headers']): Promise<SiteIdentity | null>; revokeCli(headers: Request['headers']): Promise<boolean>; close(): Promise<void> };
 @Injectable()
 export class SiteAuthService implements OnModuleDestroy {
   private runtime?: Runtime;
@@ -60,8 +60,10 @@ export class SiteAuthService implements OnModuleDestroy {
   };
 
   async user(req: Request, write = false) {
-    if (!this.runtime || !req.headers.cookie) throw new UnauthorizedException('请先登录');
-    if (write && req.headers.origin !== this.config!.origin) throw new ForbiddenException('请求来源无效');
+    const cli = req.headers.authorization !== undefined;
+    if (!this.runtime || (!req.headers.cookie && !cli)) throw new UnauthorizedException('请先登录');
+    if (cli && (req.headers.cookie || req.headers.origin)) throw new ForbiddenException('CLI 凭据不可混用浏览器身份');
+    if (write && !cli && req.headers.origin !== this.config!.origin) throw new ForbiddenException('请求来源无效');
     if (this.inFlight >= 8) throw new ServiceUnavailableException('登录服务繁忙');
     this.inFlight++;
     try {
@@ -71,6 +73,16 @@ export class SiteAuthService implements OnModuleDestroy {
       if (!user?.active) throw new ForbiddenException('此账号已停用');
       const admin = process.env.SITE_ADMIN_EMAIL?.trim().toLowerCase();
       return { ...user, isAdmin: Boolean(admin && identity.email.trim().toLowerCase() === admin) };
+    } finally { this.inFlight--; }
+  }
+
+  async revokeCli(req: Request) {
+    if (!this.runtime || !req.headers.authorization) throw new UnauthorizedException('请使用当前 CLI 会话');
+    if (req.headers.cookie || req.headers.origin) throw new ForbiddenException('CLI 凭据不可混用浏览器身份');
+    if (this.inFlight >= 8) throw new ServiceUnavailableException('登录服务繁忙');
+    this.inFlight++;
+    try {
+      if (!await this.runtime.revokeCli(req.headers)) throw new UnauthorizedException('CLI 会话已失效');
     } finally { this.inFlight--; }
   }
 

@@ -22,8 +22,9 @@ describe('account-bound administrator', () => {
     auth = new SiteAuthService(access);
     Reflect.set(auth, 'config', { origin });
     // Runtime returns only authentically verified identities. The quota row email is deliberately always the administrator email.
-    Reflect.set(auth, 'runtime', { session: async (headers: Request['headers']) => headers.cookie === 'session=admin' ? verified
-      : headers.cookie === 'session=member' ? { ...verified, id: 'member', email: 'member@example.test' } : null });
+    Reflect.set(auth, 'runtime', { session: async (headers: Request['headers']) => headers.cookie === 'session=admin' || headers.authorization === 'Bearer cli-admin' ? verified
+      : headers.cookie === 'session=member' || headers.authorization === 'Bearer cli-member' ? { ...verified, id: 'member', email: 'member@example.test' } : null,
+      revokeCli: async (headers: Request['headers']) => headers.authorization === 'Bearer cli-member' });
   });
   afterEach(() => {
     if (former === undefined) delete process.env.SITE_ADMIN_EMAIL; else process.env.SITE_ADMIN_EMAIL = former;
@@ -45,6 +46,23 @@ describe('account-bound administrator', () => {
       await expect(guard().canActivate(context(request({ cookie: 'session=admin', origin: source }, 'POST')))).rejects.toBeInstanceOf(ForbiddenException);
     }
     await expect(guard().canActivate(context(request({ cookie: 'session=admin', origin }, 'DELETE')))).resolves.toBe(true);
+  });
+
+  it('keeps CLI sessions account-bound and rejects browser or mixed credential use', async () => {
+    await expect(guard().canActivate(context(request({ authorization: 'Bearer cli-admin' }, 'PATCH')))).resolves.toBe(true);
+    await expect(guard().canActivate(context(request({ authorization: 'Bearer cli-member' }, 'PATCH')))).rejects.toBeInstanceOf(ForbiddenException);
+    for (const headers of [{ authorization: 'Bearer cli-admin', origin }, { authorization: 'Bearer cli-admin', cookie: 'session=admin' }]) {
+      await expect(auth.user(request(headers), true)).rejects.toBeInstanceOf(ForbiddenException);
+    }
+    active = false;
+    await expect(auth.user(request({ authorization: 'Bearer cli-admin' }))).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('allows disabled accounts to revoke only their own CLI credential', async () => {
+    active = false;
+    await expect(auth.revokeCli(request({ authorization: 'Bearer cli-member' }, 'DELETE'))).resolves.toBeUndefined();
+    await expect(auth.revokeCli(request({ authorization: 'Bearer unknown' }, 'DELETE'))).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(auth.revokeCli(request({ authorization: 'Bearer cli-member', origin }, 'DELETE'))).rejects.toBeInstanceOf(ForbiddenException);
   });
 
   it('fails closed when the admin account is disabled or not configured', async () => {
