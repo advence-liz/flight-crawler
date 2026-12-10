@@ -7,6 +7,8 @@ import { Pool } from 'pg';
 import { z } from 'zod/v4';
 import { tripSearchCriteria } from './ai-trip-intent';
 import { TripAgentService } from './trip-agent.service';
+import { TripPersonalMemory, type PersonalMemoryChanges } from './trip-personal-memory';
+import type { RunnableConfig } from '@langchain/core/runnables';
 import { TripConversationHistory, type ConversationMemory, type ConversationTurn } from './trip-conversation-history';
 
 const messageSchema = z.object({ id: z.string().regex(/^[\w-]{1,64}$/), text: z.string().trim().min(1).max(500), sessionId: z.uuid().nullable().optional() }).strict();
@@ -30,6 +32,7 @@ const state = Annotation.Root({
   traceTurn: Annotation<number>(),
   historyCount: Annotation<number>(),
   summary: Annotation<string>(),
+  pendingMemory: Annotation<PersonalMemoryChanges | null>(),
 });
 const MAX_TURNS = 5;
 const SCHEMA_LOCK = 'suixinfei-trip-conversation-schema-v1';
@@ -43,8 +46,9 @@ export class TripConversationService implements OnModuleDestroy {
   constructor(private readonly agent: TripAgentService) {}
 
   private createGraph(saver: BaseCheckpointSaver, store: BaseStore) {
+    const personal = new TripPersonalMemory(store);
     return new StateGraph(state)
-      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, historyCount = 0, summary = '' }) => {
+      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, historyCount = 0, summary = '' }, config: RunnableConfig) => {
         if (!incoming) throw new BadRequestException('请提供一条有效的对话消息');
         const text = (items: Turn[]) => items.flatMap(({ message, reply }) => [
           { role: 'user', content: message.text }, { role: 'assistant', content: reply.text },
@@ -52,9 +56,12 @@ export class TripConversationService implements OnModuleDestroy {
         const older = turns.slice(0, Math.max(0, turns.length - MAX_TURNS + 1));
         const recent = turns.slice(-MAX_TURNS + 1);
         if (older.length) summary = await this.agent.summarize(summary, text(older), { sessionId: traceSession, turn: traceTurn });
-        const reply = await this.agent.chat({ messages: [...text(recent), { role: 'user', content: incoming.text }], previous,
-          ...(summary ? { summary } : {}), ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) }, { sessionId: traceSession, turn: traceTurn });
-        return { incoming: null, turns: [...recent, { message: incoming, reply }], summary, historyCount: historyCount + 1,
+        const thread = config.configurable!.thread_id as string;
+        const personalMemory = await personal.read(thread);
+        const { memoryChanges, ...reply } = await this.agent.chat({ messages: [...text(recent), { role: 'user', content: incoming.text }], previous,
+          ...(Object.keys(personalMemory).length ? { personalMemory } : {}),
+          ...(summary ? { summary } : {}), ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) }, { sessionId: traceSession, turn: traceTurn }, undefined, true);
+        return { incoming: null, pendingMemory: memoryChanges ?? null, turns: [...recent, { message: incoming, reply }], summary, historyCount: historyCount + 1,
           previous: reply.criteria ?? previous, unverifiedConstraints: reply.unverifiedConstraints ?? unverifiedConstraints };
       })
       .addEdge(START, 'answer')
@@ -67,7 +74,7 @@ export class TripConversationService implements OnModuleDestroy {
     if (!url && process.env.NODE_ENV === 'test') {
       const saver = new MemorySaver();
       const store = new InMemoryStore();
-      return { saver, graph: this.createGraph(saver, store), archive: new TripConversationHistory(store) };
+      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store), archive: new TripConversationHistory() };
     }
     if (!url) throw new ServiceUnavailableException('会话存储尚未配置');
     if (!this.pool) {
@@ -80,8 +87,9 @@ export class TripConversationService implements OnModuleDestroy {
     // The pinned SDK owns its pool but exposes no public idle-error hook.
     store['core'].pool.on('error', () => {});
     try {
-      await this.withDbLock(SCHEMA_LOCK, async () => { await saver.setup(); await store.setup(); }, true);
-      return { saver, graph: this.createGraph(saver, store), archive: new TripConversationHistory(store, this.pool) };
+      const archive = new TripConversationHistory(this.pool);
+      await this.withDbLock(SCHEMA_LOCK, async () => { await saver.setup(); await store.setup(); await archive.setup(); }, true);
+      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store), archive };
     } catch (error) {
       await store.stop();
       throw error;
@@ -135,10 +143,19 @@ export class TripConversationService implements OnModuleDestroy {
     finally { this.writing.delete(thread); }
   }
 
+  private async finishMemory(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string, snapshot: Partial<typeof state.State>) {
+    if (!snapshot.pendingMemory) return;
+    await context.personal.apply(thread, snapshot.pendingMemory);
+    await context.graph.updateState({ configurable: { thread_id: thread } }, { pendingMemory: null }, 'answer');
+    snapshot.pendingMemory = null;
+  }
+
   private async load(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string) {
     const config = { configurable: { thread_id: thread }, durability: 'sync' as const };
+    await context.archive.migrate(thread);
     const { values } = await context.graph.getState(config);
-    const snapshot = values as Partial<ConversationMemory>;
+    const snapshot = values as Partial<typeof state.State>;
+    await this.finishMemory(context, thread, snapshot);
     if (snapshot.turns?.length) return snapshot;
     const session = await context.archive.current(thread);
     if (!session) return snapshot;
@@ -265,6 +282,7 @@ export class TripConversationService implements OnModuleDestroy {
       const result = await context.graph.invoke({ incoming, traceSession: snapshot.traceSession ?? randomUUID(),
         historyCount: snapshot.historyCount ?? snapshot.traceTurn ?? snapshot.turns?.length ?? 0,
         traceTurn: (snapshot.traceTurn ?? snapshot.turns?.length ?? 0) + 1 }, config);
+      await this.finishMemory(context, thread, result);
       // Checkpoint first: a failed archive write is repaired on retry without another model call.
       await context.archive.save(thread, result);
       return { turn: result.turns[result.turns.length - 1], sessionId: result.traceSession };
@@ -281,18 +299,20 @@ export class TripConversationService implements OnModuleDestroy {
       await context.saver.deleteThread(thread);
       await context.archive.detach(thread);
       if (purgeRegression) {
+        await context.personal.clear(thread);
         let sessions = (await context.archive.sessions(thread, 0)).sessions;
         while (sessions.length) {
           for (const session of sessions) await context.archive.purge(thread, session.id);
           sessions = (await context.archive.sessions(thread, 0)).sessions;
         }
+        await context.archive.purgeLegacy(thread);
       }
     });
   }
 
   async onModuleDestroy() {
     const context = await this.store?.catch(() => undefined);
-    try { if (context?.archive.store instanceof PostgresStore) await context.archive.store.stop(); }
+    try { if (context?.store instanceof PostgresStore) await context.store.stop(); }
     finally { await this.pool?.end(); }
   }
 }

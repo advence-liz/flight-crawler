@@ -1,7 +1,6 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
-import type { Pool } from 'pg';
-import type { BaseStore } from '@langchain/langgraph';
+import type { Pool, PoolClient } from 'pg';
 import type { z } from 'zod/v4';
 import type { tripSearchCriteria } from './ai-trip-intent';
 import type { TripAgentService } from './trip-agent.service';
@@ -24,22 +23,117 @@ export type ConversationPlan = {
   option: NonNullable<ConversationTurn['reply']['results']>['destinations'][number];
   crawledAt: string | null; unverifiedConstraints: string[];
 };
-type StoredItem = { key: string; value: Record<string, unknown>; createdAt: Date; updatedAt: Date };
+type SessionRow = { session_id: string; value: Header; created_at: Date; updated_at: Date };
+type LocalSession = { record: SessionRow; turns: Map<number, ConversationTurn>; plans: Map<string, ConversationPlan> };
 
 export class TripConversationHistory {
-  constructor(readonly store: BaseStore, private readonly pool?: Pool) {}
+  private readonly local = new Map<string, Map<string, LocalSession>>();
+  private readonly active = new Map<string, string | null>();
 
-  private describe(item: StoredItem) {
-    return { id: item.key, title: item.value.title as string, group: (item.value.group as string | undefined) ?? '',
-      archived: item.value.archived === true, createdAt: item.createdAt.toISOString(), updatedAt: item.updatedAt.toISOString() };
+  constructor(private readonly pool?: Pool) {}
+
+  async setup() {
+    if (!this.pool) return;
+    await this.pool.query(`
+      CREATE SCHEMA IF NOT EXISTS trip_chat;
+      CREATE TABLE IF NOT EXISTS trip_chat.conversation_sessions (
+        thread_id text NOT NULL, session_id text NOT NULL, value jsonb NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT clock_timestamp(), updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY (thread_id, session_id)
+      );
+      CREATE INDEX IF NOT EXISTS conversation_sessions_recent ON trip_chat.conversation_sessions (thread_id, updated_at DESC, session_id DESC);
+      CREATE TABLE IF NOT EXISTS trip_chat.conversation_turns (
+        thread_id text NOT NULL, session_id text NOT NULL, sequence bigint NOT NULL CHECK (sequence > 0),
+        message_id text NOT NULL, value jsonb NOT NULL,
+        PRIMARY KEY (thread_id, session_id, sequence), UNIQUE (thread_id, session_id, message_id),
+        FOREIGN KEY (thread_id, session_id) REFERENCES trip_chat.conversation_sessions (thread_id, session_id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS trip_chat.conversation_plans (
+        thread_id text NOT NULL, session_id text NOT NULL, plan_id text NOT NULL, value jsonb NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT clock_timestamp(), updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY (thread_id, session_id, plan_id),
+        FOREIGN KEY (thread_id, session_id) REFERENCES trip_chat.conversation_sessions (thread_id, session_id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS trip_chat.conversation_active (thread_id text PRIMARY KEY, session_id text)
+    `);
+  }
+
+  private async transaction<T>(run: (client: PoolClient) => Promise<T>) {
+    const client = await this.pool!.connect();
+    let discard = false;
+    try {
+      await client.query('BEGIN');
+      const result = await run(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      try { await client.query('ROLLBACK'); } catch { discard = true; }
+      throw error;
+    } finally { client.release(discard); }
+  }
+
+  async migrate(thread: string) {
+    if (!this.pool) return;
+    await this.transaction(async client => {
+      if ((await client.query('SELECT 1 FROM trip_chat.conversation_active WHERE thread_id = $1', [thread])).rows.length) return;
+      const legacy = (await client.query("SELECT to_regclass('trip_chat.store') AS name")).rows[0]?.name;
+      let sessionId: string | null = null;
+      if (legacy) {
+        const inserted = await client.query<{ session_id: string }>(`INSERT INTO trip_chat.conversation_sessions (thread_id, session_id, value, created_at, updated_at)
+          SELECT $1, key, value, created_at, updated_at FROM trip_chat.store WHERE namespace_path = $2
+          ON CONFLICT DO NOTHING RETURNING session_id`, [thread, `tripconversations:${thread}`]);
+        await client.query(`INSERT INTO trip_chat.conversation_turns (thread_id, session_id, sequence, message_id, value)
+          SELECT $1, split_part(s.namespace_path, ':', 3), s.key::bigint, s.value->'message'->>'id', s.value
+          FROM trip_chat.store s WHERE starts_with(s.namespace_path, $2)
+          AND EXISTS (SELECT 1 FROM trip_chat.conversation_sessions c WHERE c.thread_id = $1 AND c.session_id = split_part(s.namespace_path, ':', 3))
+          ON CONFLICT DO NOTHING`, [thread, `tripturns:${thread}:`]);
+        // Repair interrupted legacy writes without changing timestamps or existing business headers.
+        if (inserted.rows.length) await client.query(`WITH tails AS (
+          SELECT session_id, MAX(sequence) AS last_sequence FROM trip_chat.conversation_turns
+          WHERE thread_id = $1 AND session_id = ANY($2::text[]) GROUP BY session_id
+        ) UPDATE trip_chat.conversation_sessions c SET value = c.value || jsonb_build_object(
+          'historyCount', GREATEST(COALESCE((c.value->>'historyCount')::bigint, 0), tails.last_sequence),
+          'traceTurn', GREATEST(COALESCE((c.value->>'traceTurn')::bigint, 0), tails.last_sequence)
+        ) || COALESCE((
+          SELECT jsonb_build_object('previous', t.value->'reply'->'criteria') FROM trip_chat.conversation_turns t
+          WHERE t.thread_id = $1 AND t.session_id = c.session_id AND t.sequence > COALESCE((c.value->>'historyCount')::bigint, 0)
+          AND (t.value->'reply') ? 'criteria' ORDER BY t.sequence DESC LIMIT 1
+        ), '{}'::jsonb) || COALESCE((
+          SELECT jsonb_build_object('unverifiedConstraints', t.value->'reply'->'unverifiedConstraints') FROM trip_chat.conversation_turns t
+          WHERE t.thread_id = $1 AND t.session_id = c.session_id AND t.sequence > COALESCE((c.value->>'historyCount')::bigint, 0)
+          AND (t.value->'reply') ? 'unverifiedConstraints' ORDER BY t.sequence DESC LIMIT 1
+        ), '{}'::jsonb) FROM tails WHERE c.thread_id = $1 AND c.session_id = tails.session_id
+        AND (tails.last_sequence > COALESCE((c.value->>'historyCount')::bigint, 0)
+          OR tails.last_sequence > COALESCE((c.value->>'traceTurn')::bigint, 0))`, [thread, inserted.rows.map(row => row.session_id)]);
+        await client.query(`INSERT INTO trip_chat.conversation_plans (thread_id, session_id, plan_id, value, created_at, updated_at)
+          SELECT $1, split_part(s.namespace_path, ':', 3), s.key, s.value, s.created_at, s.updated_at
+          FROM trip_chat.store s WHERE starts_with(s.namespace_path, $2)
+          AND EXISTS (SELECT 1 FROM trip_chat.conversation_sessions c WHERE c.thread_id = $1 AND c.session_id = split_part(s.namespace_path, ':', 3))
+          ON CONFLICT DO NOTHING`, [thread, `tripplans:${thread}:`]);
+        sessionId = (await client.query("SELECT value->>'sessionId' AS id FROM trip_chat.store WHERE namespace_path = 'tripactive' AND key = $1", [thread])).rows[0]?.id ?? null;
+      }
+      await client.query('INSERT INTO trip_chat.conversation_active (thread_id, session_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [thread, sessionId]);
+    });
+  }
+
+  private describe(item: SessionRow) {
+    return { id: item.session_id, title: item.value.title, group: item.value.group ?? '', archived: item.value.archived === true,
+      createdAt: item.created_at.toISOString(), updatedAt: item.updated_at.toISOString() };
+  }
+
+  private async session(thread: string, session: string): Promise<SessionRow | undefined> {
+    if (!this.pool) return this.local.get(thread)?.get(session)?.record;
+    return (await this.pool.query<SessionRow>('SELECT session_id, value, created_at, updated_at FROM trip_chat.conversation_sessions WHERE thread_id = $1 AND session_id = $2', [thread, session])).rows[0];
   }
 
   async current(thread: string) {
-    return (await this.store.get(['tripactive'], thread))?.value.sessionId as string | null | undefined;
+    if (!this.pool) return this.active.get(thread);
+    return (await this.pool.query<{ session_id: string | null }>('SELECT session_id FROM trip_chat.conversation_active WHERE thread_id = $1', [thread])).rows[0]?.session_id;
   }
 
   async header(thread: string, session: string) {
-    return (await this.store.get(['tripconversations', thread], session))?.value as Header | undefined;
+    const value = (await this.session(thread, session))?.value;
+    return value ? structuredClone(value) : undefined;
   }
 
   async save(thread: string, memory: Partial<ConversationMemory>) {
@@ -47,68 +141,80 @@ export class TripConversationHistory {
     const session = memory.traceSession;
     const count = memory.historyCount ?? memory.traceTurn ?? memory.turns.length;
     const first = count - memory.turns.length + 1;
-    const old = await this.header(thread, session);
-    if (!old || old.historyCount < count) {
-      for (const [index, turn] of memory.turns.entries()) {
-        const sequence = first + index;
-        if (old && sequence <= old.historyCount) continue;
-        await this.store.put(['tripturns', thread, session], String(sequence), turn, false);
-        await this.store.put(['tripmessages', thread, session], turn.message.id, { sequence }, false);
+    const next = (old?: Header): Header => ({
+      traceSession: session, traceTurn: memory.traceTurn ?? old?.traceTurn ?? count, historyCount: count,
+      summary: memory.summary ?? old?.summary, previous: memory.previous ?? old?.previous,
+      unverifiedConstraints: memory.unverifiedConstraints ?? old?.unverifiedConstraints,
+      first: old?.first ?? first, title: old?.title ?? memory.turns![0].message.text.slice(0, 80),
+      ...(old?.group === undefined ? {} : { group: old.group }),
+      ...(old?.archived === undefined ? {} : { archived: old.archived }),
+    });
+    if (!this.pool) {
+      const records = this.local.get(thread) ?? new Map<string, LocalSession>();
+      const old = records.get(session);
+      if (!old || old.record.value.historyCount < count) {
+        const now = new Date();
+        const turns = new Map(old?.turns);
+        for (const [index, turn] of memory.turns.entries()) if (!turns.has(first + index)) turns.set(first + index, structuredClone(turn));
+        records.set(session, { record: { session_id: session, value: structuredClone(next(old?.record.value)), created_at: old?.record.created_at ?? now, updated_at: now }, turns, plans: old?.plans ?? new Map() });
+        this.local.set(thread, records);
       }
-      const { turns, ...state } = memory;
-      // Publish the cursor only after every raw turn and deduplication key is durable.
-      await this.store.put(['tripconversations', thread], session, { ...old, ...state, historyCount: count,
-        first: old?.first ?? first, title: old?.title ?? turns[0].message.text.slice(0, 80) }, false);
+      this.active.set(thread, session);
+      return;
     }
-    await this.store.put(['tripactive'], thread, { sessionId: session }, false);
+    await this.transaction(async client => {
+      const old = (await client.query<{ value: Header }>('SELECT value FROM trip_chat.conversation_sessions WHERE thread_id = $1 AND session_id = $2 FOR UPDATE', [thread, session])).rows[0]?.value;
+      if (!old || old.historyCount < count) {
+        await client.query(`INSERT INTO trip_chat.conversation_sessions (thread_id, session_id, value) VALUES ($1, $2, $3::jsonb)
+          ON CONFLICT (thread_id, session_id) DO UPDATE SET value = EXCLUDED.value, updated_at = clock_timestamp()`, [thread, session, JSON.stringify(next(old))]);
+        for (const [index, turn] of memory.turns!.entries()) {
+          if (old && first + index <= old.historyCount) continue;
+          await client.query('INSERT INTO trip_chat.conversation_turns (thread_id, session_id, sequence, message_id, value) VALUES ($1, $2, $3, $4, $5::jsonb)', [thread, session, first + index, turn.message.id, JSON.stringify(turn)]);
+        }
+      }
+      await client.query(`INSERT INTO trip_chat.conversation_active (thread_id, session_id) VALUES ($1, $2)
+        ON CONFLICT (thread_id) DO UPDATE SET session_id = EXCLUDED.session_id`, [thread, session]);
+    });
   }
 
   async find(thread: string, session: string, messageId: string) {
-    const index = await this.store.get(['tripmessages', thread, session], messageId);
-    if (!index) return;
-    return (await this.store.get(['tripturns', thread, session], String(index.value.sequence)))?.value as ConversationTurn | undefined;
+    if (!this.pool) {
+      const turn = [...(this.local.get(thread)?.get(session)?.turns.values() ?? [])].find(item => item.message.id === messageId);
+      return turn ? structuredClone(turn) : undefined;
+    }
+    return (await this.pool.query<{ value: ConversationTurn }>('SELECT value FROM trip_chat.conversation_turns WHERE thread_id = $1 AND session_id = $2 AND message_id = $3', [thread, session, messageId])).rows[0]?.value;
   }
 
   async page(thread: string, session: string, before?: number | null, limit = 20) {
-    const record = await this.store.get(['tripconversations', thread], session);
+    const record = await this.session(thread, session);
     if (!record) throw new NotFoundException('会话不存在');
-    const header = record.value as Header;
-    const end = Math.min(before == null ? header.historyCount + 1 : before, header.historyCount + 1);
-    const start = Math.max(header.first, end - limit);
-    const operations = Array.from({ length: Math.max(0, end - start) }, (_, index) => ({
-      namespace: ['tripturns', thread, session], key: String(start + index),
-    }));
-    const records = await this.store.batch(operations);
-    const turns = records.filter(record => record !== null).map(record => record!.value as ConversationTurn);
-    return { sessionId: session, session: this.describe(record), turns, hasMore: start > header.first, before: start > header.first ? start : null };
+    const end = Math.min(before == null ? record.value.historyCount + 1 : before, record.value.historyCount + 1);
+    const start = Math.max(record.value.first, end - limit);
+    const turns = this.pool ? (await this.pool.query<{ value: ConversationTurn }>(`SELECT value FROM trip_chat.conversation_turns
+      WHERE thread_id = $1 AND session_id = $2 AND sequence >= $3 AND sequence < $4 ORDER BY sequence`, [thread, session, start, end])).rows.map(row => row.value)
+      : [...this.local.get(thread)!.get(session)!.turns.entries()].filter(([n]) => n >= start && n < end).sort(([a], [b]) => a - b).map(([, turn]) => structuredClone(turn));
+    return { sessionId: session, session: this.describe(record), turns, hasMore: start > record.value.first, before: start > record.value.first ? start : null };
   }
 
   async sessions(thread: string, offset: number, filter: SessionFilter = {}) {
-    let records: StoredItem[];
+    let records: SessionRow[];
     if (this.pool) {
-      const params: unknown[] = [`tripconversations:${thread}`, 21, offset];
-      const conditions = ['namespace_path = $1'];
+      const params: unknown[] = [thread, 21, offset];
+      const conditions = ['thread_id = $1'];
       if (filter.q) {
         params.push(filter.q);
         conditions.push(`(strpos(lower(value->>'title'), lower($${params.length}::text)) > 0 OR strpos(lower(COALESCE(value->>'group', '')), lower($${params.length}::text)) > 0)`);
       }
-      if (filter.group !== undefined) {
-        params.push(filter.group);
-        conditions.push(`COALESCE(value->>'group', '') = $${params.length}`);
-      }
-      if (filter.archived !== undefined) {
-        params.push(String(filter.archived));
-        conditions.push(`COALESCE(value->>'archived', 'false') = $${params.length}`);
-      }
-      const result = await this.pool.query<{ key: string; value: Record<string, unknown>; created_at: Date; updated_at: Date }>(
-        `SELECT key, value, created_at, updated_at FROM trip_chat.store WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC, key DESC LIMIT $2 OFFSET $3`, params);
-      records = result.rows.map(row => ({ ...row, createdAt: row.created_at, updatedAt: row.updated_at }));
+      if (filter.group !== undefined) { params.push(filter.group); conditions.push(`COALESCE(value->>'group', '') = $${params.length}`); }
+      if (filter.archived !== undefined) { params.push(String(filter.archived)); conditions.push(`COALESCE(value->>'archived', 'false') = $${params.length}`); }
+      records = (await this.pool.query<SessionRow>(`SELECT session_id, value, created_at, updated_at FROM trip_chat.conversation_sessions
+        WHERE ${conditions.join(' AND ')} ORDER BY updated_at DESC, session_id DESC LIMIT $2 OFFSET $3`, params)).rows;
     } else {
-      records = (await this.store.search(['tripconversations', thread], { limit: 1_000_021 }))
+      records = [...(this.local.get(thread)?.values() ?? [])].map(item => item.record)
         .filter(item => (!filter.q || `${item.value.title}\n${item.value.group ?? ''}`.toLocaleLowerCase().includes(filter.q.toLocaleLowerCase()))
           && (filter.group === undefined || (item.value.group ?? '') === filter.group)
           && (filter.archived === undefined || (item.value.archived === true) === filter.archived))
-        .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime() || b.key.localeCompare(a.key)).slice(offset, offset + 21);
+        .sort((a, b) => b.updated_at.getTime() - a.updated_at.getTime() || b.session_id.localeCompare(a.session_id)).slice(offset, offset + 21);
     }
     return { sessions: records.slice(0, 20).map(record => this.describe(record)), nextOffset: records.length > 20 ? offset + 20 : null };
   }
@@ -116,14 +222,24 @@ export class TripConversationHistory {
   async updateSession(thread: string, session: string, patch: { title?: string; group?: string; archived?: boolean }) {
     const header = await this.header(thread, session);
     if (!header) throw new NotFoundException('会话不存在');
-    await this.store.put(['tripconversations', thread], session, { ...header, ...patch }, false);
+    if (this.pool) await this.pool.query(`UPDATE trip_chat.conversation_sessions SET value = value || $3::jsonb, updated_at = clock_timestamp()
+      WHERE thread_id = $1 AND session_id = $2`, [thread, session, JSON.stringify(patch)]);
+    else { const item = this.local.get(thread)!.get(session)!; item.record.value = { ...header, ...patch }; item.record.updated_at = new Date(); }
     return (await this.page(thread, session, undefined, 1)).session;
   }
 
   async plans(thread: string, session: string, offset = 0) {
     if (!await this.header(thread, session)) throw new NotFoundException('会话不存在');
-    const records = await this.store.search(['tripplans', thread, session], { limit: 21, offset });
-    return { plans: records.slice(0, 20).map(record => record.value as ConversationPlan), nextOffset: records.length > 20 ? offset + 20 : null };
+    const records = this.pool ? (await this.pool.query<{ value: ConversationPlan }>(`SELECT value FROM trip_chat.conversation_plans WHERE thread_id = $1 AND session_id = $2
+      ORDER BY created_at DESC, plan_id DESC LIMIT 21 OFFSET $3`, [thread, session, offset])).rows.map(row => row.value)
+      : [...this.local.get(thread)!.get(session)!.plans.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)).slice(offset, offset + 21);
+    return { plans: structuredClone(records.slice(0, 20)), nextOffset: records.length > 20 ? offset + 20 : null };
+  }
+
+  private async plan(thread: string, session: string, id: string) {
+    if (this.pool) return (await this.pool.query<{ value: ConversationPlan }>('SELECT value FROM trip_chat.conversation_plans WHERE thread_id = $1 AND session_id = $2 AND plan_id = $3', [thread, session, id])).rows[0]?.value;
+    const value = this.local.get(thread)?.get(session)?.plans.get(id);
+    return value ? structuredClone(value) : undefined;
   }
 
   async savePlan(thread: string, session: string, sourceMessageId: string, city: string) {
@@ -132,43 +248,53 @@ export class TripConversationHistory {
     const option = turn?.reply.results?.destinations.find(item => item.city === city);
     if (!option || !turn?.reply.criteria || !turn.reply.results) throw new BadRequestException('请从这段会话的真实航班候选中选择方案');
     const id = createHash('sha256').update(JSON.stringify([sourceMessageId, city])).digest('hex');
-    const namespace = ['tripplans', thread, session];
-    const old = await this.store.get(namespace, id);
-    if (old) return old.value as ConversationPlan;
+    const old = await this.plan(thread, session, id);
+    if (old) return old;
     const now = new Date().toISOString();
     const plan: ConversationPlan = { id, title: `${turn.reply.criteria.origin}往返${city}`, notes: '', revision: 1,
       createdAt: now, updatedAt: now, sourceMessageId, city, criteria: turn.reply.criteria, option,
       crawledAt: turn.reply.results.crawledAt, unverifiedConstraints: turn.reply.unverifiedConstraints ?? [] };
-    await this.store.put(namespace, id, plan, false);
+    if (this.pool) {
+      await this.pool.query(`INSERT INTO trip_chat.conversation_plans (thread_id, session_id, plan_id, value) VALUES ($1, $2, $3, $4::jsonb)
+        ON CONFLICT DO NOTHING`, [thread, session, id, JSON.stringify(plan)]);
+      return (await this.plan(thread, session, id))!;
+    }
+    this.local.get(thread)!.get(session)!.plans.set(id, structuredClone(plan));
     return plan;
   }
 
   async updatePlan(thread: string, session: string, id: string, patch: { revision: number; title?: string; notes?: string }) {
     if (!await this.header(thread, session)) throw new NotFoundException('会话不存在');
-    const namespace = ['tripplans', thread, session];
-    const old = (await this.store.get(namespace, id))?.value as ConversationPlan | undefined;
+    const old = await this.plan(thread, session, id);
     if (!old) throw new NotFoundException('行程草案不存在');
     if (old.revision !== patch.revision) throw new ConflictException('行程已在其他页面修改，请重新加载后再保存');
     const plan: ConversationPlan = { ...old, ...patch, revision: old.revision + 1, updatedAt: new Date().toISOString() };
-    await this.store.put(namespace, id, plan, false);
+    if (this.pool) {
+      const updated = await this.pool.query(`UPDATE trip_chat.conversation_plans SET value = $4::jsonb, updated_at = clock_timestamp()
+        WHERE thread_id = $1 AND session_id = $2 AND plan_id = $3 AND (value->>'revision')::bigint = $5`, [thread, session, id, JSON.stringify(plan), patch.revision]);
+      if (!updated.rowCount) throw new ConflictException('行程已在其他页面修改，请重新加载后再保存');
+    } else this.local.get(thread)!.get(session)!.plans.set(id, structuredClone(plan));
     return plan;
   }
 
-  async detach(thread: string) { await this.store.put(['tripactive'], thread, { sessionId: null }, false); }
+  async detach(thread: string) {
+    if (this.pool) await this.pool.query(`INSERT INTO trip_chat.conversation_active (thread_id, session_id) VALUES ($1, NULL)
+      ON CONFLICT (thread_id) DO UPDATE SET session_id = NULL`, [thread]);
+    else this.active.set(thread, null);
+  }
+
+  async purgeLegacy(thread: string) {
+    if (!this.pool) return;
+    await this.transaction(async client => {
+      if (!(await client.query("SELECT to_regclass('trip_chat.store') AS name")).rows[0]?.name) return;
+      await client.query(`DELETE FROM trip_chat.store WHERE (namespace_path = 'tripactive' AND key = $1)
+        OR namespace_path = $2 OR starts_with(namespace_path, $3) OR starts_with(namespace_path, $4) OR starts_with(namespace_path, $5)`,
+      [thread, `tripconversations:${thread}`, `tripturns:${thread}:`, `tripmessages:${thread}:`, `tripplans:${thread}:`]);
+    });
+  }
 
   async purge(thread: string, session: string) {
-    const header = await this.header(thread, session);
-    if (!header) return;
-    for (let sequence = header.first; sequence <= header.historyCount; sequence++) {
-      const turn = (await this.store.get(['tripturns', thread, session], String(sequence)))?.value as ConversationTurn | undefined;
-      if (turn) await this.store.delete(['tripmessages', thread, session], turn.message.id);
-      await this.store.delete(['tripturns', thread, session], String(sequence));
-    }
-    let plans = (await this.plans(thread, session)).plans;
-    while (plans.length) {
-      for (const plan of plans) await this.store.delete(['tripplans', thread, session], plan.id);
-      plans = (await this.plans(thread, session)).plans;
-    }
-    await this.store.delete(['tripconversations', thread], session);
+    if (this.pool) await this.pool.query('DELETE FROM trip_chat.conversation_sessions WHERE thread_id = $1 AND session_id = $2', [thread, session]);
+    else this.local.get(thread)?.delete(session);
   }
 }

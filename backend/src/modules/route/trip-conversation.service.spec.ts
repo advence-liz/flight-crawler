@@ -5,6 +5,7 @@ import { PostgresStore } from '@langchain/langgraph-checkpoint-postgres/store';
 import { Pool, type PoolClient } from 'pg';
 import { TripAgentService } from './trip-agent.service';
 import { TripConversationService } from './trip-conversation.service';
+import { TripConversationHistory } from './trip-conversation-history';
 
 const database = process.env.TEST_TRIP_AI_DATABASE_URL;
 const id = randomUUID();
@@ -17,6 +18,105 @@ function setup() {
   const summarize = jest.fn().mockResolvedValue('用户希望周末直飞往返；以最新结构化条件为准。');
   return { criteria, chat, summarize, service: new TripConversationService({ chat, summarize } as unknown as TripAgentService) };
 }
+
+it('shares only explicit personal memories across new conversations and never across accounts', async () => {
+  const { service, chat } = setup();
+  const account = randomUUID();
+  const put = jest.spyOn(InMemoryStore.prototype, 'put');
+  try {
+    chat.mockReset().mockResolvedValueOnce({ text: '已记住上海和直飞。', memoryChanges: { origin: '上海', maxTransfers: 0 } }).mockResolvedValue({ text: '继续查找' });
+    const first = await service.sendMessage(account, { id: 'remember', text: '请记住我常从上海出发，只坐直飞' }, async () => {});
+    expect(first.turn.reply).not.toHaveProperty('memoryChanges');
+    await service.reset(account);
+    await service.send(account, { id: 'recall', text: '找个周末' }, async () => {});
+    expect(chat.mock.calls[1][0]).toMatchObject({ personalMemory: { origin: '上海', maxTransfers: 0 } });
+    expect(chat.mock.calls[1][0].messages).toEqual([{ role: 'user', content: '找个周末' }]);
+    expect(chat.mock.calls[1][0].previous).toBeUndefined();
+    await service.send(randomUUID(), { id: 'isolated', text: '找个周末' }, async () => {});
+    expect(chat.mock.calls[2][0]).not.toHaveProperty('personalMemory');
+    expect(put.mock.calls.every(([namespace]) => namespace[0] === 'tripusers')).toBe(true);
+    expect(put.mock.calls).toHaveLength(1);
+    expect((await service.page(account, { sessionId: first.sessionId })).turns[0].message.text).toContain('请记住');
+  } finally { put.mockRestore(); await service.onModuleDestroy(); }
+});
+
+it('corrects and forgets durable preferences without changing saved old conversations', async () => {
+  const { service, chat } = setup();
+  const account = randomUUID();
+  try {
+    chat.mockReset().mockResolvedValueOnce({ text: '已记住', memoryChanges: { origin: '上海', card: '666' } })
+      .mockResolvedValueOnce({ text: '已更正', memoryChanges: { origin: '杭州' } })
+      .mockResolvedValueOnce({ text: '已忘记', memoryChanges: { card: null, origin: null } })
+      .mockResolvedValue({ text: '新对话' });
+    await service.send(account, { id: 'set', text: '记住上海和666卡' }, async () => {});
+    await service.reset(account);
+    await service.send(account, { id: 'correct', text: '记住以后默认杭州出发' }, async () => {});
+    await service.reset(account);
+    await service.send(account, { id: 'forget', text: '忘记我的出发地和权益卡' }, async () => {});
+    expect(chat.mock.calls[2][0]).toMatchObject({ personalMemory: { origin: '杭州', card: '666' } });
+    await service.reset(account);
+    await service.send(account, { id: 'fresh', text: '新行程' }, async () => {});
+    expect(chat.mock.calls[3][0]).not.toHaveProperty('personalMemory');
+    expect((await service.sessions(account)).sessions).toHaveLength(4);
+  } finally { await service.onModuleDestroy(); }
+});
+
+it('does not confirm failed memory writes or repeat successful writes on completed-message retries', async () => {
+  const { service, chat } = setup();
+  const account = randomUUID();
+  const reserve = jest.fn();
+  chat.mockReset().mockResolvedValue({ text: '已记住', memoryChanges: { origin: '上海' } });
+  const put = jest.spyOn(InMemoryStore.prototype, 'put').mockRejectedValueOnce(new Error('synthetic memory outage'));
+  const input = { id: 'remember-retry', text: '记住以后默认上海出发' };
+  try {
+    await expect(service.send(account, input, reserve)).rejects.toMatchObject({ status: 503 });
+    put.mockRejectedValueOnce(new Error('synthetic memory still unavailable'));
+    await expect(service.page(account)).rejects.toMatchObject({ status: 503 });
+    const saved = await service.send(account, input, reserve);
+    expect(saved.reply).toEqual({ text: '已记住' });
+    await expect(service.send(account, input, reserve)).resolves.toEqual(saved);
+    expect(put).toHaveBeenCalledTimes(3);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(chat).toHaveBeenCalledTimes(1);
+  } finally { put.mockRestore(); await service.onModuleDestroy(); }
+});
+
+it('does not resurrect a forgotten preference when an earlier remember write committed but its response failed', async () => {
+  const { service, chat } = setup();
+  const account = randomUUID();
+  const remember = { id: 'remember-ambiguous', text: '记住上海出发' };
+  const put = InMemoryStore.prototype.put;
+  const fault = jest.spyOn(InMemoryStore.prototype, 'put').mockImplementationOnce(async function (...args) {
+    await put.apply(this, args);
+    throw new Error('synthetic response lost after commit');
+  });
+  chat.mockReset().mockResolvedValueOnce({ text: '已记住', memoryChanges: { origin: '上海' } })
+    .mockResolvedValueOnce({ text: '已忘记', memoryChanges: { origin: null } })
+    .mockResolvedValue({ text: '已记住', memoryChanges: { origin: '上海' } });
+  try {
+    await expect(service.send(account, remember, async () => {})).rejects.toMatchObject({ status: 503 });
+    await service.send(account, { id: 'forget-after', text: '忘记出发地' }, async () => {});
+    await service.send(account, remember, async () => {});
+    expect(chat).toHaveBeenCalledTimes(2);
+    const context = await service['getStore']();
+    expect(await context.personal.read(service['config'](account).configurable.thread_id)).toEqual({});
+  } finally { fault.mockRestore(); await service.onModuleDestroy(); }
+});
+
+it('loads current preferences rather than resurrecting an old conversation snapshot', async () => {
+  const { service, chat } = setup();
+  const account = randomUUID();
+  chat.mockReset().mockResolvedValueOnce({ text: '已记住', memoryChanges: { origin: '上海' } })
+    .mockResolvedValueOnce({ text: '已忘记', memoryChanges: { origin: null } }).mockResolvedValue({ text: '继续' });
+  try {
+    const old = await service.sendMessage(account, { id: 'set', text: '记住上海出发' }, async () => {});
+    await service.reset(account);
+    await service.send(account, { id: 'forget', text: '忘记出发地' }, async () => {});
+    await service.resume(account, old.sessionId);
+    await service.send(account, { id: 'continue-old', text: '继续' }, async () => {});
+    expect(chat.mock.calls[2][0]).not.toHaveProperty('personalMemory');
+  } finally { await service.onModuleDestroy(); }
+});
 
 it('restores completed turns by account, deduplicates, preserves criteria and clears only its thread', async () => {
   const { service, chat, criteria } = setup();
@@ -33,14 +133,14 @@ it('restores completed turns by account, deduplicates, preserves criteria and cl
     await service.send(id, { id: 'turn-2', text: '返程晚一点' }, reserve);
     expect(chat).toHaveBeenLastCalledWith({ previous: criteria, messages: [
       { role: 'user', content: message.text }, { role: 'assistant', content: '找到长沙' }, { role: 'user', content: '返程晚一点' },
-    ] }, { ...firstTrace, turn: 2 });
+    ] }, { ...firstTrace, turn: 2 }, undefined, true);
     await service.send(other, message, reserve);
     expect(chat.mock.calls[2][1].sessionId).not.toBe(firstTrace.sessionId);
     await service.reset(id);
     await expect(service.read(id)).resolves.toEqual({ turns: [] });
     await expect(service.read(other)).resolves.toMatchObject({ turns: [{ message }] });
     await service.send(id, message, reserve);
-    expect(chat).toHaveBeenLastCalledWith({ previous: undefined, messages: [{ role: 'user', content: message.text }] }, { sessionId: expect.any(String), turn: 1 });
+    expect(chat).toHaveBeenLastCalledWith({ previous: undefined, messages: [{ role: 'user', content: message.text }] }, { sessionId: expect.any(String), turn: 1 }, undefined, true);
     expect(chat.mock.calls[3][1].sessionId).not.toBe(firstTrace.sessionId);
   } finally {
     await service.onModuleDestroy();
@@ -71,14 +171,15 @@ it('handles idle connection errors on both owned pools without an uncaught excep
   const connect = jest.spyOn(Pool.prototype, 'connect').mockImplementation(async () => client as unknown as PoolClient);
   const saverSetup = jest.spyOn(PostgresSaver.prototype, 'setup').mockResolvedValue();
   const storeSetup = jest.spyOn(PostgresStore.prototype, 'setup').mockResolvedValue();
+  const archiveSetup = jest.spyOn(TripConversationHistory.prototype, 'setup').mockResolvedValue();
   try {
     const context = await service['getStore']();
-    const pool = (context.archive.store as PostgresStore)['core'].pool as Pool;
+    const pool = (context.store as PostgresStore)['core'].pool as Pool;
     expect(() => pool.emit('error', new Error('synthetic idle connection loss'))).not.toThrow();
     expect(() => service['pool']!.emit('error', new Error('synthetic idle connection loss'))).not.toThrow();
   } finally {
     await service.onModuleDestroy();
-    connect.mockRestore(); saverSetup.mockRestore(); storeSetup.mockRestore();
+    connect.mockRestore(); saverSetup.mockRestore(); storeSetup.mockRestore(); archiveSetup.mockRestore();
     if (prior === undefined) delete process.env.TRIP_CHAT_DATABASE_URL;
     else process.env.TRIP_CHAT_DATABASE_URL = prior;
   }
@@ -161,15 +262,15 @@ it('keeps the original history and does not answer if compression fails, then re
   } finally { await service.onModuleDestroy(); }
 });
 
-it.each(['tripturns', 'tripmessages', 'tripconversations', 'tripactive'])('repairs interrupted %s writes without reserving or answering again', async namespace => {
+it('repairs an interrupted history transaction without reserving or answering again', async () => {
   const { service, chat } = setup();
   const account = randomUUID();
   const reserve = jest.fn();
-  const put = InMemoryStore.prototype.put;
+  const save = TripConversationHistory.prototype.save;
   let failed = false;
-  const fault = jest.spyOn(InMemoryStore.prototype, 'put').mockImplementation(async function (...args) {
-    if (!failed && args[0][0] === namespace) { failed = true; throw new Error('synthetic archive outage'); }
-    return put.apply(this, args);
+  const fault = jest.spyOn(TripConversationHistory.prototype, 'save').mockImplementation(async function (...args) {
+    if (!failed && args[1].turns?.length) { failed = true; throw new Error('synthetic archive outage'); }
+    return save.apply(this, args);
   });
   try {
     await expect(service.send(account, message, reserve)).rejects.toMatchObject({ status: 503 });
@@ -186,17 +287,10 @@ it('retries regression cleanup after detachment failure without reviving or expo
   const account = 'trip-regression:12345:1';
   const reserve = jest.fn();
   const protectedAccount = randomUUID();
-  const put = InMemoryStore.prototype.put;
-  let failed = false;
   try {
     for (let n = 1; n <= 8; n++) await service.send(account, { id: `cleanup-${n}`, text: `合成回归 ${n}` }, reserve);
     await service.send(protectedAccount, message, reserve);
-    const fault = jest.spyOn(InMemoryStore.prototype, 'put').mockImplementation(async function (...args) {
-      if (!failed && args[0][0] === 'tripactive' && args[2].sessionId === null) {
-        failed = true; throw new Error('synthetic detach outage');
-      }
-      return put.apply(this, args);
-    });
+    const fault = jest.spyOn(TripConversationHistory.prototype, 'detach').mockRejectedValueOnce(new Error('synthetic detach outage'));
     try {
       await expect(service.reset(account, true)).rejects.toMatchObject({ status: 503 });
       await expect(service.reset(account, true)).resolves.toBeUndefined();
@@ -254,9 +348,9 @@ it('archives every surviving legacy checkpoint turn before shrinking the model w
     for (let n = 1; n <= 8; n++) all.push(await service.send(account, { id: `pg-${n}`, text: `合成持久历史 ${n}` }, reserve));
     const saver = new PostgresSaver(pool, undefined, { schema: 'trip_chat' });
     expect((await saver.getTuple(config))?.checkpoint.channel_values.turns).toEqual(all.slice(-5));
-    const stored = await pool.query('SELECT value, expires_at FROM trip_chat.store WHERE namespace_path = $1', [`tripturns:${thread}:${(await service.page(account)).sessionId}`]);
-    expect(stored.rows).toHaveLength(8);
-    expect(stored.rows.every(row => row.expires_at === null)).toBe(true);
+    const stored = await pool.query('SELECT value FROM trip_chat.conversation_turns WHERE thread_id = $1 ORDER BY sequence', [thread]);
+    expect(stored.rows.map(row => row.value)).toEqual(all);
+    expect((await pool.query("SELECT key FROM trip_chat.store WHERE namespace_path LIKE $1", [`trip%:${thread}%`])).rows).toEqual([]);
     expect(summarize).toHaveBeenCalledTimes(3);
     await saver.deleteThread(thread);
     expect(await saver.getTuple(config)).toBeUndefined();
@@ -273,6 +367,76 @@ it('archives every surviving legacy checkpoint turn before shrinking the model w
     expect((await service.sessions(account)).sessions).toHaveLength(1);
   } finally {
     await Promise.all([service.onModuleDestroy(), next.service.onModuleDestroy(), pool.end()]);
+    if (prior === undefined) delete process.env.TRIP_CHAT_DATABASE_URL;
+    else process.env.TRIP_CHAT_DATABASE_URL = prior;
+  }
+});
+
+(database ? it : it.skip)('persists personal preferences across instances while keeping them out of business-history Store namespaces', async () => {
+  const prior = process.env.TRIP_CHAT_DATABASE_URL;
+  process.env.TRIP_CHAT_DATABASE_URL = database!;
+  const first = setup();
+  const next = setup();
+  const pool = new Pool({ connectionString: database });
+  const account = randomUUID();
+  const thread = first.service['config'](account).configurable.thread_id;
+  first.chat.mockReset().mockResolvedValue({ text: '已记住', memoryChanges: { origin: '上海', card: '666' } });
+  next.chat.mockReset().mockResolvedValueOnce({ text: '按偏好查询' })
+    .mockResolvedValueOnce({ text: '其他账号' })
+    .mockResolvedValueOnce({ text: '已忘记', memoryChanges: { origin: null, card: null } })
+    .mockResolvedValue({ text: '没有偏好' });
+  try {
+    const saved = await first.service.send(account, { id: 'remember', text: '记住上海出发和666卡' }, async () => {});
+    expect(saved.reply).not.toHaveProperty('memoryChanges');
+    await first.service.reset(account);
+    await next.service.send(account, { id: 'recall', text: '找个周末' }, async () => {});
+    expect(next.chat.mock.calls[0][0]).toMatchObject({ personalMemory: { origin: '上海', card: '666' } });
+    expect(next.chat.mock.calls[0][0].messages).toHaveLength(1);
+    const records = await pool.query('SELECT namespace_path, key, value, expires_at FROM trip_chat.store WHERE namespace_path = $1', [`tripusers:${thread}`]);
+    expect(records.rows).toEqual([{ namespace_path: `tripusers:${thread}`, key: 'preferences', value: { origin: '上海', card: '666' }, expires_at: null }]);
+    await next.service.send(randomUUID(), { id: 'other', text: '找个周末' }, async () => {});
+    expect(next.chat.mock.calls[1][0]).not.toHaveProperty('personalMemory');
+    await next.service.send(account, { id: 'forget', text: '忘记我的全部偏好' }, async () => {});
+    await next.service.reset(account);
+    await next.service.send(account, { id: 'fresh', text: '找个周末' }, async () => {});
+    expect(next.chat.mock.calls[3][0]).not.toHaveProperty('personalMemory');
+    expect((await pool.query('SELECT key FROM trip_chat.store WHERE namespace_path = $1', [`tripusers:${thread}`])).rows).toEqual([]);
+    expect((await next.service.sessions(account)).sessions).toHaveLength(3);
+  } finally {
+    await Promise.all([first.service.onModuleDestroy(), next.service.onModuleDestroy(), pool.end()]);
+    if (prior === undefined) delete process.env.TRIP_CHAT_DATABASE_URL;
+    else process.env.TRIP_CHAT_DATABASE_URL = prior;
+  }
+});
+
+(database ? it : it.skip)('settles a committed-but-unacknowledged preference in another PostgreSQL instance before forgetting it', async () => {
+  const prior = process.env.TRIP_CHAT_DATABASE_URL;
+  process.env.TRIP_CHAT_DATABASE_URL = database!;
+  const first = setup();
+  const next = setup();
+  const account = randomUUID();
+  const remember = { id: 'pg-ambiguous-memory', text: '记住上海出发' };
+  const reserve = jest.fn();
+  first.chat.mockReset().mockResolvedValue({ text: '已记住', memoryChanges: { origin: '上海' } });
+  next.chat.mockReset().mockResolvedValue({ text: '已忘记', memoryChanges: { origin: null } });
+  const put = PostgresStore.prototype.put;
+  const fault = jest.spyOn(PostgresStore.prototype, 'put').mockImplementationOnce(async function (...args) {
+    await put.apply(this, args);
+    throw new Error('synthetic PostgreSQL response loss after commit');
+  });
+  try {
+    await expect(first.service.send(account, remember, reserve)).rejects.toMatchObject({ status: 503 });
+    await next.service.send(account, { id: 'pg-forget', text: '忘记出发地' }, reserve);
+    await expect(first.service.send(account, remember, reserve)).resolves.toMatchObject({ reply: { text: '已记住' } });
+    expect(first.chat).toHaveBeenCalledTimes(1);
+    expect(next.chat).toHaveBeenCalledTimes(1);
+    expect(reserve).toHaveBeenCalledTimes(2);
+    const context = await first.service['getStore']();
+    expect(await context.personal.read(first.service['config'](account).configurable.thread_id)).toEqual({});
+    expect((await first.service.page(account)).turns).toHaveLength(2);
+  } finally {
+    fault.mockRestore();
+    await Promise.all([first.service.onModuleDestroy(), next.service.onModuleDestroy()]);
     if (prior === undefined) delete process.env.TRIP_CHAT_DATABASE_URL;
     else process.env.TRIP_CHAT_DATABASE_URL = prior;
   }
