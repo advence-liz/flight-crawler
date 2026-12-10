@@ -168,6 +168,25 @@ const puppeteer = backend('puppeteer');
       await page.keyboard.press('Backspace');
       if (value) await page.type(selector, value);
     };
+    const duringSessionSearch = async run => {
+      const release = Promise.withResolvers();
+      await page.setRequestInterception(true);
+      const holdSearch = async req => {
+        if (new URL(req.url()).pathname === '/api/routes/ai-trip/conversations') await release.promise;
+        await req.continue();
+      };
+      page.on('request', holdSearch);
+      try {
+        await setField('搜索会话', '长沙周末行程');
+        await page.waitForFunction(() => document.querySelector('[data-testid="session-sidebar"]')?.innerText.includes('正在加载会话'));
+        await run();
+      } finally {
+        release.resolve();
+        await page.waitForFunction(() => !document.querySelector('[data-testid="session-sidebar"]')?.innerText.includes('正在加载会话'));
+        await page.setRequestInterception(false);
+        page.off('request', holdSearch);
+      }
+    };
     const nextTurn = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/routes/ai-trip/conversation' &&
       response.request().method() === 'POST' && response.ok()).then(response => response.json());
     const composer = 'textarea[placeholder="说说你想怎么飞"]';
@@ -429,7 +448,11 @@ const puppeteer = backend('puppeteer');
     await page.waitForFunction(() => document.querySelector('[aria-label="会话分组"]')?.value === '周末短途');
     const archiveDraft = '归档前未发送的行程偏好应在恢复后保留';
     await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
-    await page.type('textarea[placeholder="说说你想怎么飞"]', archiveDraft);
+    await duringSessionSearch(async () => {
+      assert.equal(await page.$eval(composer, input => input.disabled), false, 'background session search must not interrupt composer input');
+      await setComposer(archiveDraft);
+      assert.equal(await page.$eval(composer, input => input.value), archiveDraft, 'the full draft must exist before archiving');
+    });
     await clickButton('归档会话');
     await page.waitForFunction(() => document.querySelector('textarea[placeholder="说说你想怎么飞"]')?.disabled);
     await visible('恢复会话');
@@ -545,13 +568,21 @@ const puppeteer = backend('puppeteer');
     assert.equal(draft.option.bestOutbound.segments[0].flightNo, 'HU1001');
     assert.equal(draft.option.bestReturn.segments[0].flightNo, 'HU1002');
     assert.equal(draft.revision, 1);
-    await setField('行程名称', '长沙周末备选');
-    await setField('行程备注', '到达后自行确认酒店；余票需在航司核验。');
+    await duringSessionSearch(async () => {
+      for (const label of ['行程名称', '行程备注']) {
+        assert.equal(await page.$eval(`[aria-label="${label}"]`, input => input.disabled), false, 'background session search must not interrupt plan editing');
+      }
+      await setField('行程名称', '长沙周末备选');
+      await setField('行程备注', '到达后自行确认酒店；余票需在航司核验。');
+      assert.equal(await page.$eval('[aria-label="行程备注"]', input => input.value), '到达后自行确认酒店；余票需在航司核验。');
+    });
     const editedResponse = page.waitForResponse(response => new URL(response.url()).pathname.includes('/plans/') && response.request().method() === 'PATCH' && response.ok());
     await clickButton('保存修改');
     const editedHttp = await editedResponse;
     const edited = await editedHttp.json();
     assert.equal(edited.revision, 2);
+    assert.equal(edited.title, '长沙周末备选');
+    assert.equal(edited.notes, '到达后自行确认酒店；余票需在航司核验。');
     const planPath = new URL(editedHttp.url()).pathname.replace('/api/routes/ai-trip/', '');
     assert.equal((await api(planPath, 'PATCH', { revision: 1, notes: '过期编辑不得覆盖新草稿' })).status, 409);
     await page.reload({ waitUntil: 'domcontentloaded' });
