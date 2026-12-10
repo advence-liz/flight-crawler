@@ -130,15 +130,19 @@ async function check() {
     await click('summary', '开发者配置');
     await click('[role="tab"]', 'Cursor');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    const launcher = 'button[class*="launcher"]';
     signedIn = true;
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForSelector(launcher, { visible: true });
+    await page.click('[aria-label="打开导航菜单"]');
+    await click('[role="menuitem"]', '行程助手');
+    await page.waitForFunction(() => location.hash === '#/trip-agent');
+    await page.waitForSelector('[data-testid="trip-workbench"]', { visible: true });
+    assert.equal(await page.$('button[class*="launcher"]'), null, 'the assistant uses an independent route, not a floating launcher');
     signedIn = false;
     await page.evaluate(() => localStorage.setItem('admin_token', 'formerly-used-ui-test-only'));
     await page.reload({ waitUntil: 'networkidle0' });
-    assert.equal(await page.$(launcher), null, 'a legacy token cannot reveal the launcher');
-    console.log('PASS: desktop and mobile navigation, MCP deep link, four peer desktop choices and copy actions, three developer examples, keyboard selection, no mobile overflow, anonymous Agent hidden');
+    await page.waitForFunction(() => location.hash === '#/account');
+    assert.equal(await page.$('[data-testid="trip-workbench"]'), null, 'a legacy token cannot reveal the assistant workbench');
+    console.log('PASS: desktop and mobile navigation, MCP deep link, four peer desktop choices and copy actions, three developer examples, keyboard selection, no mobile overflow, authenticated independent Agent route');
   } finally {
     await browser?.close();
     server.httpServer.close();

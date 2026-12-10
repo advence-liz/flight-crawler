@@ -41,7 +41,7 @@ describe('flight MCP over Streamable HTTP', () => {
     process.env = { ...savedEnv, NODE_ENV: 'test', DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false',
       TRIP_AI_ENABLED: 'false', ADMIN_TOKEN: adminKey, FLIGHT_MCP_ENABLED: 'true',
       FLIGHT_MCP_DAILY_LIMIT: '100', FLIGHT_MCP_QUOTA_DATABASE_URL: quotaDb || 'test-only' };
-    const { AppModule } = await import('../../app.module');
+    const { AppModule } = jest.requireActual<typeof import('../../app.module')>('../../app.module');
     app = await NestFactory.create(AppModule, { logger: false });
     app.setGlobalPrefix('api');
     await app.listen(0, '127.0.0.1');

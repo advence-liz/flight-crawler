@@ -1,3 +1,4 @@
+import 'openai/shims/web';
 import { SiteAuthService } from './site-auth.service';
 import { INestApplication, UnauthorizedException } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -183,7 +184,7 @@ const connectionString = process.env.TEST_TRIP_AI_DATABASE_URL;
       SITE_AUTH_ENABLED: 'true', TRIP_AI_BUDGET_DATABASE_URL: connectionString, DEEPSEEK_MODEL: 'deepseek-flash',
       DEEPSEEK_BASE_URL: 'https://api.deepseek.com', DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false' };
     pool = new Pool({ connectionString });
-    const { AppModule } = await import('../../app.module');
+    const { AppModule } = jest.requireActual<typeof import('../../app.module')>('../../app.module');
     app = await NestFactory.create(AppModule, { logger: false });
     app.setGlobalPrefix('api');
     await app.listen(0, '127.0.0.1');

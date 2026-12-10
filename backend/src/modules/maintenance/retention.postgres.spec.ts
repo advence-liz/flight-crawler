@@ -104,7 +104,7 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
   it('previews then removes an expired thread and all its checkpoint storage without touching another account', async () => {
     const old = account();
     const recent = account();
-    await service.send(old, { id: 'old', text: '旧会话' }, async () => {});
+    const archived = await service.send(old, { id: 'old', text: '旧会话' }, async () => {});
     const saved = await service.send(recent, { id: 'recent', text: '近期会话' }, async () => {});
     await age(old);
     const before = await counts(old);
@@ -120,6 +120,12 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
     expect(await counts(old)).toEqual({ checkpoints: 0, checkpoint_blobs: 0, checkpoint_writes: 0 });
     await expect(service.read(recent)).resolves.toEqual({ turns: [saved] });
     await expect(run()).resolves.toMatchObject({ threads: 0, checkpoints: 0, blobs: 0, writes: 0 });
+    const restored = new TripConversationService({ chat } as unknown as TripAgentService);
+    extraServices.push(restored);
+    const reserve = jest.fn();
+    await expect(restored.read(old)).resolves.toEqual({ turns: [archived] });
+    await expect(restored.send(old, archived.message, reserve)).resolves.toEqual(archived);
+    expect(reserve).not.toHaveBeenCalled();
   });
 
   it('prunes old active-thread history while preserving restoration, deduplication and the next turn', async () => {

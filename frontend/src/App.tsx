@@ -17,6 +17,7 @@ const CronManagement = lazy(() => import('./pages/CronManagement'));
 const UserManagement = lazy(() => import('./pages/UserManagement'));
 const AiSettings = lazy(() => import('./pages/AiSettings'));
 const TripLab = lazy(() => import('./pages/TripLab'));
+const TripAgent = lazy(() => import('./components/TripAgent'));
 const Account = lazy(() => import('./pages/Account'));
 
 // Wait for the shared verified session before checking the server-issued role.
@@ -51,6 +52,7 @@ function App() {
           <Route path="guide" element={<UsageGuide />} />
           <Route path="account" element={<Account />} />
           <Route path="trip-lab" element={<SignedInRoute><TripLab /></SignedInRoute>} />
+          <Route path="trip-agent" element={<SignedInRoute><TripAgent /></SignedInRoute>} />
           <Route path="ai-settings" element={<AdminRoute><AiSettings /></AdminRoute>} />
           <Route path="user-management" element={<AdminRoute><UserManagement /></AdminRoute>} />
           <Route path="data-management" element={<AdminRoute><DataManagement /></AdminRoute>} />

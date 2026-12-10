@@ -20,5 +20,7 @@ test('failed and unrun suites are never reported as passing', () => {
   assert.equal(stepStatus({status: 0}), 'passed');
   assert.equal(stepStatus({status: 1}), 'failed');
   assert.equal(stepStatus({status: null, signal: 'SIGTERM'}), 'failed');
+  assert.equal(stepStatus({status: 0, error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })}), 'failed');
+  assert.equal(stepStatus({status: 0, signal: 'SIGTERM'}), 'failed');
   assert.equal(stepStatus(), 'not_run');
 });

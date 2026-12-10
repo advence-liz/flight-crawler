@@ -179,5 +179,5 @@ export class TripRegressionController {
 
   @Delete()
   @HttpCode(204)
-  async reset(@Req() req: Request) { await this.conversation.reset(await this.subject(req)); }
+  async reset(@Req() req: Request) { await this.conversation.reset(await this.subject(req), true); }
 }
