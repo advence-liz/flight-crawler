@@ -6,6 +6,7 @@
 |---|---|
 | 新电脑安装与本地开发 | [快速开始](docs/QUICK_START.md) |
 | 开发、测试与 AI 修改流程 | [项目技能路由](CLAUDE.md) |
+| 助手短期记忆、长期历史与会话压缩 | [记忆架构图文讲解（HTML，下载后用浏览器打开）](docs/TRIP_MEMORY_ARCHITECTURE.html) |
 | 重新授权平台与生产运维 | [部署与运维](docs/DEPLOYMENT.md) |
 
 ## 无凭证也能完成开发和验收
@@ -42,7 +43,7 @@ npm test
 | 航班快照、机场与查询 | SQLite；线上爬虫通过 data 分支发布，Render 构建取快照 |
 | 网站账号、MCP 凭据、次数 | Neon PostgreSQL；不是航班 SQLite |
 | 自然语言行程 | LangChain + 托管 DeepSeek；服务端工具查真实快照 |
-| 多轮对话 | LangGraph PostgreSQL checkpoint；与 OAuth 登录会话不同 |
+| 多轮对话 | PostgreSQL 三层：LangGraph checkpoint 保存短期窗口与摘要，独立业务表保存完整历史，LangGraph Store 保存显式授权的跨会话旅行偏好；与 OAuth 登录会话不同 |
 | 金额与观测 | PostgreSQL 金额账本；Langfuse Japan 仅存白名单诊断摘要 |
 | 前端 | React、Vite、Ant Design、Vercel AI SDK；同源 `/api` |
 

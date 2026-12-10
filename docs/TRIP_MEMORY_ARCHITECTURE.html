@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>行程助手记忆架构</title>
+<style>
+/* 阅读主轴串联架构、请求链路与轮次演示，技术依据收在页尾。 */
+:root {
+  --bg:#f0f2f5; --paper:#ffffff; --ink:#172b45; --muted:#53667e; --line:#ccd7e4;
+  --blue:#1668dc; --blue-soft:#edf4ff; --teal:#137665; --teal-soft:#ecf8f4;
+  --amber:#8a570b; --amber-soft:#fff5df; --display:"Avenir Next","PingFang SC",sans-serif;
+  --body:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;
+  --mono:"SFMono-Regular",Consolas,monospace; color-scheme:light;
+}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.75 var(--body)}
+a{color:var(--blue);text-decoration-thickness:1px;text-underline-offset:4px}button,input,select{font:inherit}button,a,summary,input{touch-action:manipulation}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+.wrap{max-width:1160px;margin-inline:auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 54px}h1,h2,h3,p,figure{margin:0}h1,h2,h3{font-family:var(--display);line-height:1.3;text-wrap:balance}h1{font-size:clamp(30px,4.4vw,52px);font-weight:700;letter-spacing:-.035em}h2{font-size:clamp(23px,3vw,31px);letter-spacing:-.02em}h3{font-size:18px}p{max-width:72ch}code{font: .88em/1.6 var(--mono);overflow-wrap:anywhere}section{scroll-margin-top:24px}
+.mast{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:36px;font-size:13px;color:var(--muted)}.mast strong{color:var(--ink);font-size:15px}.theme{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:6px;padding:6px 12px;cursor:pointer}.status{display:inline-flex;align-items:center;gap:7px}.status::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--teal)}
+.hero{display:grid;grid-template-columns:1.4fr 1fr;gap:36px;align-items:start}.hero p{color:var(--muted);font-size:18px;margin-top:20px}.hero strong{color:var(--ink)}.thesis{font-size:14px;color:var(--blue);margin-bottom:10px}.memory-stack{display:grid;gap:8px;padding:20px;background:var(--paper);border:1px solid var(--line);border-radius:10px}.stack-row{display:grid;grid-template-columns:94px 1fr;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}.stack-row:last-child{border:0}.stack-row b{font-size:14px}.stack-row span{color:var(--muted);font-size:14px}.stack-row i{font-style:normal;color:var(--blue)}
+.nav{display:flex;flex-wrap:wrap;gap:10px 24px;border-block:1px solid var(--line);padding-block:17px;margin-block:32px 40px;font-size:14px}.nav a{text-decoration:none}.section{background:var(--paper);padding:32px;border-radius:10px;margin-block:22px}.section-head{display:grid;gap:12px;margin-bottom:24px}.section-head p{color:var(--muted)}.section-head .ref{font-size:12px}.kicker{color:var(--muted);font-size:13px}.pill{display:inline-block;border:1px solid var(--line);padding:1px 8px;border-radius:4px;font-size:12px;white-space:nowrap;color:var(--muted)}
+.fig-scroll{overflow-x:auto;overscroll-behavior-x:contain;border:1px solid var(--line);border-radius:8px;background:var(--paper)}svg.diagram{display:block;width:100%;min-width:800px;height:auto}svg text{fill:var(--ink);font-family:var(--body);font-size:15px}svg .minor{font-size:13px;fill:var(--muted)}svg .small{font-size:12px;fill:var(--muted)}svg .label{font-size:13px;fill:var(--blue)}svg .box{fill:var(--paper);stroke:var(--line);stroke-width:1.5}svg .blue-box{fill:var(--blue-soft);stroke:var(--blue);stroke-width:1.5}svg .teal-box{fill:var(--teal-soft);stroke:var(--teal);stroke-width:1.5}svg .amber-box{fill:var(--amber-soft);stroke:var(--amber);stroke-width:1.5}svg .edge{fill:none;stroke:var(--blue);stroke-width:1.6}svg .dash{stroke-dasharray:5 5}svg .arrowhead{fill:var(--blue)}figcaption{font-size:13px;color:var(--muted);margin-top:12px}.scroll-hint{font-size:12px;color:var(--muted);display:none;margin-bottom:8px}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:24px}.columns>*,.hero>*,.data-grid>*,.boundary-grid>*{min-width:0}.callout{padding:18px 20px;background:var(--blue-soft);border-radius:6px;margin-top:22px}.callout p{font-size:14px}.callout.warn{background:var(--amber-soft)}.callout strong{color:var(--blue)}.callout.warn strong{color:var(--amber)}.mini-list{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:10px}.mini-list li{position:relative;padding-left:16px;font-size:14px;color:var(--muted)}.mini-list li::before{content:"";position:absolute;left:0;top:.7em;width:5px;height:5px;background:var(--line);border-radius:50%}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:var(--muted);margin-bottom:16px}.legend span{display:flex;gap:6px;align-items:center}.swatch{width:13px;height:13px;border:1px solid var(--blue);background:var(--blue-soft);border-radius:3px}.swatch.teal{background:var(--teal-soft);border-color:var(--teal)}.swatch.neutral{background:var(--bg);border-color:var(--line)}.swatch.amber{background:var(--amber-soft);border-color:var(--amber)}
+.explorer{border:1px solid var(--line);border-radius:8px;overflow:hidden}.explorer-tools{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:18px 20px;background:var(--bg);border-bottom:1px solid var(--line)}.explorer-tools span{font-size:14px;font-weight:600}.segments{display:flex;gap:6px;flex-wrap:wrap}.segments button{cursor:pointer;background:var(--paper);border:1px solid var(--line);color:var(--muted);border-radius:5px;padding:6px 12px;font-size:14px}.segments button[aria-pressed="true"]{color:var(--blue);background:var(--blue-soft);border-color:var(--blue)}.explorer-content{padding:20px;display:grid;gap:18px}.lane{display:grid;grid-template-columns:122px 1fr;gap:18px;align-items:start}.lane-name{font-size:13px;line-height:1.5;color:var(--muted);padding-top:8px}.lane-name strong{display:block;color:var(--ink);margin-bottom:3px}.turns{display:flex;flex-wrap:wrap;gap:6px}.turn{border:1px solid var(--blue);background:var(--blue-soft);color:var(--blue);font-size:13px;padding:7px 12px;border-radius:5px;white-space:nowrap}.turn.new{border-style:dashed;background:var(--amber-soft);border-color:var(--amber);color:var(--amber)}.turn.compact{background:var(--teal-soft);color:var(--teal);border-color:var(--teal)}.turn.raw{background:var(--bg);color:var(--muted);border-color:var(--line)}.lane-note{color:var(--muted);font-size:12px;margin-top:6px}.equation{font-family:var(--mono);font-size:13px;padding:12px 15px;border:1px solid var(--line);border-radius:5px;color:var(--teal);overflow-wrap:anywhere}.explainer{font-size:14px;color:var(--muted);min-height:3.5em}
+.recipe{margin-top:24px;border-top:1px solid var(--line);padding-top:22px}.recipe h3{margin-bottom:12px}.recipe-row{display:grid;grid-template-columns:40px 1fr;gap:14px;padding-block:10px}.recipe-num{font:600 14px/28px var(--mono);color:var(--blue);background:var(--blue-soft);border-radius:50%;width:28px;height:28px;text-align:center}.recipe-row p{font-size:14px;color:var(--muted)}.recipe-row b{color:var(--ink)}
+.example{border-left:3px solid var(--teal);padding:4px 0 4px 18px;margin-top:14px}.example p{font-size:14px}.example .caption{font-size:12px;color:var(--muted);margin-bottom:8px}.example .result{background:var(--teal-soft);padding:12px;margin-top:12px;border-radius:5px;color:var(--teal)}
+.data-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}.data-block{background:var(--bg);padding:20px;border-radius:6px}.data-block h3{font-size:17px}.data-block .sub{font-size:13px;color:var(--muted);margin:4px 0 16px}.key-row{display:grid;grid-template-columns:150px 1fr;gap:12px;font-size:13px;padding:10px 0;border-top:1px solid var(--line)}.key-row span{color:var(--muted)}.source{font-size:12px;color:var(--muted);margin-top:14px;overflow-wrap:anywhere}.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px;min-width:640px;margin-top:16px}th{text-align:left;font-size:12px;color:var(--muted);font-weight:600}td,th{padding:13px 14px;border-bottom:1px solid var(--line);vertical-align:top}td:first-child,th:first-child{padding-left:0}td:last-child,th:last-child{padding-right:0}td small{display:block;color:var(--muted);font-size:12px}.boundary-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px}.boundary{padding-top:16px;border-top:2px solid var(--teal)}.boundary.missing{border-color:var(--amber)}.boundary h3{color:var(--teal)}.boundary.missing h3{color:var(--amber)}
+details{border-top:1px solid var(--line);padding-top:18px;margin-top:24px}summary{cursor:pointer;font-size:14px;font-weight:600}details p{font-size:14px;margin-top:14px;color:var(--muted)}.sources{display:grid;gap:12px;margin-top:16px}.source-item{display:grid;grid-template-columns:200px 1fr;gap:16px;padding-bottom:12px;border-bottom:1px solid var(--line);font-size:13px}.source-item span{color:var(--muted)}.source-item code{font-size:12px}.closing{margin-top:30px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+@media(max-width:700px){.wrap{padding-block:20px 36px}.mast{margin-bottom:24px}.hero{grid-template-columns:1fr;gap:24px}.hero p{font-size:16px}.nav{gap:10px 18px;margin-block:24px}.section{padding:23px 18px}.columns,.data-grid,.boundary-grid{grid-template-columns:1fr;gap:24px}.lane{grid-template-columns:1fr;gap:8px}.lane-name{padding-top:0}.lane-name strong{display:inline;margin-right:6px}.explorer-content{padding:16px}.explorer-tools{padding:14px 16px}.key-row{grid-template-columns:132px 1fr}.source-item{grid-template-columns:1fr;gap:5px}.scroll-hint{display:block}.memory-stack{padding:12px 18px}.explainer{min-height:0}.turn{padding:6px 10px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="mast"><strong>行程助手 · 记忆系统</strong><span class="status">源码核对 · 2026-12-10</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
+  <header class="hero">
+    <div><div class="thesis">运行状态、原始历史、个人偏好，分开保存</div><h1>会话可以重开，<br>明确记住的偏好仍在。</h1><p>新的三层分工是：<strong>Checkpoint 保存最近 5 轮与滚动摘要；独立业务表保留完整会话；LangGraph Store 保存显式授权的跨会话旅行偏好</strong>。它不会自动把所有对话变成用户画像，也不会把旧航班当作实时余票。</p></div>
+    <div class="memory-stack" aria-label="三层记忆的用途"><div class="stack-row"><b>Checkpoint</b><span><i>5 轮 / 10 条</i>完成消息、摘要与本会话条件</span></div><div class="stack-row"><b>业务历史表</b><span>逐轮原文、回复、航班结果、会话目录与草案</span></div><div class="stack-row"><b>个人记忆 Store</b><span>显式记住、更正和忘记的旅行偏好，跨新对话复用</span></div></div>
+  </header>
+  <nav class="nav" aria-label="章节导航"><a href="#architecture">分层架构</a><a href="#request-flow">核心流程</a><a href="#compression">会话如何压缩</a><a href="#persistence">存储与恢复</a><a href="#boundaries">能力边界</a><a href="#evidence">源码依据</a></nav>
+
+  <section class="section" id="architecture">
+    <div class="section-head"><span class="kicker">分层架构</span><h2>会话层管记忆，模型层负责理解，数据库负责持久化。</h2><p>Checkpoint、业务表与 Store 都使用 PostgreSQL：前者是当前运行状态，业务表是可追溯的原文档案，Store 是稀疏的账号级长期偏好。</p></div>
+    <figure><div class="scroll-hint">图可左右滑动查看，下面正文适配手机阅读。</div><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 690" role="img" aria-label="分层架构：网站工作台经账号隔离进入会话编排层，再分流到助手执行层和记忆持久化层；执行层调用模型及航班工具，持久化层分别连接 Checkpoint、业务历史表与个人偏好 Store。">
+        <defs><marker id="arch-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+        <rect class="box" x="40" y="24" width="920" height="68" rx="8"/><text x="64" y="52" font-weight="600">交互层 · 网站独立规划工作台 / 已授权的 CLI</text><text class="minor" x="64" y="75">发送消息、浏览历史、继续旧会话、保存行程；服务端按真实账号隔离</text>
+        <path class="edge" d="M500 92 V145" marker-end="url(#arch-arrow)"/><text class="label" x="514" y="125">账号 + 消息 ID + 业务会话 ID</text>
+        <rect class="blue-box" x="40" y="145" width="920" height="87" rx="8"/><text x="64" y="177" font-weight="600">会话编排层 · TripConversationService</text><text class="minor" x="64" y="202">账号级互斥 / 消息去重 / 会话切换 / LangGraph 单 answer 节点 / 上下文窗口</text>
+        <path class="edge" d="M260 232 V307" marker-end="url(#arch-arrow)"/><text class="label" x="274" y="275">传入上下文，取得回答</text>
+        <path class="edge" d="M740 232 V307" marker-end="url(#arch-arrow)"/><text class="label" x="754" y="275">加载与保存记忆</text>
+        <rect class="box" x="40" y="307" width="440" height="105" rx="8"/><text x="64" y="340" font-weight="600">助手执行层 · TripAgentService</text><text class="minor" x="64" y="365">summarize：合并旧摘要与移出窗口的原文</text><text class="minor" x="64" y="389">chat：理解条件，选择查询工具或直接答复</text>
+        <rect class="box" x="520" y="307" width="440" height="105" rx="8"/><text x="544" y="340" font-weight="600">记忆访问层 · Saver / History / PersonalMemory</text><text class="minor" x="544" y="365">Saver：当前图状态及运行检查点</text><text class="minor" x="544" y="389">History：原始业务记录；PersonalMemory：偏好</text>
+        <path class="edge" d="M140 412 V490" marker-end="url(#arch-arrow)"/><text class="label" x="62" y="457">调用模型</text>
+        <path class="edge" d="M380 412 V490" marker-end="url(#arch-arrow)"/><text class="label" x="301" y="457">校验后查航班</text>
+        <path class="edge" d="M740 412 V490" marker-end="url(#arch-arrow)"/><text class="label" x="754" y="457">读写 trip_chat schema</text>
+        <rect class="box" x="40" y="490" width="200" height="139" rx="8"/><text x="60" y="523" font-weight="600">模型适配器</text><text class="minor" x="60" y="550">DeepSeekTripModel</text><text class="minor" x="60" y="575">摘要与普通对话共用</text><text class="minor" x="60" y="601">每次官方请求记预算</text>
+        <rect class="box" x="280" y="490" width="200" height="139" rx="8"/><text x="300" y="523" font-weight="600">确定性航班工具</text><text class="minor" x="300" y="550">AiTripService</text><text class="minor" x="300" y="575">读取 SQLite 航班快照</text><text class="minor" x="300" y="601">不代表实时余票</text>
+        <rect class="teal-box" x="520" y="490" width="440" height="139" rx="8"/><text x="544" y="523" font-weight="600">PostgreSQL · trip_chat</text><text class="minor" x="544" y="550">PostgresSaver → 窗口、摘要、本会话条件</text><text class="minor" x="544" y="575">独立业务表 → 原始历史、目录、草案</text><text class="minor" x="544" y="601">PostgresStore → tripusers / preferences 个人偏好</text>
+        <text class="small" x="40" y="662">逻辑分层图：箭头标出调用或读写职责；模型服务不直接检索全部历史。</text>
+      </svg>
+    </div><figcaption>三层共享数据库但不混用职责：Checkpoint 续接运行，业务表恢复原文，Store 召回个人偏好。Langfuse 是观测系统，不是记忆主库。</figcaption></figure>
+    <div class="columns"><div><h3>“短期”指读取范围，不指只放在内存里</h3><ul class="mini-list"><li>短期原文、滚动摘要与结构化条件都会持久化。</li><li>进程重启或实例切换，仍可从 PostgreSQL 恢复。</li><li>仅测试环境缺少连接时使用内存存储；生产不会静默回退。</li></ul></div><div><h3>“长期”不再等同于全部聊天记录</h3><ul class="mini-list"><li>业务表完整保存已完成轮次，供回看和继续旧会话。</li><li>Store 每轮读取该账号的最新偏好，新对话也可复用。</li><li>普通查询不写长期偏好，旧摘要也不会自动沉淀成画像。</li></ul></div></div>
+  </section>
+
+  <section class="section" id="request-flow">
+    <div class="section-head"><span class="kicker">核心流程</span><h2>先去重，再压缩与召回偏好，最后按职责落库。</h2><p>正常查询不修改个人记忆；显式偏好更新走独立工具，成功持久化后才返回确认。回看历史不调用模型。</p></div>
+    <figure><div class="scroll-hint">图可左右滑动。</div><div class="fig-scroll"><svg class="diagram" viewBox="0 0 980 776" role="img" aria-label="消息主流程及三个旁路：已完成消息直接重放；压缩失败停止回答；历史归档失败可依靠已完成 checkpoint 在重试时修复。">
+      <defs><marker id="flow-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+      <rect class="box" x="32" y="24" width="520" height="64" rx="7"/><text x="52" y="50" font-weight="600">1 · 校验消息，取得账号级互斥锁</text><text class="minor" x="52" y="73">同一账号同时写入会冲突；跨实例使用 PostgreSQL 锁</text>
+      <path class="edge" d="M292 88 V126" marker-end="url(#flow-arrow)"/><text class="small" x="305" y="112">读取当前状态</text>
+      <rect class="box" x="32" y="126" width="520" height="69" rx="7"/><text x="52" y="153" font-weight="600">2 · 修复归档、查消息 ID，再校验会话与原文</text><text class="minor" x="52" y="178">只有新请求才继续预留用户调用额度</text>
+      <path class="edge dash" d="M552 160 H624" marker-end="url(#flow-arrow)"/><text class="small" x="566" y="149">已完成</text><rect class="teal-box" x="628" y="126" width="320" height="69" rx="7"/><text x="648" y="153" font-weight="600">直接返回原回复</text><text class="minor" x="648" y="178">不再扣调用次数，不重复调用模型</text>
+      <path class="edge" d="M292 195 V232" marker-end="url(#flow-arrow)"/><text class="small" x="305" y="219">通过校验的新消息</text>
+      <rect class="blue-box" x="32" y="232" width="520" height="69" rx="7"/><text x="52" y="259" font-weight="600">3 · LangGraph answer：必要时先压缩</text><text class="minor" x="52" y="284">已有 5 轮时，把最老 1 轮并入滚动摘要</text>
+      <path class="edge dash" d="M552 266 H624" marker-end="url(#flow-arrow)"/><text class="small" x="569" y="255">失败</text><rect class="amber-box" x="628" y="232" width="320" height="92" rx="7"/><text x="648" y="259" font-weight="600">停止本轮，不静默丢掉上下文</text><text class="minor" x="648" y="284">已完成历史仍保留，可显式重试</text><text class="minor" x="648" y="307">已发起模型尝试仍按预算规则计入</text>
+      <path class="edge" d="M292 301 V339" marker-end="url(#flow-arrow)"/><text class="small" x="305" y="325">摘要 + 最近原文 + 条件状态</text>
+      <rect class="blue-box" x="32" y="339" width="520" height="75" rx="7"/><text x="52" y="367" font-weight="600">4 · 读取最新偏好，chat 选择查询或记忆更新</text><text class="minor" x="52" y="391">记忆变更先作为待提交指令进入 Checkpoint，不在模型节点内写 Store</text>
+      <path class="edge" d="M292 414 V452" marker-end="url(#flow-arrow)"/><text class="small" x="305" y="438">获得有效回复</text>
+      <rect class="teal-box" x="32" y="452" width="520" height="69" rx="7"/><text x="52" y="479" font-weight="600">5 · 同步保存完成后的 Checkpoint</text><text class="minor" x="52" y="504">最近 5 轮 + 摘要 / 条件 + 适用的 pendingMemory 待提交变更</text>
+      <path class="edge" d="M292 521 V559" marker-end="url(#flow-arrow)"/><text class="small" x="305" y="545">完成状态已持久化</text>
+      <rect class="teal-box" x="32" y="559" width="520" height="69" rx="7"/><text x="52" y="586" font-weight="600">6 · 完成偏好更新，再提交业务历史</text><text class="minor" x="52" y="611">Store 写入后清 pending；原文 / 会话头 / 指针单事务</text>
+      <path class="edge dash" d="M552 593 H624" marker-end="url(#flow-arrow)"/><text class="small" x="568" y="582">失败</text><rect class="amber-box" x="628" y="559" width="320" height="92" rx="7"/><text x="648" y="586" font-weight="600">重试回步骤 2：补偏好与归档</text><text class="minor" x="648" y="611">完成 Checkpoint 尚在时可恢复重放</text><text class="minor" x="648" y="634">并非跨两套存储的一次原子事务</text>
+      <path class="edge" d="M292 628 V666" marker-end="url(#flow-arrow)"/><text class="small" x="305" y="652">持久化成功</text>
+      <rect class="box" x="32" y="666" width="520" height="64" rx="7"/><text x="52" y="693" font-weight="600">7 · 返回回复和 sessionId，工作台展示</text><text class="minor" x="52" y="717">航班卡片来自校验后的搜索结果，不凭摘要编造航班</text>
+    </svg></div><figcaption>去重只对已完成的消息生效。未完成请求重发会重新检查并预留用户额度，也可能产生新的模型尝试；不能理解成所有失败重试都免费。</figcaption></figure>
+  </section>
+
+  <section class="section" id="compression">
+    <div class="section-head"><span class="kicker">压缩机制</span><h2>第 6 轮起，旧摘要与移出的最老一轮合并。</h2><p>按完成轮数触发，不是等 token 用尽。每轮是“一条用户消息 + 一条助手回复”；摘要只改变后续模型上下文，不删除数据库原文。</p></div>
+    <div class="legend"><span><i class="swatch"></i>近期原文</span><span><i class="swatch teal"></i>旧轮次的摘要</span><span><i class="swatch neutral"></i>持久原文</span><span><i class="swatch amber"></i>当前用户输入</span></div>
+    <figure>
+      <div class="explorer"><div class="explorer-tools"><span>选择即将发送的轮次</span><div class="segments" role="group" aria-label="轮次示例"><button id="round-5" type="button" data-round="5" aria-pressed="false">第 5 轮</button><button id="round-6" type="button" data-round="6" aria-pressed="true">第 6 轮</button><button id="round-7" type="button" data-round="7" aria-pressed="false">第 7 轮</button><button id="round-28" type="button" data-round="28" aria-pressed="false">第 28 轮</button></div></div>
+      <div class="explorer-content" aria-live="polite">
+        <div class="lane"><div class="lane-name"><strong>发送前</strong>Checkpoint 原文</div><div><div class="turns" id="before-turns"><span class="turn">第 1 轮</span><span class="turn">第 2 轮</span><span class="turn">第 3 轮</span><span class="turn">第 4 轮</span><span class="turn">第 5 轮</span></div><p class="lane-note" id="before-summary">旧摘要为空；目前已有 5 轮完成对话。</p></div></div>
+        <div class="lane"><div class="lane-name"><strong>先压缩</strong>一次独立模型调用</div><div class="equation" id="compact-formula">新摘要 S₁ = summarize(空摘要 + 第 1 轮原文)</div></div>
+        <div class="lane"><div class="lane-name"><strong>再回答</strong>实际模型输入</div><div><div class="turns" id="model-turns"><span class="turn compact">S₁：第 1 轮摘要</span><span class="turn">第 2–5 轮原文</span><span class="turn new">第 6 轮用户输入</span></div><p class="lane-note">另附系统规则、北京时间、previous 查询条件、unverifiedConstraints 未核验要求。</p></div></div>
+        <div class="lane"><div class="lane-name"><strong>回答后</strong>新 Checkpoint</div><div class="turns" id="after-turns"><span class="turn">第 2 轮</span><span class="turn">第 3 轮</span><span class="turn">第 4 轮</span><span class="turn">第 5 轮</span><span class="turn">第 6 轮</span><span class="turn compact">保存 S₁</span></div></div>
+        <div class="lane"><div class="lane-name"><strong>完整历史</strong>业务表不受窗口截断</div><div class="turns" id="history-turns"><span class="turn raw">第 1–6 轮完整原文与回复数据</span></div></div>
+        <p class="explainer" id="round-explanation">第 6 轮的对话模型读取 4 轮旧对话的 8 条消息，加当前问题 1 条，共 9 条聊天消息；摘要另附，不占这 9 条。回答后，Checkpoint 又是 5 轮 / 10 条。</p>
+      </div></div><figcaption>这是按当前持久会话路径计算的轮次演示，不连接数据库、不调用模型。9 条仅计 user / assistant 聊天消息，另有 1 条系统消息；底层 Agent 接口允许最多 11 条聊天消息，但此路径不会传满。短期窗口固定，业务历史随完成轮次增长；个人偏好单独按账号读取。</figcaption>
+    </figure>
+    <div class="recipe"><h3>压缩器实际做三件事</h3>
+      <div class="recipe-row"><div class="recipe-num">1</div><p><b>取数据。</b>输入是已有摘要 <code>previousSummary</code> 和刚移出短期窗口的 user / assistant 原文；不是把全部历史重新读一遍。</p></div>
+      <div class="recipe-row"><div class="recipe-num">2</div><p><b>调用与对话相同的模型适配器。</b>专门的 SystemMessage 要求保留旅行意图、否定要求、明确条件、未解决问题及要求变更；后出现的取消或更正优先，不保存可能过时的航班列表。</p></div>
+      <div class="recipe-row"><div class="recipe-num">3</div><p><b>校验再使用。</b>提示词目标是不超过 1000 字，程序接受 1–1500 字符；必须正常结束，不能带工具调用。12 秒超时或结果不合格会中止本轮，不会用截断摘要继续回答。</p></div>
+    </div>
+    <div class="columns"><div><h3>示例：保留要求，丢掉过时列表</h3><div class="example"><p class="caption">合成示意，非用户真实记录，也非本次模型实测</p><p>较早讨论：从上海出发，想周末直飞；原先考虑北京，后来明确“不去北京”；希望天气好，但系统未核验天气。</p><p class="result">理想摘要：用户从上海出发，倾向周末直飞；已排除北京；天气好是未核验要求。后续继续沿用明确限制。</p></div></div><div><h3>摘要仍然是有损记忆</h3><ul class="mini-list"><li>这些保留规则由提示词约束，不是逐条事实的机器证明。</li><li>旧摘要会被再次摘要，长聊可能累积信息损失。</li><li>目前没有自动比对原文来校验遗漏，也没有需要时语义回捞旧细节的步骤。</li></ul></div></div>
+    <div class="callout warn"><p><strong>性能与费用取舍。</strong>从第 6 轮开始，连续正常聊天通常每轮先多一次摘要调用，再进行对话模型调用。两者走同一模型适配器；生产官方端点为每次 HTTP 尝试单独计预算，本地单独授权的评估网关不接此金额账本。适配器对特定瞬时故障还可能再尝试一次。压缩能限制上下文增长，但增加了串行耗时。</p></div>
+  </section>
+
+  <section class="section" id="persistence">
+    <div class="section-head"><span class="kicker">存储与恢复</span><h2>工作状态、完整档案、个人偏好，各有权威来源。</h2><p>账号派生 thread 隔离数据，业务会话用随机 UUID 区分。恢复旧会话只恢复它的窗口、摘要与条件；个人偏好始终从 Store 读取最新版本。</p></div>
+    <div class="data-grid">
+      <div class="data-block"><h3>PostgresSaver / Checkpoint</h3><p class="sub">回答“这段对话接下来怎么继续？”</p><div class="key-row"><code>turns</code><span>最近最多 5 轮完成对话</span></div><div class="key-row"><code>summary</code><span>移出窗口的较早对话摘要</span></div><div class="key-row"><code>previous</code><span>最近成功执行并返回的查询条件</span></div><div class="key-row"><code>unverifiedConstraints</code><span>尚未核验的天气、酒店、余票等要求</span></div><div class="key-row"><code>traceSession / traceTurn</code><span>当前业务会话和轮次</span></div><div class="key-row"><code>historyCount / incoming</code><span>完成轮数、图执行中的输入字段</span></div><div class="key-row"><code>pendingMemory</code><span>待提交偏好变更，不是个人画像的权威副本；提交并清除此标记前，不暴露回复或接受后续写入</span></div></div>
+      <div class="data-block"><h3>独立业务历史表</h3><p class="sub">回答“以前说了什么，如何切回去？”</p><div class="key-row"><code>conversation_turns</code><span>完整原文和 reply，含航班结果；按轮次分页，消息 ID 唯一索引去重</span></div><div class="key-row"><code>conversation_sessions</code><span>摘要、条件、计数、标题、分组与归档标记</span></div><div class="key-row"><code>conversation_active</code><span>当前业务会话指针；也标记旧数据已迁移</span></div><div class="key-row"><code>conversation_plans</code><span>真实候选生成的草案、备注及乐观并发版本</span></div></div>
+      <div class="data-block"><h3>PostgresStore / 个人偏好</h3><p class="sub">回答“这个账号明确希望我长期记住什么？”</p><div class="key-row"><code>tripusers / thread</code><span>账号派生 namespace，不使用邮箱或明文账号作为键</span></div><div class="key-row"><code>preferences</code><span>仅 6 个可选字段：origin、card、maxTransfers、departAfter、returnDepartAfter、excludeDestinations</span></div><div class="key-row"><code>null 删除字段</code><span>更正合并指定字段；全部清空时删除 preferences 文档，不设 TTL</span></div><div class="key-row"><code>显式同意</code><span>模型引用当前用户完整消息，服务端校验字段范围、城市 / 卡号字面来源、操作方向、否定 / 询问门禁；“忘记全部”由服务端补全删除集，不依赖模型列全</span></div></div>
+    </div>
+    <div class="callout"><p><strong>结构化状态是摘要之外的第二条保真路径。</strong><code>previous</code> 不是用户画像，只是最近成功查询条件；本轮没有返回新条件时沿用。未核验要求同理，省略代表沿用，显式返回 <code>[]</code> 才清空。历史航班结果保存用于回看，不是实时可订票保证；草案备注也不会自动注入聊天 prompt。</p></div>
+    <div class="table-scroll"><table><thead><tr><th>用户动作 / 系统情况</th><th>实际恢复内容</th><th>是否调用模型</th></tr></thead><tbody>
+      <tr><td>刷新页面 / 换实例</td><td>从当前账号 Checkpoint 续接；历史页面从业务表分页读取</td><td>读取不调用</td></tr>
+      <tr><td>Checkpoint 已被清理</td><td>通过活跃会话指针，从业务历史表恢复最近 5 轮、摘要、条件及轮次</td><td>恢复不调用</td></tr>
+      <tr><td>继续一段旧会话</td><td>保存当前会话，替换当前 thread 的 Checkpoint，恢复所选会话状态</td><td>切换不调用；再发送才调用</td></tr>
+      <tr><td>新对话</td><td>保存旧历史，删除当前 Checkpoint，断开活跃指针；下一条消息生成新 UUID，个人偏好保留</td><td>新建动作不调用</td></tr>
+      <tr><td>归档 / 恢复归档</td><td>修改会话头标记，不删除原文；已归档会话需先恢复才能继续</td><td>不调用</td></tr>
+      <tr><td>搜索历史会话</td><td>按标题 / 分组做文本筛选<small>不是对所有消息正文做向量或语义检索</small></td><td>不调用</td></tr>
+    </tbody></table></div>
+    <details><summary>旧历史如何迁移？保存多久？</summary><p>初始化时创建四张业务表；账号首次访问时，在既有跨实例账号锁内，将旧 Store 的 <code>tripconversations / tripturns / tripplans / tripactive</code> 一次事务复制到业务表，保留会话时间、摘要、条件、原文、归档标记与草案版本。迁移幂等，不覆盖已有业务记录，不删除旧 Store；失败回滚，不标记成功。旧写入中断造成原文轮次超出会话计数时，迁移以保留原文的最大轮次修复计数及尾部显式条件，避免新消息覆盖旧序号；新写入遇到序号冲突直接失败，不静默确认。原 <code>tripmessages</code> 去重职责由新表消息 ID 唯一索引接替。</p><p>迁移只移动存储职责，不自动从历史提取个人画像。原 Store 副本仍占空间，后续清理需要另行授权与验证；本次未执行生产迁移。</p><p>业务表无 TTL；个人偏好写 Store 时关闭 TTL。现有定时清理只针对会话 Checkpoint 及 blobs / writes，不删除业务历史表或个人偏好。默认 <code>DATA_RETENTION_ENABLED=false</code>、<code>DATA_RETENTION_DRY_RUN=true</code>；未读取生产开关。无 TTL 不代表容量无限或备份保证。</p><p>普通新对话和归档不永久删除历史，也不清个人偏好；专用回归账号清理路径会删除其业务历史、偏好及旧 Store 历史副本；该例外不适用于普通用户迁移。旧 Checkpoint 可能超过 5 轮，首次续聊先归档再缩短窗口；过去已丢失的原文不能补回。</p></details>
+  </section>
+
+  <section class="section" id="boundaries">
+    <div class="section-head"><span class="kicker">能力边界</span><h2>个人偏好可跨会话；条件优先级由提示词指导。</h2><p>提示词要求：长期偏好只作缺省参考，当前消息和本会话明确条件优先。这不是服务端对自然语言条件值的逐项证明，真实模型遵循效果尚未评估。临时目的地、日期、账号资料、天气和实时余票不是长期记忆字段。</p></div>
+    <figure><div class="fig-scroll"><svg class="diagram" viewBox="0 0 960 250" role="img" aria-label="偏好流程：显式记住上海出发写入个人 Store；新会话读取它作为默认；忘记后删除字段，继续旧会话也读取最新偏好而不恢复旧副本。"><defs><marker id="memory-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs><rect class="box" x="20" y="35" width="245" height="78" rx="7"/><text x="36" y="65">用户：请记住常从上海出发</text><text class="minor" x="36" y="92">模型提出白名单变更与原文证据</text><path class="edge" d="M265 74 H345" marker-end="url(#memory-arrow)"/><text class="small" x="275" y="57">服务端校验</text><rect class="teal-box" x="350" y="35" width="250" height="78" rx="7"/><text x="368" y="65">Store：origin = 上海</text><text class="minor" x="368" y="92">写成功才返回确认；账号锁保护</text><path class="edge" d="M600 74 H680" marker-end="url(#memory-arrow)"/><text class="small" x="610" y="57">新会话召回</text><rect class="blue-box" x="685" y="35" width="255" height="78" rx="7"/><text x="701" y="65">当前要求杭州？提示词要求优先</text><text class="minor" x="701" y="92">非代码逐项比对；真实模型效果未验</text><path class="edge" d="M475 113 V167" marker-end="url(#memory-arrow)"/><text class="small" x="490" y="145">明确要求忘记</text><rect class="amber-box" x="250" y="172" width="500" height="58" rx="7"/><text x="270" y="198">删除 origin；下轮始终重读最新 Store</text><text class="minor" x="270" y="219">继续旧会话不会恢复旧偏好副本；历史原文仍保留</text></svg></div><figcaption>合成流程示意；规则与持久化经 fixture / 临时 PostgreSQL 验证，不是付费模型效果评估。</figcaption></figure>
+    <div class="boundary-grid"><div class="boundary"><h3>当前已实现</h3><ul class="mini-list"><li>显式记住、更正、忘记 6 类旅行偏好；跨新对话保留、跨账号隔离。</li><li>每轮从 Store 读取最新值，不把个人偏好快照混入 Checkpoint。</li><li>最近 5 轮、滚动摘要、查询条件、完整历史、目录和带版本草案。</li><li>已完成消息重放不再调用模型或写偏好；偏好写失败不返回确认。</li><li>业务历史事务保存；旧 Store 惰性迁移，不删除旧数据。</li></ul></div><div class="boundary missing"><h3>尚未实现 / 不保证</h3><ul class="mini-list"><li>普通聊天自动提炼画像，或从历史批量学习偏好。</li><li>Embedding、向量索引、RAG 或自动精确回捞原文。</li><li>同意规则对所有自然语言表达的完美理解；目前只接受以明确记忆操作开头的命令，询问和歧义表达可能被保守拒绝。</li><li>摘要无损、历史航班代表实时余票，或无限容量自动管理。</li><li>实验室及旧无状态 chat 入口持久记忆；只有正式会话入口支持。</li></ul></div></div>
+    <div class="callout warn"><p><strong>边界要分清。</strong>“忘记我的出发地”删除个人偏好，不删除会话原文或本会话已执行的查询条件。“新对话”清运行上下文，不清个人偏好。记忆更新与航班查询需分轮发送。偏好 Store、Checkpoint、业务历史不是一笔跨层事务：先用同步 Checkpoint 记录待提交变更，再写 Store 并清标记，最后归档与回复。写入结果不明时，下一次访问先恢复该变更；完成恢复前不接受后续消息，防止旧请求重试把后来已忘记的偏好写回。</p></div>
+  </section>
+
+  <section class="section" id="evidence">
+    <div class="section-head"><span class="kicker">依据与验证口径</span><h2>架构按当前源码核对，压缩内容示例不冒充模型实测。</h2><p>对应 <code>feat/trip-memory-layers</code> 工作区实现，尚未发布。已运行隔离完整回归：真实临时 PostgreSQL、真实浏览器与应用实现，模型和外部授权网络使用 fixture；没有查询真实用户对话或调用付费模型。</p></div>
+    <div class="table-scroll"><table><thead><tr><th>关键结论</th><th>证据类型</th><th>对应依据</th></tr></thead><tbody>
+      <tr><td>Checkpoint 最多 5 轮，回答时最多 9 条聊天消息</td><td>源码 + 单测，模型 mock</td><td><code>trip-conversation.service.ts</code> / <code>trip-conversation.service.spec.ts</code></td></tr>
+      <tr><td>28 轮正常聊天触发 23 次压缩</td><td>单测，回答与摘要均为 mock</td><td><code>compacts model context</code> 用例</td></tr>
+      <tr><td>独立原文历史可恢复 Checkpoint，旧 Store 可完整迁移</td><td>真实临时 PostgreSQL 集成</td><td><code>trip-conversation-history-postgres.spec.ts</code> / <code>trip-conversation.service.spec.ts</code></td></tr>
+      <tr><td>偏好跨实例保留、更正与忘记、跨账号隔离、写失败不确认</td><td>单测 + 真实临时 PostgreSQL；模型 mock</td><td><code>trip-agent.service.spec.ts</code> / <code>trip-conversation.service.spec.ts</code></td></tr>
+      <tr><td>继续旧会话不复活已忘记的个人偏好</td><td>单测；模型 mock</td><td><code>loads current preferences rather than resurrecting</code> 用例</td></tr>
+    </tbody></table></div>
+    <details><summary>展开源码定位与核心参数</summary><div class="sources">
+      <div class="source-item"><b>窗口与三层接线</b><span><code>backend/src/modules/route/trip-conversation.service.ts:24–96, 146–159, 280–288</code><br>MAX_TURNS=5；每轮读取最新偏好；先持久待提交变更，写 Store 并清标记后才归档和回复。</span></div>
+      <div class="source-item"><b>原文历史与迁移</b><span><code>backend/src/modules/route/trip-conversation-history.ts:29–117, 139–178, 286–299</code><br>四张业务表、惰性迁移、事务保存、消息唯一索引与分页。</span></div>
+      <div class="source-item"><b>个人记忆</b><span><code>backend/src/modules/route/trip-personal-memory.ts:5–81</code><br>白名单 schema、同意门禁、账号 namespace、合并 / 删除。</span></div>
+      <div class="source-item"><b>摘要与模型工具</b><span><code>backend/src/modules/route/trip-agent.service.ts:75–101, 138–173</code><br>12 秒摘要、1500 字符硬限；显式记忆工具、普通查询不沉淀。</span></div>
+      <div class="source-item"><b>条件与预算</b><span><code>backend/src/modules/route/trip-chat-prompt.ts</code><br><code>backend/src/modules/route/deepseek-trip-model.ts</code><br>previous 注入 prompt；模型 HTTP 尝试预留预算，适配器有限重试。</span></div>
+      <div class="source-item"><b>清理边界</b><span><code>backend/src/modules/maintenance/retention.config.ts</code><br><code>backend/src/modules/maintenance/retention.postgres.ts</code><br>默认关闭且 dry-run；不删除业务历史表或偏好 Store。</span></div>
+    </div></details>
+    <p class="source">验收命令：<code>npm test</code>、<code>npm run test:contracts</code>、<code>npm run lint</code>，另检查受影响业务文件 ESLint。fixture 证明链路和边界，不证明真实模型对所有表达的提炼质量；生产迁移、付费模型效果未验。</p>
+  </section>
+  <footer class="closing"><span>结论：Checkpoint 续接会话，业务表保留原文，Store 记住明确授权的个人偏好。</span><a href="#architecture">回到分层架构</a></footer>
+</main>
+<script>
+(() => {
+  const byId = id => document.getElementById(id);
+  const chip = (text, kind = '') => { const el = document.createElement('span'); el.className = 'turn' + (kind ? ' ' + kind : ''); el.textContent = text; return el; };
+  const fill = (id, items) => byId(id).replaceChildren(...items);
+  const rounds = (first, last) => Array.from({length: Math.max(0, last - first + 1)}, (_, i) => chip('第 ' + (first + i) + ' 轮'));
+  function showRound(n) {
+    document.querySelectorAll('[data-round]').forEach(button => button.setAttribute('aria-pressed', String(Number(button.dataset.round) === n)));
+    const oldSummary = Math.max(0, n - 6), summary = Math.max(0, n - 5);
+    fill('before-turns', rounds(Math.max(1, n - 5), n - 1));
+    byId('before-summary').textContent = (oldSummary ? '旧摘要 S' + oldSummary + ' 覆盖第 1–' + oldSummary + ' 轮；' : '旧摘要为空；') + '目前已有 ' + (n - 1) + ' 轮完成对话。';
+    byId('compact-formula').textContent = summary ? '新摘要 S' + summary + ' = summarize(' + (oldSummary ? '旧摘要 S' + oldSummary : '空摘要') + ' + 第 ' + summary + ' 轮原文)' : '窗口未满：不调用压缩器，直接回答';
+    const input = summary ? [chip('S' + summary + '：第 1–' + summary + ' 轮摘要', 'compact')] : [];
+    input.push(...rounds(Math.max(1, n - 4), n - 1), chip('第 ' + n + ' 轮用户输入', 'new'));
+    fill('model-turns', input);
+    const after = rounds(Math.max(1, n - 4), n); if (summary) after.push(chip('保存 S' + summary, 'compact')); fill('after-turns', after);
+    fill('history-turns', [chip('第 1–' + n + ' 轮完整原文与回复数据', 'raw')]);
+    byId('round-explanation').textContent = '第 ' + n + ' 轮的对话模型读取 4 轮旧对话的 8 条消息，加当前问题 1 条，共 9 条聊天消息；' + (summary ? '摘要另附，不占这 9 条。' : '此时尚无摘要。') + '回答后，Checkpoint 是 5 轮 / 10 条。' + (n > 6 ? '若此前各轮均正常完成，累计压缩 ' + summary + ' 次。' : '');
+  }
+  document.querySelectorAll('[data-round]').forEach(button => button.addEventListener('click', () => showRound(Number(button.dataset.round))));
+  byId('theme-toggle').addEventListener('click', () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+  });
+})();
+</script>
+</body>
+</html>

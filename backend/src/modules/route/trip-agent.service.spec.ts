@@ -29,6 +29,128 @@ function setup(telemetry?: TripTelemetry) {
   return { service, search, invokeChat };
 }
 
+describe('account-level personal memory', () => {
+  const content = '请记住，我以后默认从上海出发，只坐直飞';
+  const memoryCall = { id: 'remember', name: 'update_travel_memory', args: {
+    text: '已记住常用出发地和直飞偏好。', evidence: content, changes: { origin: '上海', maxTransfers: 0 },
+  } };
+
+  it('does not offer or acknowledge durable memory in stateless chat and lab requests', async () => {
+    const { service, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [memoryCall] }));
+    await expect(service.chat({ messages: [{ role: 'user', content }] })).rejects.toMatchObject({ status: 502 });
+    expect(invokeChat.mock.calls[0][1].map((entry: { name: string }) => entry.name)).not.toContain('update_travel_memory');
+    await expect(service.chatForLab({ messages: [{ role: 'user', content }] })).rejects.toMatchObject({ status: 502 });
+  });
+
+  it.each([content, '请更正我的长期偏好：上海出发，只坐直飞', '以后默认上海出发，只坐直飞'])('extracts only a validated preference update from an explicit request without searching: %s', async evidence => {
+    const { service, invokeChat, search } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ ...memoryCall, args: { ...memoryCall.args, evidence } }] }));
+    await expect(service.chat({ messages: [{ role: 'user', content: evidence }] }, undefined, undefined, true)).resolves.toEqual({
+      text: memoryCall.args.text, memoryChanges: memoryCall.args.changes,
+    });
+    expect(invokeChat.mock.calls[0][1].map((entry: { name: string }) => entry.name)).toContain('update_travel_memory');
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('recalls existing preferences without requiring or authorizing a memory write', async () => {
+    const { service, invokeChat } = setup();
+    await expect(service.chat({ messages: [{ role: 'user', content: '按我记住的偏好找个周末' }],
+      personalMemory: { origin: '上海', maxTransfers: 0 } }, undefined, undefined, true)).resolves.toHaveProperty('results');
+    expect(invokeChat).toHaveBeenCalledTimes(1);
+  });
+
+  it('injects personal preferences as untrusted defaults below explicit current requirements', async () => {
+    const { service, invokeChat } = setup();
+    await service.chat({ messages, personalMemory: { origin: '杭州', maxTransfers: 0 } });
+    const system = invokeChat.mock.calls[0][0][0].content;
+    expect(system).toContain('跨会话旅行偏好');
+    expect(system).toContain('杭州');
+    expect(system).toContain('当前消息和本会话已明确条件优先');
+  });
+
+  it.each([
+    { latest: '这次上海出发', evidence: '这次上海出发' },
+    { latest: '不要记住上海出发', evidence: '不要记住上海出发' },
+    { latest: '请不要永久记住上海出发。', evidence: '请不要永久记住上海出发。' },
+    { latest: '你记住了哪些旅行偏好？', evidence: '你记住了哪些旅行偏好？' },
+    { latest: '我的直飞长期偏好是什么', evidence: '我的直飞长期偏好是什么' },
+    { latest: '我不希望你记住上海出发，只坐直飞', evidence: '我不希望你记住上海出发，只坐直飞' },
+    { latest: '查一下航班', evidence: content },
+    { latest: '不要记住上海出发', evidence: '记住上海出发' },
+    { latest: '只这一次上海出发，不要长期记住', evidence: '记住' },
+    { latest: "Do not remember Shanghai as my origin", evidence: 'remember Shanghai as my origin' },
+  ])('refuses memory writes without consent in the current user message: $latest', async ({ latest, evidence }) => {
+    const { service, invokeChat, search } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ ...memoryCall, args: { ...memoryCall.args, evidence } }] }));
+    await expect(service.chat({ messages: [{ role: 'assistant', content }, { role: 'user', content: latest }] }, undefined, undefined, true)).rejects.toMatchObject({ status: 502 });
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it.each([{ startDate: '2026-12-12' }, { email: 'fixture@example.invalid' }, { origin: '' }, { maxTransfers: 3 }, {}])('rejects unsupported personal facts: %j', async changes => {
+    const { service, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ ...memoryCall, args: { ...memoryCall.args, changes } }] }));
+    await expect(service.chat({ messages: [{ role: 'user', content }] }, undefined, undefined, true)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it.each([
+    '我的直飞长期偏好是什么',
+    '你记住了我只坐直飞吗',
+    '能不能记住我只坐直飞',
+    '我不希望你记住只坐直飞',
+    '我不想让你记住只坐直飞',
+    '我没有要求你记住只坐直飞',
+    '我没让你记住只坐直飞',
+    "I do not want you to remember my nonstop preference",
+    'What do you remember about my nonstop preference?',
+  ])('does not treat negation or a question as authorization to rewrite preferences: %s', async evidence => {
+    const { service, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ ...memoryCall,
+      args: { ...memoryCall.args, evidence, changes: { maxTransfers: 0 } } }] }));
+    await expect(service.chat({ messages: [{ role: 'user', content: evidence }] }, undefined, undefined, true)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it.each([{ card: '666' }, { card: null }, { origin: '北京' }])('rejects patches outside the authorized preference fields and values: %j', async changes => {
+    const { service, invokeChat } = setup();
+    const evidence = '请记住以后默认上海出发';
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ ...memoryCall, args: { ...memoryCall.args, evidence, changes } }] }));
+    await expect(service.chat({ messages: [{ role: 'user', content: evidence }] }, undefined, undefined, true)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('deletes every saved preference when forget-all is explicit even if the model omits a field', async () => {
+    const { service, invokeChat } = setup();
+    const evidence = '忘记我的全部旅行偏好';
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ ...memoryCall,
+      args: { text: '已忘记全部旅行偏好。', evidence, changes: { origin: null } } }] }));
+    await expect(service.chat({ messages: [{ role: 'user', content: evidence }], personalMemory: { origin: '上海', card: '666' } }, undefined, undefined, true))
+      .resolves.toMatchObject({ memoryChanges: { origin: null, card: null } });
+  });
+
+  it.each([false, true])('does not confirm a plain-text memory acknowledgement without a memory operation (persistent=%s)', async persistent => {
+    const { service, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '已记住你的长期偏好。', response_metadata: { finish_reason: 'stop' } }));
+    await expect(service.chat({ messages: [{ role: 'user', content }] }, undefined, undefined, persistent)).rejects.toMatchObject({ status: 502 });
+    if (!persistent) await expect(service.chatForLab({ messages: [{ role: 'user', content }] })).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('returns explicit deletion operations without searching', async () => {
+    const { service, invokeChat, search } = setup();
+    const evidence = '忘记我的常用出发地';
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [{ ...memoryCall,
+      args: { text: '已忘记常用出发地。', evidence, changes: { origin: null } } }] }));
+    await expect(service.chat({ messages: [{ role: 'user', content: evidence }] }, undefined, undefined, true)).resolves.toEqual({ text: '已忘记常用出发地。', memoryChanges: { origin: null } });
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('rejects mixing memory updates with searches before executing either', async () => {
+    const { service, invokeChat, search } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [memoryCall,
+      { id: 'find', name: 'search_round_trips', args: prior }] }));
+    await expect(service.chat({ messages: [{ role: 'user', content }] }, undefined, undefined, true)).rejects.toMatchObject({ status: 502 });
+    expect(search).not.toHaveBeenCalled();
+  });
+});
+
 describe('bounded conversation summaries', () => {
   it('summarizes only evicted text without tools and keeps prior memory as quoted data', async () => {
     const { service, invokeChat, search } = setup();
