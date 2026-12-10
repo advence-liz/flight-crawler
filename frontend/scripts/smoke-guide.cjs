@@ -132,6 +132,7 @@ async function check() {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     signedIn = true;
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[aria-label="打开导航菜单"]', { visible: true });
     await page.click('[aria-label="打开导航菜单"]');
     await click('[role="menuitem"]', '行程助手');
     await page.waitForFunction(() => location.hash === '#/trip-agent');
