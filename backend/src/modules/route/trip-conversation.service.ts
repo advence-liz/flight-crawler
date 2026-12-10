@@ -1,16 +1,26 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
-import { Annotation, END, MemorySaver, START, StateGraph, type BaseCheckpointSaver } from '@langchain/langgraph';
+import { BadRequestException, ConflictException, HttpException, Injectable, NotFoundException, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { Annotation, END, InMemoryStore, MemorySaver, START, StateGraph, type BaseCheckpointSaver, type BaseStore } from '@langchain/langgraph';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
+import { PostgresStore } from '@langchain/langgraph-checkpoint-postgres/store';
 import { createHash, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { z } from 'zod/v4';
 import { tripSearchCriteria } from './ai-trip-intent';
 import { TripAgentService } from './trip-agent.service';
+import { TripConversationHistory, type ConversationMemory, type ConversationTurn } from './trip-conversation-history';
 
-const messageSchema = z.object({ id: z.string().regex(/^[\w-]{1,64}$/), text: z.string().trim().min(1).max(500) }).strict();
-type Message = z.infer<typeof messageSchema>;
-type Reply = Awaited<ReturnType<TripAgentService['chat']>>;
-type Turn = { message: Message; reply: Reply };
+const messageSchema = z.object({ id: z.string().regex(/^[\w-]{1,64}$/), text: z.string().trim().min(1).max(500), sessionId: z.uuid().nullable().optional() }).strict();
+type Message = Pick<z.infer<typeof messageSchema>, 'id' | 'text'>;
+const sessionPatch = z.object({ title: z.string().trim().min(1).max(80).optional(), group: z.string().trim().max(40).optional(), archived: z.boolean().optional() })
+  .strict().refine(value => Object.keys(value).length > 0);
+const sessionFilters = z.object({ q: z.string().trim().max(80).optional(), group: z.string().trim().max(40).optional(),
+  archived: z.union([z.boolean(), z.enum(['true', 'false']).transform(value => value === 'true')]).optional() }).strict();
+const planSource = z.object({ messageId: z.string().regex(/^[\w-]{1,64}$/), city: z.string().trim().min(1).max(100) }).strict();
+const planPatch = z.object({ revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), title: z.string().trim().min(1).max(80).optional(), notes: z.string().max(2000).optional() })
+  .strict().refine(value => value.title !== undefined || value.notes !== undefined);
+const offsetSchema = z.coerce.number().int().min(0).max(1_000_000);
+type Turn = ConversationTurn;
+const pageSchema = z.object({ sessionId: z.uuid().nullish(), before: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullish() }).strict();
 const state = Annotation.Root({
   incoming: Annotation<Message | null>(),
   turns: Annotation<Turn[]>(),
@@ -18,8 +28,10 @@ const state = Annotation.Root({
   unverifiedConstraints: Annotation<string[] | undefined>(),
   traceSession: Annotation<string>(),
   traceTurn: Annotation<number>(),
+  historyCount: Annotation<number>(),
+  summary: Annotation<string>(),
 });
-const MAX_TURNS = 20;
+const MAX_TURNS = 5;
 const SCHEMA_LOCK = 'suixinfei-trip-conversation-schema-v1';
 
 @Injectable()
@@ -30,28 +42,32 @@ export class TripConversationService implements OnModuleDestroy {
 
   constructor(private readonly agent: TripAgentService) {}
 
-  private createGraph(saver: BaseCheckpointSaver) {
+  private createGraph(saver: BaseCheckpointSaver, store: BaseStore) {
     return new StateGraph(state)
-      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn }) => {
+      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, historyCount = 0, summary = '' }) => {
         if (!incoming) throw new BadRequestException('请提供一条有效的对话消息');
-        const messages = turns.slice(-5).flatMap(({ message, reply }) => [
+        const text = (items: Turn[]) => items.flatMap(({ message, reply }) => [
           { role: 'user', content: message.text }, { role: 'assistant', content: reply.text },
         ]);
-        const reply = await this.agent.chat({ messages: [...messages, { role: 'user', content: incoming.text }], previous,
-          ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) }, { sessionId: traceSession, turn: traceTurn });
-        return { incoming: null, turns: [...turns, { message: incoming, reply }].slice(-MAX_TURNS),
+        const older = turns.slice(0, Math.max(0, turns.length - MAX_TURNS + 1));
+        const recent = turns.slice(-MAX_TURNS + 1);
+        if (older.length) summary = await this.agent.summarize(summary, text(older), { sessionId: traceSession, turn: traceTurn });
+        const reply = await this.agent.chat({ messages: [...text(recent), { role: 'user', content: incoming.text }], previous,
+          ...(summary ? { summary } : {}), ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) }, { sessionId: traceSession, turn: traceTurn });
+        return { incoming: null, turns: [...recent, { message: incoming, reply }], summary, historyCount: historyCount + 1,
           previous: reply.criteria ?? previous, unverifiedConstraints: reply.unverifiedConstraints ?? unverifiedConstraints };
       })
       .addEdge(START, 'answer')
       .addEdge('answer', END)
-      .compile({ checkpointer: saver });
+      .compile({ checkpointer: saver, store });
   }
 
   private async initialize() {
     const url = process.env.TRIP_CHAT_DATABASE_URL?.trim() || process.env.TRIP_AI_BUDGET_DATABASE_URL?.trim();
     if (!url && process.env.NODE_ENV === 'test') {
       const saver = new MemorySaver();
-      return { saver, graph: this.createGraph(saver) };
+      const store = new InMemoryStore();
+      return { saver, graph: this.createGraph(saver, store), archive: new TripConversationHistory(store) };
     }
     if (!url) throw new ServiceUnavailableException('会话存储尚未配置');
     if (!this.pool) {
@@ -59,9 +75,17 @@ export class TripConversationService implements OnModuleDestroy {
       this.pool.on('error', () => { /* Requests can reconnect; never expose connection details. */ });
     }
     const saver = new PostgresSaver(this.pool, undefined, { schema: 'trip_chat' });
-    // Serialize checkpointer migrations independently of any one account.
-    await this.withDbLock(SCHEMA_LOCK, () => saver.setup(), true);
-    return { saver, graph: this.createGraph(saver) };
+    const store = new PostgresStore({ connectionOptions: { connectionString: url, max: 3, connectionTimeoutMillis: 3000, statement_timeout: 5000 },
+      schema: 'trip_chat', ensureTables: false });
+    // The pinned SDK owns its pool but exposes no public idle-error hook.
+    store['core'].pool.on('error', () => {});
+    try {
+      await this.withDbLock(SCHEMA_LOCK, async () => { await saver.setup(); await store.setup(); }, true);
+      return { saver, graph: this.createGraph(saver, store), archive: new TripConversationHistory(store, this.pool) };
+    } catch (error) {
+      await store.stop();
+      throw error;
+    }
   }
 
   private async getStore() {
@@ -111,45 +135,164 @@ export class TripConversationService implements OnModuleDestroy {
     finally { this.writing.delete(thread); }
   }
 
-  async read(accountId: string) {
-    const { graph } = await this.getStore();
-    const { values } = await this.safely(() => graph.getState(this.config(accountId)));
-    return { turns: (values as Partial<typeof state.State>).turns ?? [] };
+  private async load(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string) {
+    const config = { configurable: { thread_id: thread }, durability: 'sync' as const };
+    const { values } = await context.graph.getState(config);
+    const snapshot = values as Partial<ConversationMemory>;
+    if (snapshot.turns?.length) return snapshot;
+    const session = await context.archive.current(thread);
+    if (!session) return snapshot;
+    const header = await context.archive.header(thread, session);
+    if (!header) throw new ServiceUnavailableException('会话历史暂不可用');
+    const page = await context.archive.page(thread, session, undefined, MAX_TURNS);
+    const restored: ConversationMemory = { turns: page.turns, traceSession: session, traceTurn: header.traceTurn,
+      historyCount: header.historyCount, summary: header.summary, previous: header.previous, unverifiedConstraints: header.unverifiedConstraints };
+    await context.graph.updateState(config, restored, 'answer');
+    return restored;
   }
 
-  async regressionState(id: string) {
-    const { graph } = await this.getStore();
-    const { values } = await this.safely(() => graph.getState(this.config(id)));
-    const snapshot = values as Partial<typeof state.State>;
-    return { sessionId: snapshot.traceSession ?? null, turns: snapshot.turns?.map(turn => turn.message.id) ?? [] };
-  }
+  async read(accountId: string) { return { turns: (await this.page(accountId)).turns }; }
 
-  async send(accountId: string, input: unknown, reserve: () => Promise<void>) {
-    const parsed = messageSchema.safeParse(input);
-    if (!parsed.success) throw new BadRequestException('请提供一条有效的对话消息');
-    const { graph } = await this.getStore();
-    const config = this.config(accountId);
-    return this.write(config.configurable.thread_id, async () => {
-      const { values } = await graph.getState(config);
-      const snapshot = values as Partial<typeof state.State>;
-      const saved = snapshot.turns?.find(turn => turn.message.id === parsed.data.id);
-      if (saved) {
-        if (saved.message.text !== parsed.data.text) throw new ConflictException('消息标识已使用');
-        return saved;
-      }
-      await reserve();
-      // A failed node never adds the user prompt or partial reply to the transcript.
-      const result = await graph.invoke({ incoming: parsed.data, traceSession: snapshot.traceSession ?? randomUUID(),
-        traceTurn: (snapshot.traceTurn ?? snapshot.turns?.length ?? 0) + 1 }, config);
-      return result.turns[result.turns.length - 1];
+  async page(accountId: string, input: unknown = {}) {
+    const parsed = pageSchema.safeParse(input);
+    if (!parsed.success) throw new BadRequestException('无效的历史分页参数');
+    const context = await this.getStore();
+    const thread = this.config(accountId).configurable.thread_id;
+    return this.write(thread, async () => {
+      const snapshot = await this.load(context, thread);
+      await context.archive.save(thread, snapshot);
+      const session = parsed.data.sessionId ?? (snapshot.turns?.length ? snapshot.traceSession : undefined);
+      if (!session) return { sessionId: null, session: null, turns: [] as Turn[], hasMore: false, before: null };
+      return context.archive.page(thread, session, parsed.data.before);
     });
   }
 
-  async reset(accountId: string) {
-    const { saver } = await this.getStore();
+  async sessions(accountId: string, offset: unknown = 0, filter: unknown = {}) {
+    const parsed = offsetSchema.safeParse(offset);
+    const selected = sessionFilters.safeParse(filter);
+    if (!parsed.success || !selected.success) throw new BadRequestException('无效的历史分页参数');
+    const context = await this.getStore();
     const thread = this.config(accountId).configurable.thread_id;
-    await this.write(thread, () => saver.deleteThread(thread));
+    return this.write(thread, async () => {
+      await context.archive.save(thread, await this.load(context, thread));
+      return context.archive.sessions(thread, parsed.data, selected.data);
+    });
   }
 
-  async onModuleDestroy() { await this.pool?.end(); }
+  async regressionState(id: string) {
+    const page = await this.page(id);
+    return { sessionId: page.sessionId, turns: page.turns.map(turn => turn.message.id) };
+  }
+
+  private async withSession<T>(accountId: string, sessionId: unknown,
+    run: (context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string, session: string) => Promise<T>) {
+    const parsed = z.uuid().safeParse(sessionId);
+    if (!parsed.success) throw new BadRequestException('无效的会话标识');
+    const context = await this.getStore();
+    const thread = this.config(accountId).configurable.thread_id;
+    return this.write(thread, async () => {
+      await context.archive.save(thread, await this.load(context, thread));
+      if (!await context.archive.header(thread, parsed.data)) throw new NotFoundException('会话不存在');
+      return run(context, thread, parsed.data);
+    });
+  }
+
+  async resume(accountId: string, sessionId: unknown) {
+    return this.withSession(accountId, sessionId, async (context, thread, session) => {
+      const header = (await context.archive.header(thread, session))!;
+      if (header.archived) throw new ConflictException('请先恢复已归档的会话');
+      const recent = await context.archive.page(thread, session, undefined, MAX_TURNS);
+      const memory = { turns: recent.turns, traceSession: session, traceTurn: header.traceTurn, historyCount: header.historyCount,
+        previous: header.previous, unverifiedConstraints: header.unverifiedConstraints, summary: header.summary ?? '', incoming: null };
+      await context.saver.deleteThread(thread);
+      await context.graph.updateState({ configurable: { thread_id: thread } }, memory, 'answer');
+      await context.archive.save(thread, memory);
+      return context.archive.page(thread, session);
+    });
+  }
+
+  async updateSession(accountId: string, sessionId: unknown, input: unknown) {
+    const parsed = sessionPatch.safeParse(input);
+    if (!parsed.success) throw new BadRequestException('请提供有效的会话名称、分组或归档状态');
+    return this.withSession(accountId, sessionId, (context, thread, session) => context.archive.updateSession(thread, session, parsed.data));
+  }
+
+  async plans(accountId: string, sessionId: unknown, offset: unknown = 0) {
+    const parsed = offsetSchema.safeParse(offset);
+    if (!parsed.success) throw new BadRequestException('无效的行程分页参数');
+    return this.withSession(accountId, sessionId, (context, thread, session) => context.archive.plans(thread, session, parsed.data));
+  }
+
+  async savePlan(accountId: string, sessionId: unknown, input: unknown) {
+    const parsed = planSource.safeParse(input);
+    if (!parsed.success) throw new BadRequestException('请选择有效的会话消息与目的地');
+    return this.withSession(accountId, sessionId, (context, thread, session) => context.archive.savePlan(thread, session, parsed.data.messageId, parsed.data.city));
+  }
+
+  async updatePlan(accountId: string, sessionId: unknown, planId: unknown, input: unknown) {
+    const parsed = planPatch.safeParse(input);
+    const id = z.string().regex(/^[a-f0-9]{64}$/).safeParse(planId);
+    if (!parsed.success || !id.success) throw new BadRequestException('请提供有效的行程名称、备注和版本');
+    return this.withSession(accountId, sessionId, (context, thread, session) => context.archive.updatePlan(thread, session, id.data, parsed.data));
+  }
+
+  async send(accountId: string, input: unknown, reserve: () => Promise<void>) {
+    return (await this.sendMessage(accountId, input, reserve)).turn;
+  }
+
+  async sendMessage(accountId: string, input: unknown, reserve: () => Promise<void>) {
+    const parsed = messageSchema.safeParse(input);
+    if (!parsed.success) throw new BadRequestException('请提供一条有效的对话消息');
+    const context = await this.getStore();
+    const config = this.config(accountId);
+    const thread = config.configurable.thread_id;
+    return this.write(thread, async () => {
+      const snapshot = await this.load(context, thread);
+      await context.archive.save(thread, snapshot);
+      const current = snapshot.turns?.length ? snapshot.traceSession : null;
+      const saved = snapshot.traceSession ? await context.archive.find(thread, snapshot.traceSession, parsed.data.id) : undefined;
+      // The first response can be lost before the client learns the new session ID.
+      if (parsed.data.sessionId !== undefined && parsed.data.sessionId !== current && !(parsed.data.sessionId === null && saved)) {
+        throw new ConflictException('会话已在其他页面切换，请刷新后重试');
+      }
+      if (saved) {
+        if (saved.message.text !== parsed.data.text) throw new ConflictException('消息标识已使用');
+        return { turn: saved, sessionId: snapshot.traceSession! };
+      }
+      if (current && (await context.archive.header(thread, current))?.archived) throw new ConflictException('请先恢复已归档的会话');
+      await reserve();
+      const incoming = { id: parsed.data.id, text: parsed.data.text };
+      const result = await context.graph.invoke({ incoming, traceSession: snapshot.traceSession ?? randomUUID(),
+        historyCount: snapshot.historyCount ?? snapshot.traceTurn ?? snapshot.turns?.length ?? 0,
+        traceTurn: (snapshot.traceTurn ?? snapshot.turns?.length ?? 0) + 1 }, config);
+      // Checkpoint first: a failed archive write is repaired on retry without another model call.
+      await context.archive.save(thread, result);
+      return { turn: result.turns[result.turns.length - 1], sessionId: result.traceSession };
+    });
+  }
+
+  async reset(accountId: string, purgeRegression = false) {
+    if (purgeRegression && !/^trip-regression:\d+:\d+$/.test(accountId)) throw new BadRequestException('无效的回归会话');
+    const context = await this.getStore();
+    const thread = this.config(accountId).configurable.thread_id;
+    await this.write(thread, async () => {
+      const snapshot = await this.load(context, thread);
+      await context.archive.save(thread, snapshot);
+      await context.saver.deleteThread(thread);
+      await context.archive.detach(thread);
+      if (purgeRegression) {
+        let sessions = (await context.archive.sessions(thread, 0)).sessions;
+        while (sessions.length) {
+          for (const session of sessions) await context.archive.purge(thread, session.id);
+          sessions = (await context.archive.sessions(thread, 0)).sessions;
+        }
+      }
+    });
+  }
+
+  async onModuleDestroy() {
+    const context = await this.store?.catch(() => undefined);
+    try { if (context?.archive.store instanceof PostgresStore) await context.archive.store.stop(); }
+    finally { await this.pool?.end(); }
+  }
 }

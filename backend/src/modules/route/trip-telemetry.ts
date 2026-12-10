@@ -60,6 +60,7 @@ export function tripTelemetry(tracer?: Tracer) {
   }
   return {
     turn: <T>(run: () => Promise<T>, context?: TripTrace) => observe('trip-chat', 'agent', run, context),
+    compact: <T>(run: () => Promise<T>, context?: TripTrace) => observe('trip-context-compression', 'agent', run, context),
     request: (messages: DiagnosticMessage[], previous?: Record<string, unknown>) => {
       const scope = active.getStore();
       if (scope?.kind !== 'agent') return;

@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { once } = require('node:events');
+const { mkdirSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { resolve } = require('node:path');
 const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
@@ -26,18 +27,32 @@ const puppeteer = backend('puppeteer');
     endDate: new Date(Date.now() + 8 * 3600000 + 8 * 86400000).toISOString().slice(0, 10),
     returnDepartAfter: null };
   const requests = [];
+  const summaryRequests = [];
+  let pausedModel;
   const provider = createServer(async (req, res) => {
     try {
       let body = '';
       for await (const chunk of req) body += chunk;
       const input = JSON.parse(body);
-      requests.push(input);
       assert.equal(req.url, '/chat/completions');
+      if (input.messages[0]?.content.includes('你是对话记忆压缩器')) {
+        summaryRequests.push(input);
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ id: 'summary-fixture', model: 'deepseek-flash', usage: { prompt_tokens: 31, completion_tokens: 12, total_tokens: 43 },
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '用户在查询上海浦东出发的随心飞往返航班；明确航班条件与取消项以最新结构化状态为准。' } }] }));
+        return;
+      }
+      requests.push(input);
       assert.equal(input.tools[0].function.name, 'search_round_trips');
       assert.equal(input.tools[1].function.name, 'update_trip_requirements');
       assert.equal(input.max_tokens, 4096);
       assert.deepEqual(input.thinking, { type: 'disabled' });
       const latest = input.messages.at(-1).content;
+      if (pausedModel?.text === latest) {
+        const gate = pausedModel;
+        gate.entered.resolve();
+        await gate.release.promise;
+      }
       const args = latest === '666卡，明后天想找个地方直飞来回' ? { ...criteria, origin: null }
         : latest === '上海浦东出发，帮我找不下雨、酒店不超过500的地方' ? { ...criteria, startDate: null, endDate: null, unverifiedConstraints: ['不下雨', '酒店不超过500'] }
         : latest === '不要求天气和酒店预算了，先别重查' ? { text: '已取消天气和酒店预算要求，不重新查航班。', unverifiedConstraints: [] }
@@ -53,7 +68,7 @@ const puppeteer = backend('puppeteer');
       res.writeHead(400).end(String(err));
     }
   }).listen(0, '127.0.0.1');
-  let app, web, browser;
+  let app, web, browser, page;
   try {
     await once(provider, 'listening');
     Object.assign(process.env, { NODE_ENV: 'test', DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false',
@@ -93,27 +108,92 @@ const puppeteer = backend('puppeteer');
       proxy: { '/api': { target: await app.getUrl() } } } });
     const origin = `http://127.0.0.1:${web.httpServer.address().port}`;
     assert.equal((await fetch(`${origin}/api/routes/ai-trip/chat`, { method: 'POST' })).status, 401);
+    const unknownSession = '00000000-0000-4000-8000-000000000000';
+    for (const [path, method] of [
+      ['conversations', 'GET'], [`conversations/${unknownSession}`, 'PATCH'],
+      [`conversations/${unknownSession}/resume`, 'POST'], [`conversations/${unknownSession}/plans`, 'GET'],
+      [`conversations/${unknownSession}/plans`, 'POST'], [`conversations/${unknownSession}/plans/${unknownSession}`, 'PATCH'],
+    ]) {
+      assert.equal((await fetch(`${origin}/api/routes/ai-trip/${path}`, { method,
+        ...(method !== 'GET' && { headers: { 'content-type': 'application/json' }, body: '{}' }) })).status, 401, `${method} ${path} must require website authentication`);
+    }
+    mkdirSync(resolve(__dirname, '../../.local'), { recursive: true });
     browser = await puppeteer.launch({ headless: 'new', executablePath: process.env.PUPPETEER_EXECUTABLE_PATH });
-    const page = await browser.newPage();
+    const pageErrors = [];
+    const unexpectedDialogs = [];
+    const expectedDialogs = [];
+    page = await browser.newPage();
+    page.on('pageerror', error => pageErrors.push(error.message));
+    page.on('dialog', async dialog => {
+      const detail = { type: dialog.type(), message: dialog.message() };
+      const expected = expectedDialogs.shift();
+      if (expected && detail.type === 'confirm' && detail.message === '行程修改尚未保存，确定放弃这些修改？') {
+        if (expected.accept) await dialog.accept();
+        else await dialog.dismiss();
+        return;
+      }
+      unexpectedDialogs.push(detail);
+      console.error('Workbench unexpected dialog; cancelling navigation:', detail);
+      await dialog.dismiss();
+    });
+    await page.setViewport({ width: 1280, height: 800 });
     page.setDefaultTimeout(12_000);
     await page.setCookie({ name: 'trip-smoke', value: 'admin', url: origin });
     await page.goto(`${origin}/#/guide`, { waitUntil: 'domcontentloaded' });
     const clickButton = text => page.waitForFunction(label => {
-      const button = [...document.querySelectorAll('button')].find(el => el.offsetWidth && !el.disabled &&
-        el.textContent.trim().replace(/\s/g, '') === label.replace(/\s/g, ''));
+      const button = [...document.querySelectorAll('button, a, [role="menuitem"]')].find(el => el.offsetWidth && !el.disabled &&
+        (el.textContent.trim().replace(/\s/g, '') === label.replace(/\s/g, '') || el.getAttribute('aria-label') === label));
       if (!button) return false;
       button.click();
       return true;
     }, {}, text);
     const visible = text => page.waitForFunction(label => document.body.innerText.includes(label), {}, text);
+    const openWorkbench = async () => {
+      if (await page.evaluate(() => location.hash.split('?')[0] !== '#/trip-agent')) {
+        await page.goto(`${origin}/#/trip-agent`, { waitUntil: 'domcontentloaded' });
+      }
+      await page.waitForSelector('[data-testid="trip-workbench"]');
+      await page.waitForSelector('[role=log][aria-label="行程助手对话"]');
+    };
+    const api = (path, method = 'GET', body) => page.evaluate(async ({ path, method, body }) => {
+      const response = await fetch(`/api/routes/ai-trip/${path}`, { method,
+        ...(body !== undefined && { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) });
+      return { status: response.status, data: response.status === 204 ? null : await response.json() };
+    }, { path, method, body });
+    const setField = async (label, value) => {
+      const selector = `[aria-label="${label}"]`;
+      await page.waitForSelector(`${selector}:not([disabled])`, { visible: true });
+      await page.focus(selector);
+      await page.$eval(selector, input => input.select());
+      await page.keyboard.press('Backspace');
+      if (value) await page.type(selector, value);
+    };
+    const nextTurn = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/routes/ai-trip/conversation' &&
+      response.request().method() === 'POST' && response.ok()).then(response => response.json());
+    const composer = 'textarea[placeholder="说说你想怎么飞"]';
+    const setComposer = async text => {
+      await page.waitForSelector(`${composer}:not([disabled])`);
+      await page.focus(composer);
+      await page.$eval(composer, input => input.select());
+      await page.keyboard.press('Backspace');
+      if (text) await page.type(composer, text);
+    };
     const send = async text => {
-      const selector = 'textarea[placeholder="说说你想怎么飞"]';
-      await page.waitForSelector(`${selector}:not([disabled])`);
-      await page.type(selector, text);
+      await setComposer(text);
       await page.keyboard.press('Enter');
     };
+    const warnsBeforeUnload = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    const chooseSession = async title => {
+      await page.waitForSelector(`button[aria-label="打开会话：${title}"]:not([disabled])`);
+      await page.click(`button[aria-label="打开会话：${title}"]`);
+      await page.waitForFunction(value => document.querySelector('h1')?.textContent === value, {}, title);
+      await page.waitForSelector(`${composer}:not([disabled])`);
+    };
     await clickButton('行程助手');
-    await visible('观测开启时，脱敏后的对话与查询条件会发送至 Langfuse Japan');
+    assert.equal(await page.evaluate(() => location.hash.split('?')[0]), '#/trip-agent', 'assistant entry must open an independent workbench route');
+    await page.waitForSelector('[data-testid="trip-workbench"]');
+    assert.equal(await page.$eval('[data-testid="trip-workbench"]', element => element.getBoundingClientRect().width > 900), true, 'desktop planning must use a full workspace instead of a chat modal');
+    await visible('观测开启时脱敏信息发送至 Langfuse Japan');
     await visible('自动脱敏可能遗漏，请勿填写敏感信息');
     await page.setViewport({ width: 390, height: 844 });
     await page.waitForFunction(() => {
@@ -129,7 +209,7 @@ const puppeteer = backend('puppeteer');
     await visible('HU1001');
     await visible('HU1002');
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await clickButton('行程助手');
+    await openWorkbench();
     await visible('找到 1 个符合条件的方案：长沙');
     await page.click('[role=log] details summary');
     await visible('HU1002');
@@ -171,6 +251,11 @@ const puppeteer = backend('puppeteer');
       const guestPage = await guestContext.newPage();
       await guestPage.goto(`${origin}/#/trip-lab`, { waitUntil: 'domcontentloaded' });
       await guestPage.waitForFunction(() => location.hash === '#/account');
+      await guestPage.goto(`${origin}/#/trip-agent`, { waitUntil: 'domcontentloaded' });
+      await guestPage.waitForFunction(() => location.hash === '#/account');
+      assert.equal(await guestPage.$('[data-testid="trip-workbench"]'), null);
+      assert.equal(await guestPage.evaluate(() => [...document.querySelectorAll('header [role=menuitem]')]
+        .some(item => item.textContent.includes('行程助手'))), false);
       assert.equal(await guestPage.evaluate(() => [...document.querySelectorAll('header [role=menuitem]')]
         .some(item => item.textContent.includes('行程对照实验'))), false);
     } finally { await guestContext.close(); }
@@ -224,12 +309,10 @@ const puppeteer = backend('puppeteer');
     await page.waitForFunction(() => document.querySelector('header button[aria-label="打开导航菜单"]'));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.setViewport({ width: 1280, height: 800 });
-    await page.goto(`${origin}/#/guide`, { waitUntil: 'domcontentloaded' });
-    await clickButton('行程助手');
+    await page.goto(`${origin}/#/trip-agent`, { waitUntil: 'domcontentloaded' });
+    await openWorkbench();
     await send('666卡，明后天想找个地方直飞来回');
     await visible('你想从哪座城市或哪个机场出发？');
-    const nextTurn = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/routes/ai-trip/conversation' &&
-      response.request().method() === 'POST' && response.ok()).then(response => response.json());
     const candidateTurn = nextTurn();
     await send('上海浦东出发，帮我找不下雨、酒店不超过500的地方');
     const { reply: candidateReply } = await candidateTurn;
@@ -258,7 +341,7 @@ const puppeteer = backend('puppeteer');
     assert.equal(defaultReply.criteria.startDate, beijingDay(0));
     assert.equal(defaultReply.criteria.endDate, beijingDay(13));
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await clickButton('行程助手');
+    await openWorkbench();
     await visible('你没限定日期，我先按');
     assert.equal(await warningBeforeCards(), true, 'reload must restore the warning with the flight cards');
     assert.equal(requests.length, 7, 'reload restores the conversation without another model call');
@@ -286,7 +369,7 @@ const puppeteer = backend('puppeteer');
     }, {}, clearedReply.text);
     assert.equal(requests.length, 9, 'clearing external requirements does not add another model call');
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await clickButton('行程助手');
+    await openWorkbench();
     await visible(clearedReply.text);
     const afterClearTurn = nextTurn();
     await send('上海浦东到长沙，666卡，有哪些直飞往返？');
@@ -297,6 +380,408 @@ const puppeteer = backend('puppeteer');
     assert.equal(requests.length, 10, 'restoring cleared requirements must not call the model');
     await page.setViewport({ width: 1280, height: 800 });
     console.log('PASS assistant: candidates before clarification, unchecked warning before cards/restored/follow-up, explicit removal, mobile layout (model fixture)');
+    const originalTitle = '666卡，明后天想找个地方直飞来回';
+    const originalSession = (await api('conversation')).data.sessionId;
+    for (let i = 0; i < 19; i++) {
+      assert.equal((await api('conversation', 'POST', { id: `history-${i}`, text: `历史分页测试第${i + 1}条` })).status, 200);
+    }
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await openWorkbench();
+    await visible('加载更早消息');
+    assert.equal(await page.$eval('[role=log]', log => log.innerText.includes('666卡，明后天想找个地方直飞来回')), false);
+    await page.$eval('[role=log]', log => { log.scrollTop = 0; });
+    await clickButton('加载更早消息');
+    await page.waitForFunction(text => document.querySelector('[role=log]')?.innerText.includes(text), {}, originalTitle);
+    assert.equal(await page.$eval('[role=log]', log => log.scrollTop < log.scrollHeight - log.clientHeight - 20), true, 'prepending history must not jump to the newest reply');
+    await clickButton('新对话');
+    await page.waitForFunction(() => !document.querySelector('[role=log] details'));
+    for (let i = 0; i < 20; i++) {
+      assert.equal((await api('conversation', 'POST', { id: `session-${i}`, text: `历史列表测试会话${i + 1}` })).status, 200);
+      assert.equal((await api('conversation', 'DELETE')).status, 204);
+    }
+    const modelCount = () => [requests.length, summaryRequests.length];
+    const beforeHistory = modelCount();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await openWorkbench();
+    await visible('更多历史会话');
+    assert.equal(await page.$$eval('[aria-label="会话列表"] button[aria-label^="打开会话："]', buttons => buttons.length), 20);
+    await clickButton('更多历史会话');
+    await page.waitForFunction(() => document.querySelectorAll('[aria-label="会话列表"] button[aria-label^="打开会话："]').length > 20);
+    await setField('搜索会话', originalTitle);
+    await page.waitForFunction(() => document.querySelectorAll('[aria-label="会话列表"] button[aria-label^="打开会话："]').length === 1);
+    await page.click(`button[aria-label="打开会话：${originalTitle}"]`);
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    await visible('加载更早消息');
+    assert.equal((await api('conversation')).data.sessionId, originalSession, 'opening an earlier nonarchived session resumes that exact session');
+    await clickButton('重命名');
+    await setField('会话名称', '长沙周末行程');
+    await clickButton('保存名称');
+    await visible('长沙周末行程');
+    await setField('会话分组', '周末短途');
+    await clickButton('保存分组');
+    await setField('搜索会话', '长沙周末行程');
+    await page.waitForSelector('button[aria-label="打开会话：长沙周末行程"]');
+    const renamed = (await api(`conversations?q=${encodeURIComponent('长沙周末行程')}`)).data.sessions;
+    assert.equal(renamed.find(session => session.id === originalSession)?.group, '周末短途');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await openWorkbench();
+    await visible('长沙周末行程');
+    await page.waitForFunction(() => document.querySelector('[aria-label="会话分组"]')?.value === '周末短途');
+    const archiveDraft = '归档前未发送的行程偏好应在恢复后保留';
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    await page.type('textarea[placeholder="说说你想怎么飞"]', archiveDraft);
+    await clickButton('归档会话');
+    await page.waitForFunction(() => document.querySelector('textarea[placeholder="说说你想怎么飞"]')?.disabled);
+    await visible('恢复会话');
+    await clickButton('恢复会话');
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    const restoredArchiveDraft = await page.$eval('textarea[placeholder="说说你想怎么飞"]', input => input.value);
+    if (restoredArchiveDraft !== archiveDraft) console.error(`RED archive draft loss: expected=${archiveDraft}, actual=${JSON.stringify(restoredArchiveDraft)}`);
+    await page.focus('textarea[placeholder="说说你想怎么飞"]');
+    await page.$eval('textarea[placeholder="说说你想怎么飞"]', input => input.select());
+    await page.keyboard.press('Backspace');
+    assert.equal(restoredArchiveDraft, archiveDraft, 'archiving and restoring must preserve an unsent composer draft');
+    assert.deepEqual(modelCount(), beforeHistory, 'paging, switching, renaming, grouping, archiving, restoration and reload must not call any model');
+    await setField('搜索会话', '');
+    await page.waitForFunction(() => document.querySelectorAll('[aria-label="会话列表"] button[aria-label^="打开会话："]').length === 20);
+    await setComposer('长沙会话尚未发送的偏好');
+    await chooseSession('历史列表测试会话20');
+    assert.equal(await page.$eval(composer, input => input.value), '');
+    await setComposer('另一会话单独保留的偏好');
+    await chooseSession('长沙周末行程');
+    assert.equal(await page.$eval(composer, input => input.value), '长沙会话尚未发送的偏好');
+    await setComposer('');
+    assert.equal(await warnsBeforeUnload(), true, 'an unsent draft in another session must still protect navigation');
+    await chooseSession('历史列表测试会话20');
+    assert.equal(await page.$eval(composer, input => input.value), '另一会话单独保留的偏好');
+    await setComposer('');
+    assert.equal(await warnsBeforeUnload(), false, 'clearing both session drafts must remove navigation protection');
+    await clickButton('新对话');
+    await page.waitForFunction(() => document.querySelector('h1')?.textContent === '新的出发计划');
+    await setComposer('新会话尚未发送的偏好');
+    await chooseSession('长沙周末行程');
+    assert.equal(await page.$eval(composer, input => input.value), '');
+    assert.equal(await warnsBeforeUnload(), true, 'the new-conversation draft has its own protected slot');
+    await clickButton('新对话');
+    await page.waitForFunction(() => document.querySelector('h1')?.textContent === '新的出发计划');
+    assert.equal(await page.$eval(composer, input => input.value), '新会话尚未发送的偏好');
+    await setComposer('');
+    await chooseSession('长沙周末行程');
+    assert.equal(await warnsBeforeUnload(), false);
+    assert.deepEqual(modelCount(), beforeHistory, 'switching and retaining independent drafts must not call any model');
+    assert(summaryRequests.length > 0, 'long conversations must exercise automatic summary compression');
+    console.log('PASS workbench sessions: history, metadata, archive restoration and isolated A/B/new-session drafts with navigation protection');
+
+    for (const failOldSearch of [false, true]) {
+      await setField('搜索会话', '没有匹配的合成搜索');
+      await page.waitForFunction(() => document.querySelector('[data-testid="session-sidebar"]')?.innerText.includes('没有匹配的会话'));
+      const held = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      await page.setRequestInterception(true);
+      const delayOldSearch = async req => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/routes/ai-trip/conversations' && url.searchParams.get('q') === '历史列表测试会话1') {
+          const response = await fetch(req.url(), { headers: req.headers() });
+          const body = await response.text();
+          assert.equal(response.status, 200);
+          held.resolve();
+          await release.promise;
+          await req.respond({ status: failOldSearch ? 503 : 200, contentType: 'application/json',
+            body: failOldSearch ? JSON.stringify({ message: '合成过时搜索失败' }) : body });
+        } else await req.continue();
+      };
+      page.on('request', delayOldSearch);
+      await setField('搜索会话', '历史列表测试会话1');
+      await held.promise;
+      await setField('搜索会话', '长沙周末行程');
+      await page.evaluate(() => {
+        window.__staleSessionUi = [];
+        window.__sessionObserver = new MutationObserver(() => {
+          const sidebar = document.querySelector('[data-testid="session-sidebar"]');
+          if ([...sidebar.querySelectorAll('button[aria-label^="打开会话："]')].some(button => button.textContent.includes('历史列表测试会话1')) || sidebar.innerText.includes('合成过时搜索失败')) {
+            window.__staleSessionUi.push(sidebar.innerText);
+          }
+        });
+        window.__sessionObserver.observe(document.querySelector('[data-testid="session-sidebar"]'), { subtree: true, childList: true, characterData: true });
+      });
+      release.resolve();
+      await page.waitForFunction(() => {
+        const sidebar = document.querySelector('[data-testid="session-sidebar"]');
+        const rows = sidebar.querySelectorAll('button[aria-label^="打开会话："]');
+        return !sidebar.innerText.includes('正在加载会话') && rows.length === 1 && rows[0].getAttribute('aria-label') === '打开会话：长沙周末行程';
+      });
+      assert.deepEqual(await page.evaluate(() => { window.__sessionObserver.disconnect(); return window.__staleSessionUi; }), [], 'neither a late result nor a late error may flash over the newer filter');
+      await page.setRequestInterception(false);
+      page.off('request', delayOldSearch);
+    }
+    await setField('搜索会话', '');
+    await page.waitForFunction(() => document.querySelectorAll('[aria-label="会话列表"] button[aria-label^="打开会话："]').length === 20);
+    assert.deepEqual(modelCount(), beforeHistory);
+    console.log('PASS workbench search races: obsolete results and errors never replace or flash over the newer filter');
+
+    await flights.insert([
+      { flightNo: 'HU2001', origin: '上海浦东', destination: '武汉', date: day(3) },
+      { flightNo: 'HU2002', origin: '武汉', destination: '上海浦东', date: day(5) },
+    ].map(({ date, ...flight }) => ({ ...flight, departureTime: new Date(`${date}T15:00:00Z`),
+      arrivalTime: new Date(`${date}T17:00:00Z`), crawledAt: new Date(), cardType: '666权益卡航班', has666Card: true })));
+    const resumedTurn = nextTurn();
+    await send('沿用当前条件，展示候选作为行程草稿');
+    const resumed = await resumedTurn;
+    assert.equal(resumed.sessionId, originalSession, 'sending after switching must append to the selected historical session');
+    assert.equal(resumed.reply.results.destinations.length, 2);
+    await page.waitForSelector('[data-testid="plan-pane"] button[aria-label="选择方案：长沙"]');
+    await page.click('[data-testid="plan-pane"] button[aria-label="选择方案：长沙"]');
+    await page.click('[data-testid="plan-pane"] input[type="checkbox"][aria-label="对比方案：长沙"]');
+    await page.click('[data-testid="plan-pane"] input[type="checkbox"][aria-label="对比方案：武汉"]');
+    await page.waitForFunction(() => {
+      const comparison = document.querySelector('[aria-label="方案对比"]');
+      return comparison?.innerText.includes('长沙') && comparison.innerText.includes('武汉');
+    });
+    const beforePlans = modelCount();
+    const createdResponse = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/plans') && response.request().method() === 'POST' && response.ok());
+    await clickButton('保存行程草稿');
+    const draft = await (await createdResponse).json();
+    assert.equal(draft.city, '长沙');
+    assert.equal(draft.option.bestOutbound.segments[0].flightNo, 'HU1001');
+    assert.equal(draft.option.bestReturn.segments[0].flightNo, 'HU1002');
+    assert.equal(draft.revision, 1);
+    await setField('行程名称', '长沙周末备选');
+    await setField('行程备注', '到达后自行确认酒店；余票需在航司核验。');
+    const editedResponse = page.waitForResponse(response => new URL(response.url()).pathname.includes('/plans/') && response.request().method() === 'PATCH' && response.ok());
+    await clickButton('保存修改');
+    const editedHttp = await editedResponse;
+    const edited = await editedHttp.json();
+    assert.equal(edited.revision, 2);
+    const planPath = new URL(editedHttp.url()).pathname.replace('/api/routes/ai-trip/', '');
+    assert.equal((await api(planPath, 'PATCH', { revision: 1, notes: '过期编辑不得覆盖新草稿' })).status, 409);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await openWorkbench();
+    await clickButton('已存行程');
+    await page.waitForSelector('button[aria-label="打开行程：长沙周末备选"]:not([disabled])');
+    await page.click('button[aria-label="打开行程：长沙周末备选"]');
+    await page.waitForFunction(() => document.querySelector('[aria-label="行程名称"]')?.value === '长沙周末备选');
+    await page.waitForFunction(() => document.querySelector('[aria-label="行程备注"]')?.value === '到达后自行确认酒店；余票需在航司核验。');
+    assert.equal((await api(planPath, 'PATCH', { revision: 2, notes: '另一窗口已保存的备注' })).status, 200);
+    await setField('行程名称', '本地尚未保存的名称');
+    await setField('行程备注', '本地尚未保存的备注');
+    const conflictResponse = page.waitForResponse(response => response.url().endsWith(planPath) && response.request().method() === 'PATCH');
+    await clickButton('保存修改');
+    assert.equal((await conflictResponse).status(), 409);
+    await visible('行程已在其他页面修改，请重新加载后再保存');
+    assert.equal(await page.$eval('[aria-label="行程名称"]', input => input.value), '本地尚未保存的名称');
+    assert.equal(await page.$eval('[aria-label="行程备注"]', input => input.value), '本地尚未保存的备注');
+    expectedDialogs.push({ accept: false });
+    await clickButton('重新加载方案');
+    assert.equal(expectedDialogs.length, 0, 'dirty reload must ask before discarding local edits');
+    assert.equal(await page.$eval('[aria-label="行程名称"]', input => input.value), '本地尚未保存的名称');
+    assert.equal(await page.$eval('[aria-label="行程备注"]', input => input.value), '本地尚未保存的备注');
+    expectedDialogs.push({ accept: true });
+    await clickButton('重新加载方案');
+    await page.waitForFunction(() => !document.querySelector('[aria-label="行程草稿编辑"]'));
+    assert.equal(expectedDialogs.length, 0);
+    await page.waitForSelector('button[aria-label="打开行程：长沙周末备选"]:not([disabled])');
+    await page.click('button[aria-label="打开行程：长沙周末备选"]');
+    await page.waitForFunction(() => document.querySelector('[aria-label="行程备注"]')?.value === '另一窗口已保存的备注');
+    await visible('版本 3');
+    await visible('不代表实时余票');
+    assert.deepEqual(modelCount(), beforePlans, 'selecting, comparing, saving and editing a draft must not call a model');
+    await page.waitForSelector('[aria-label="会话列表"] button[aria-label^="打开会话："]:not([disabled])');
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    const listedSessions = await api('conversations');
+    assert.equal(listedSessions.status, 200);
+    const renderedSessions = await page.$$eval('[aria-label="会话列表"] button[aria-label^="打开会话："]', buttons => buttons.length);
+    assert.equal(renderedSessions, listedSessions.data.sessions.length, 'default sidebar must populate the actual first page before evidence capture');
+    console.log(`PASS default sidebar: query=none, API sessions=${listedSessions.data.sessions.length}, rendered rows=${renderedSessions}`);
+    console.log('PASS workbench plans: real-source comparison, persistent edits and stale-editor conflict keep local changes until confirmed reload');
+
+    const staleSession = (await api('conversation')).data.sessionId;
+    assert.equal((await api('conversation', 'DELETE')).status, 204);
+    const beforeStale = modelCount();
+    const staleResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/routes/ai-trip/conversation' && response.request().method() === 'POST');
+    await send('另一窗口已切换时，不要发到错误会话');
+    assert.equal((await staleResponse).status(), 409);
+    assert.deepEqual(modelCount(), beforeStale, 'a stale tab must fail before model or budget use');
+    assert.equal((await api('conversation', 'POST', { id: 'stale-explicit', text: '旧会话不得写入', sessionId: staleSession })).status, 409);
+    await clickButton('重新加载对话');
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    assert.equal((await api('conversation')).data.sessionId, staleSession, 'explicit reload must reactivate the selected session, not merely display its history');
+    const recoveredTurn = nextTurn();
+    await send('重新加载后继续原来的行程');
+    assert.equal((await recoveredTurn).sessionId, staleSession, 'recovery must send to the original selected session');
+    const lostText = '响应丢失恢复测试：仍按当前条件规划';
+    let commit;
+    let resolveCommit;
+    const committed = new Promise(resolve => { resolveCommit = resolve; });
+    await page.setRequestInterception(true);
+    const loseCommittedResponse = async req => {
+      if (new URL(req.url()).pathname === '/api/routes/ai-trip/conversation' && req.method() === 'POST') {
+        const response = await fetch(req.url(), { method: req.method(), headers: req.headers(), body: req.postData() });
+        commit = { status: response.status, data: await response.json() };
+        await req.abort('failed');
+        resolveCommit();
+      } else await req.continue();
+    };
+    page.on('request', loseCommittedResponse);
+    await send(lostText);
+    await committed;
+    assert.equal(commit.status, 200, 'fixture must commit through the real Nest endpoint before losing the browser response');
+    await page.waitForFunction(text => document.querySelector('textarea[placeholder="说说你想怎么飞"]')?.value === text, {}, lostText);
+    await page.setRequestInterception(false);
+    page.off('request', loseCommittedResponse);
+    const afterLostCommit = modelCount();
+    await clickButton('重新加载对话');
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    await page.waitForFunction(text => document.querySelector('[role=log]')?.innerText.includes(text), {}, lostText);
+    assert.equal(await page.$eval('textarea[placeholder="说说你想怎么飞"]', input => input.value), '', 'refresh must not offer an already committed input as an unsent draft with a new request ID');
+    assert.deepEqual(modelCount(), afterLostCommit, 'recovering a committed response must not call a model again');
+
+    const failedText = '未提交的请求仍应保留为草稿';
+    await page.setRequestInterception(true);
+    const failUncommitted = async req => {
+      if (new URL(req.url()).pathname === '/api/routes/ai-trip/conversation' && req.method() === 'POST') await req.abort('failed');
+      else await req.continue();
+    };
+    page.on('request', failUncommitted);
+    const failedRequest = page.waitForRequest(req => new URL(req.url()).pathname === '/api/routes/ai-trip/conversation' && req.method() === 'POST');
+    await send(failedText);
+    await failedRequest;
+    await page.waitForFunction(text => document.querySelector('textarea[placeholder="说说你想怎么飞"]')?.value === text, {}, failedText);
+    await page.setRequestInterception(false);
+    page.off('request', failUncommitted);
+    await clickButton('重新加载对话');
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    assert.equal(await page.$eval('textarea[placeholder="说说你想怎么飞"]', input => input.value), failedText, 'uncommitted input must survive explicit recovery');
+    assert.equal(await warnsBeforeUnload(), true, 'genuinely unsent input must still block navigation');
+    assert.deepEqual(modelCount(), afterLostCommit, 'failed uncommitted input must not reach the model');
+    await page.focus('textarea[placeholder="说说你想怎么飞"]');
+    await page.$eval('textarea[placeholder="说说你想怎么飞"]', input => input.select());
+    await page.keyboard.press('Backspace');
+    assert.equal(await warnsBeforeUnload(), false, 'explicitly clearing the current draft must remove its stale navigation warning');
+    console.log('PASS workbench response recovery: committed response loss restores the completed turn without a duplicate paid retry; uncommitted draft remains');
+    assert.equal(restoredArchiveDraft, archiveDraft, 'archiving and restoring must preserve an unsent composer draft');
+    await clickButton('新对话');
+    await page.waitForFunction(() => document.querySelector('h1')?.textContent === '新的出发计划');
+    const { TripConversationService } = backend('./dist/modules/route/trip-conversation.service');
+    const conversation = app.get(TripConversationService);
+    const sendMessage = conversation.sendMessage.bind(conversation);
+    let retryReserves = 0;
+    conversation.sendMessage = (account, input, reserve) => sendMessage(account, input, async () => { retryReserves++; await reserve(); });
+    const retryPosts = [];
+    const captureRetry = req => {
+      if (new URL(req.url()).pathname === '/api/routes/ai-trip/conversation' && req.method() === 'POST') retryPosts.push(JSON.parse(req.postData()));
+    };
+    page.on('request', captureRetry);
+    const stopAndCommit = async text => {
+      pausedModel = { text, entered: Promise.withResolvers(), release: Promise.withResolvers() };
+      await send(text);
+      await pausedModel.entered.promise;
+      await clickButton('停止等待');
+      await page.waitForFunction(value => document.querySelector('textarea[placeholder="说说你想怎么飞"]')?.value === value, {}, text);
+      await visible('请求可能仍在服务端处理');
+      pausedModel.release.resolve();
+      await page.waitForFunction(async value => {
+        const response = await fetch('/api/routes/ai-trip/conversation');
+        if (!response.ok) return false;
+        return (await response.json()).turns.some(turn => turn.message.text === value);
+      }, {}, text);
+      pausedModel = undefined;
+    };
+    const beforeStop = requests.length;
+    const stoppedText = '新对话首条停止等待后，原样重试';
+    await stopAndCommit(stoppedText);
+    const retriedTurn = nextTurn();
+    await send(stoppedText);
+    const retried = await retriedTurn;
+    await page.waitForSelector(`${composer}:not([disabled])`);
+    assert.equal(retryPosts.length, 2);
+    assert.equal(retryPosts[0].sessionId, null);
+    assert.deepEqual(retryPosts[1], retryPosts[0], 'a stopped first request must retry the same ID and original null session');
+    assert.equal(retryReserves, 1, 'idempotent retry must not reserve another chat');
+    assert.equal(requests.length, beforeStop + 1, 'idempotent retry must not call the model twice');
+    assert.deepEqual((await api('conversation')).data.turns.map(turn => turn.message.id), [retryPosts[0].id]);
+    const stoppedEdit = '已有会话停止等待后准备修改';
+    await stopAndCommit(stoppedEdit);
+    const editedTurn = nextTurn();
+    await send('修改后的新要求，应使用新的消息标识');
+    const editedRetry = await editedTurn;
+    await page.waitForSelector(`${composer}:not([disabled])`);
+    assert.equal(retryPosts.length, 4);
+    assert.equal(retryPosts[2].sessionId, retried.sessionId);
+    assert.notEqual(retryPosts[3].id, retryPosts[2].id, 'changed text is a new request, not a replay of the stopped ID');
+    assert.equal(editedRetry.sessionId, retried.sessionId);
+    assert.equal(retryReserves, 3);
+    assert.equal(requests.length, beforeStop + 3);
+    assert.deepEqual((await api('conversation')).data.turns.map(turn => turn.message.id), [retryPosts[0].id, retryPosts[2].id, retryPosts[3].id]);
+    conversation.sendMessage = sendMessage;
+    page.off('request', captureRetry);
+    assert.equal(await warnsBeforeUnload(), false, 'completed retries must not leave a hidden draft');
+    console.log('PASS workbench stop/retry: real stop button, first-request null-session replay, one reserve/model call and changed-text ID separation');
+    console.log('STEP mobile transition: clear draft verified; reset server current session');
+    assert.equal(await page.$eval('textarea[placeholder="说说你想怎么飞"]', input => input.value), '', 'recovery fixture must clear its unsent draft before navigation');
+    assert.equal((await api('conversation', 'DELETE')).status, 204);
+    console.log('STEP mobile transition: reload after reset');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    console.log('STEP mobile transition: workbench reload returned');
+    await openWorkbench();
+    await page.setViewport({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
+    await clickButton('会话列表');
+    await setField('搜索会话', '长沙周末行程');
+    await page.waitForSelector('button[aria-label="打开会话：长沙周末行程"]');
+    await page.click('button[aria-label="打开会话：长沙周末行程"]');
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    await page.waitForFunction(() => !document.querySelector('.ant-drawer-body [aria-label="搜索会话"]'));
+    await page.screenshot({ path: resolve(__dirname, '../../.local/trip-workbench-mobile-chat.png'), fullPage: true });
+    await clickButton('行程面板');
+    await clickButton('已存行程');
+    await page.waitForSelector('button[aria-label="打开行程：长沙周末备选"]:not([disabled])', { visible: true });
+    await page.waitForFunction(() => {
+      const button = document.querySelector('button[aria-label="打开行程：长沙周末备选"]');
+      if (!button) return false;
+      const rect = button.getBoundingClientRect();
+      return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight &&
+        button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    });
+    await page.click('button[aria-label="打开行程：长沙周末备选"]');
+    await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="行程名称"]')]
+      .some(input => input.offsetWidth > 0 && !input.disabled && input.value === '长沙周末备选'));
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);
+    await page.screenshot({ path: resolve(__dirname, '../../.local/trip-workbench-mobile.png'), fullPage: true });
+    await page.setViewport({ width: 1280, height: 800 });
+    console.log('PASS workbench safety/mobile: stale-tab 409 without model call; session and plan drawers keep editable saved state and fit the viewport');
+
+    await clickButton('重新加载对话');
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    const recentTurn = nextTurn();
+    await send('继续刚才的长沙周末行程');
+    assert.equal((await recentTurn).sessionId, originalSession);
+    await page.waitForSelector(`${composer}:not([disabled])`);
+    await setField('搜索会话', '');
+    await page.waitForFunction(() => document.querySelectorAll('[aria-label="会话列表"] button[aria-label^="打开会话："]').length === 20);
+    await page.waitForSelector('button[aria-label="打开会话：长沙周末行程"]:not([disabled])');
+    assert.equal(await page.$eval('[aria-label="会话列表"] button[aria-label^="打开会话："]', button => button.getAttribute('aria-label')), '打开会话：长沙周末行程', 'continuing an older conversation must bring it to the top of the unfiltered sidebar');
+    await clickButton('已存行程');
+    await page.waitForSelector('button[aria-label="打开行程：长沙周末备选"]:not([disabled])');
+    await page.click('button[aria-label="打开行程：长沙周末备选"]');
+    await page.screenshot({ path: resolve(__dirname, '../../.local/trip-workbench-desktop.png'), fullPage: true });
+
+    let failHistory = true;
+    await page.setRequestInterception(true);
+    const injectHistory = async req => {
+      if (new URL(req.url()).pathname === '/api/routes/ai-trip/conversation' && req.method() === 'GET' && failHistory) {
+        failHistory = false;
+        await req.respond({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: '合成历史加载失败' }) });
+      } else await req.continue();
+    };
+    page.on('request', injectHistory);
+    const beforeRetry = modelCount();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await visible('合成历史加载失败');
+    await clickButton('重试');
+    await page.waitForSelector('textarea[placeholder="说说你想怎么飞"]:not([disabled])');
+    await page.setRequestInterception(false);
+    page.off('request', injectHistory);
+    assert.deepEqual(modelCount(), beforeRetry, 'history recovery must be read-only and model-free');
     const requestsBeforeSettings = requests.length;
     const settingsUrl = `${origin}/api/admin/ai-settings`;
     assert.equal((await fetch(settingsUrl)).status, 401);
@@ -351,9 +836,23 @@ const puppeteer = backend('puppeteer');
     await visible('上限 ¥3.25');
     await visible('已计入 ¥0.0420');
     assert.equal(requests.length, requestsBeforeSettings, 'admin settings and inspection do not call the model');
+    assert.deepEqual(expectedDialogs, [], 'every expected discard confirmation must actually be exercised');
+    assert.deepEqual(unexpectedDialogs, [], 'completed and explicitly cleared drafts must not trigger navigation warnings');
+    assert.deepEqual(pageErrors, [], 'workbench and settings must not trigger browser exceptions');
     console.log('PASS admin-only settings → change quota and pause immediately → reload');
     console.log('PASS browser useChat → NestJS → LangChain tool call → SQLite → flight cards and follow-up');
+  } catch (error) {
+    if (page) {
+      await page.screenshot({ path: resolve(__dirname, '../../.local/trip-workbench-failure.png'), fullPage: true }).catch(() => {});
+      console.error('Workbench failure controls:', await page.evaluate(() => [...document.querySelectorAll('button[aria-label="打开行程：长沙周末备选"], .ant-drawer-content-wrapper')].map(element => {
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return { label: element.getAttribute('aria-label'), text: element.textContent.slice(0, 80), rect: rect.toJSON(), hit: hit?.outerHTML.slice(0, 200), transform: getComputedStyle(element).transform };
+      })).catch(() => []));
+    }
+    throw error;
   } finally {
+    pausedModel?.release.resolve();
     await browser?.close();
     await web?.close();
     await app?.close();

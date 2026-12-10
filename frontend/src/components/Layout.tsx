@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Layout as AntLayout, Menu, Drawer, Button, Grid } from 'antd';
 import { Link, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { CompassOutlined, AimOutlined, DatabaseOutlined, UnorderedListOutlined, EnvironmentOutlined, GlobalOutlined, HddOutlined, MenuOutlined, FieldTimeOutlined, BookOutlined, TeamOutlined, UserOutlined, SettingOutlined } from '@ant-design/icons';
@@ -6,7 +6,6 @@ import { getAiTripStatus } from '@/api/ai-trip';
 import { useSiteSession } from '@/hooks/useSiteSession';
 import styles from './Layout.module.css';
 
-const TripAgent = lazy(() => import('./TripAgent'));
 const { Header, Content } = AntLayout;
 const { useBreakpoint } = Grid;
 
@@ -41,6 +40,7 @@ function Layout() {
     { key: '/destination', icon: <CompassOutlined />, label: '目的地查询' },
     { key: '/flight-map', icon: <GlobalOutlined />, label: '航线地图' },
     { key: '/route-planner', icon: <AimOutlined />, label: '行程规划' },
+    ...(signedIn && tripAgentEnabled ? [{ key: '/trip-agent', icon: <AimOutlined />, label: '行程助手' }] : []),
     { key: '/guide', icon: <BookOutlined />, label: '使用指南' },
     { key: '/trip-lab', icon: <AimOutlined />, label: '行程对照实验', signedInOnly: true },
     { key: '/ai-settings', icon: <SettingOutlined />, label: 'AI 设置', adminOnly: true },
@@ -83,10 +83,10 @@ function Layout() {
           </>
         )}
       </Header>
-      <Content style={{ padding: isMobile ? '16px' : '24px', background: '#f0f2f5' }}>
+      <Content className={currentPath === '/trip-agent' ? styles.workbenchContent : undefined}
+        style={{ padding: isMobile ? '16px' : '24px', background: '#f0f2f5' }}>
         <Outlet context={{ accountSession, tripAgentEnabled }} />
       </Content>
-      {signedIn && tripAgentEnabled && <Suspense fallback={null}><TripAgent /></Suspense>}
     </AntLayout>
   );
 }

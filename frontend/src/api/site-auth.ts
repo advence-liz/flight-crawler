@@ -29,12 +29,40 @@ export const signOutSite = () => request('/auth/sign-out', 'POST', {});
 export const issueOwnMcpToken = () => request<{ token: string }>('/account/mcp/token', 'POST', {});
 export const revokeOwnMcpToken = () => request<void>('/account/mcp/token', 'DELETE');
 export type TripConversationTurn = { message: { id: string; text: string }; reply: TripAgentReply };
+export type TripConversationSession = { id: string; title: string; group: string; archived: boolean; createdAt: string; updatedAt: string };
+export type TripConversationPage = { sessionId: string | null; session: TripConversationSession | null; turns: TripConversationTurn[]; hasMore: boolean; before: number | null };
+export type TripSessionFilters = { q?: string; archived?: boolean; group?: string };
+export type TripPlan = { id: string; title: string; notes: string; revision: number; createdAt: string; updatedAt: string;
+  sourceMessageId: string; city: string; criteria: TripSearchCriteria; option: AiTripResults['destinations'][number];
+  crawledAt: string | null; unverifiedConstraints: string[] };
 const tripConversation = '/routes/ai-trip/conversation';
-export const getTripConversation = (signal?: AbortSignal) =>
-  request<{ turns: TripConversationTurn[] }>(tripConversation, 'GET', undefined, 15_000, signal);
-export const sendTripMessage = (message: TripConversationTurn['message'], signal?: AbortSignal) =>
-  request<TripConversationTurn>(tripConversation, 'POST', message, 65_000, signal);
+export const getTripConversation = (signal?: AbortSignal, page: { sessionId?: string; before?: number } = {}) => {
+  const query = new URLSearchParams();
+  if (page.sessionId) query.set('sessionId', page.sessionId);
+  if (page.before !== undefined) query.set('before', String(page.before));
+  return request<TripConversationPage>(`${tripConversation}${query.size ? `?${query}` : ''}`, 'GET', undefined, 15_000, signal);
+};
+export const getTripConversationSessions = (offset = 0, signal?: AbortSignal, filters: TripSessionFilters = {}) => {
+  const query = new URLSearchParams({ offset: String(offset) });
+  if (filters.q) query.set('q', filters.q);
+  if (filters.archived !== undefined) query.set('archived', String(filters.archived));
+  if (filters.group) query.set('group', filters.group);
+  return request<{ sessions: TripConversationSession[]; nextOffset: number | null }>(`/routes/ai-trip/conversations?${query}`, 'GET', undefined, 15_000, signal);
+};
+export const sendTripMessage = (message: TripConversationTurn['message'] & { sessionId?: string | null }, signal?: AbortSignal) =>
+  request<TripConversationTurn & { sessionId: string }>(tripConversation, 'POST', message, 65_000, signal);
 export const resetTripConversation = () => request<void>(tripConversation, 'DELETE');
+const sessionPath = (id: string) => `/routes/ai-trip/conversations/${encodeURIComponent(id)}`;
+export const resumeTripConversation = (id: string, signal?: AbortSignal) =>
+  request<TripConversationPage>(`${sessionPath(id)}/resume`, 'POST', {}, 15_000, signal);
+export const updateTripSession = (id: string, patch: Partial<Pick<TripConversationSession, 'title' | 'group' | 'archived'>>) =>
+  request<TripConversationSession>(sessionPath(id), 'PATCH', patch);
+export const getTripPlans = (id: string, offset = 0, signal?: AbortSignal) =>
+  request<{ plans: TripPlan[]; nextOffset: number | null }>(`${sessionPath(id)}/plans?offset=${offset}`, 'GET', undefined, 15_000, signal);
+export const saveTripPlan = (id: string, input: { messageId: string; city: string }) =>
+  request<TripPlan>(`${sessionPath(id)}/plans`, 'POST', input);
+export const updateTripPlan = (id: string, planId: string, patch: { revision: number; title?: string; notes?: string }) =>
+  request<TripPlan>(`${sessionPath(id)}/plans/${encodeURIComponent(planId)}`, 'PATCH', patch);
 
 
 export type TripLabInput = Pick<TripSearchCriteria, 'origin' | 'destination' | 'startDate' | 'endDate' | 'card' | 'maxTransfers' | 'returnDepartAfter'>;

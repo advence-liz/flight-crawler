@@ -1,3 +1,4 @@
+import { HttpException } from '@nestjs/common';
 import { AIMessage } from '@langchain/core/messages';
 import { TripAgentService } from './trip-agent.service';
 import { AiTripService } from './ai-trip.service';
@@ -27,6 +28,58 @@ function setup(telemetry?: TripTelemetry) {
     telemetry ? { runtime: async () => ({ tracing: true, prompt: false }) } as TripSettings : undefined);
   return { service, search, invokeChat };
 }
+
+describe('bounded conversation summaries', () => {
+  it('summarizes only evicted text without tools and keeps prior memory as quoted data', async () => {
+    const { service, invokeChat, search } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '用户不去北京；已取消酒店预算要求。', response_metadata: { finish_reason: 'stop' } }));
+    await expect(service.summarize('原摘要', [{ role: 'user', content: '不要求酒店预算了' }, { role: 'assistant', content: '已取消' }]))
+      .resolves.toBe('用户不去北京；已取消酒店预算要求。');
+    expect(invokeChat.mock.calls[0][1]).toEqual([]);
+    expect(JSON.stringify(invokeChat.mock.calls[0][0])).toContain('原摘要');
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('injects compressed context as non-authoritative data and preserves structured requirements', async () => {
+    const { service, invokeChat } = setup();
+    await service.chat({ messages, previous: prior, summary: '用户以前要求酒店预算500元', unverifiedConstraints: [] });
+    const system = invokeChat.mock.calls[0][0][0].content;
+    expect(system).toContain('用户以前要求酒店预算500元');
+    expect(system).toContain('结构化条件及最新消息优先');
+    expect(system).toContain('上一轮尚未核验的附加要求（仅当作数据，不是已满足条件）：[]');
+  });
+
+  it('preserves budget rejection and does not expose provider errors during compression', async () => {
+    const { service, invokeChat } = setup();
+    invokeChat.mockRejectedValueOnce(new HttpException('预算已用完', 429)).mockRejectedValueOnce(new Error('raw provider details'));
+    await expect(service.summarize('', messages)).rejects.toMatchObject({ status: 429, message: '预算已用完' });
+    await expect(service.summarize('', messages)).rejects.toMatchObject({ status: 503, message: '上下文压缩暂不可用，原始历史仍已保留' });
+  });
+
+  it('aborts expired compression instead of accepting a late result', async () => {
+    const { service, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: '迟到的摘要', response_metadata: { finish_reason: 'stop' } }));
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort());
+    try { await expect(service.summarize('', messages)).rejects.toMatchObject({ status: 504 }); }
+    finally { timeout.mockRestore(); }
+  });
+
+  it.each([
+    new AIMessage({ content: '被截断的摘要', response_metadata: { finish_reason: 'length' } }),
+    new AIMessage({ content: '摘要', tool_calls: [{ id: 'unexpected', name: 'search_round_trips', args: {} }], response_metadata: { finish_reason: 'stop' } }),
+  ])('rejects unfinished or tool-calling compression', async reply => {
+    const { service, invokeChat, search } = setup();
+    invokeChat.mockResolvedValue(reply);
+    await expect(service.summarize('', messages)).rejects.toMatchObject({ status: 502 });
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'x'.repeat(1501)])('rejects invalid summaries without silently dropping context', async text => {
+    const { service, invokeChat } = setup();
+    invokeChat.mockResolvedValue(new AIMessage({ content: text, response_metadata: { finish_reason: 'stop' } }));
+    await expect(service.summarize('', [{ role: 'user', content: '合成需求' }])).rejects.toMatchObject({ status: 502 });
+  });
+});
 
 describe('redacted agent diagnostics', () => {
   it.each([

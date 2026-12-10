@@ -18,7 +18,7 @@ function assertDisposableDatabase(input) {
 }
 
 function stepStatus(result) {
-  return result ? (result.status === 0 ? 'passed' : 'failed') : 'not_run';
+  return result ? (result.status === 0 && !result.error && !result.signal ? 'passed' : 'failed') : 'not_run';
 }
 
 module.exports = { browserSuites, assertDisposableDatabase, stepStatus };

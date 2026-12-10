@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, HttpException, Patch, Post, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, HttpException, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod/v4';
 import { dailyLimitNanoCny } from './trip-ai-pricing';
@@ -33,9 +33,54 @@ export class AiTripController {
 
   @Get('conversation')
   @Header('Cache-Control', 'no-store')
-  async getConversation(@Req() req: Request) {
+  async getConversation(@Req() req: Request, @Query() query: Record<string, unknown>) {
     const { id } = await this.auth.user(req);
-    return this.conversation.read(id);
+    return this.conversation.page(id, query);
+  }
+
+  @Get('conversations')
+  @Header('Cache-Control', 'no-store')
+  async getConversations(@Req() req: Request, @Query() query: Record<string, unknown>) {
+    const { id } = await this.auth.user(req);
+    const { offset = 0, ...filter } = query;
+    return this.conversation.sessions(id, offset, filter);
+  }
+
+  @Patch('conversations/:sessionId')
+  @Header('Cache-Control', 'no-store')
+  async updateConversation(@Req() req: Request, @Param('sessionId') sessionId: string, @Body() input: unknown) {
+    const { id } = await this.auth.user(req, true);
+    return this.conversation.updateSession(id, sessionId, input);
+  }
+
+  @Post('conversations/:sessionId/resume')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async resumeConversation(@Req() req: Request, @Param('sessionId') sessionId: string) {
+    const { id } = await this.auth.user(req, true);
+    return this.conversation.resume(id, sessionId);
+  }
+
+  @Get('conversations/:sessionId/plans')
+  @Header('Cache-Control', 'no-store')
+  async getPlans(@Req() req: Request, @Param('sessionId') sessionId: string, @Query('offset') offset?: string) {
+    const { id } = await this.auth.user(req);
+    return this.conversation.plans(id, sessionId, offset ?? 0);
+  }
+
+  @Post('conversations/:sessionId/plans')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async savePlan(@Req() req: Request, @Param('sessionId') sessionId: string, @Body() input: unknown) {
+    const { id } = await this.auth.user(req, true);
+    return this.conversation.savePlan(id, sessionId, input);
+  }
+
+  @Patch('conversations/:sessionId/plans/:planId')
+  @Header('Cache-Control', 'no-store')
+  async updatePlan(@Req() req: Request, @Param('sessionId') sessionId: string, @Param('planId') planId: string, @Body() input: unknown) {
+    const { id } = await this.auth.user(req, true);
+    return this.conversation.updatePlan(id, sessionId, planId, input);
   }
 
   @Post('conversation')
@@ -43,7 +88,8 @@ export class AiTripController {
   @Header('Cache-Control', 'no-store')
   async sendConversation(@Req() req: Request, @Body() input: unknown) {
     const { id, isAdmin } = await this.auth.user(req, true);
-    return this.conversation.send(id, input, () => this.reserveChat(id, isAdmin));
+    const result = await this.conversation.sendMessage(id, input, () => this.reserveChat(id, isAdmin));
+    return { ...result.turn, sessionId: result.sessionId };
   }
 
   @Delete('conversation')

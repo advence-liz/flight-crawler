@@ -4,6 +4,24 @@ import { TripAiBudget } from './trip-ai-budget';
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { tripTelemetry, TripTelemetry } from './trip-telemetry';
 
+it('budgets tool-free compression and does not send an empty tools array to DeepSeek', async () => {
+  const env = process.env;
+  const usage = { prompt_tokens: 100, completion_tokens: 20 };
+  process.env = { ...env, SITE_AUTH_ENABLED: 'true', TRIP_AI_ENABLED: 'true', DEEPSEEK_API_KEY: 'fixture',
+    DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_BASE_URL: 'https://api.deepseek.com', TRIP_AI_BUDGET_DATABASE_URL: 'fixture' };
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ id: 'summary', model: 'deepseek-flash', usage,
+    choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '合成摘要' } }] }));
+  const receipts: unknown[] = [];
+  const run = jest.fn(async (_db, _channel, send, getUsage) => { const result = await send(); receipts.push(getUsage(result)); return result; });
+  try {
+    const model = new DeepSeekTripModel({ run } as unknown as TripAiBudget);
+    expect((await model.invokeChat([new HumanMessage('压缩合成数据')], [], AbortSignal.timeout(5000))).text).toBe('合成摘要');
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).not.toHaveProperty('tools');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(receipts).toEqual([usage]);
+  } finally { process.env = env; fetch.mockRestore(); }
+});
+
 it('budgets each LangChain attempt separately and preserves raw DeepSeek usage on success', async () => {
   const env = process.env;
   const usage = { prompt_tokens: 10, prompt_cache_hit_tokens: 5, prompt_cache_miss_tokens: 5, completion_tokens: 2 };
