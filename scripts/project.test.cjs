@@ -7,6 +7,12 @@ const { createServer } = require('node:net');
 const { assertRuntime, safeEnv, parsePorts, checkKnowledge, parseInstruction, databaseReady } = require('./project.cjs');
 const root = resolve(__dirname, '..');
 
+test('business CLI entry and its safety contracts are registered', () => {
+  const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.flight, 'node scripts/flight.cjs');
+  for (const file of ['scripts/flight.test.cjs', 'scripts/flight-login.test.cjs']) assert(pkg.scripts['test:contracts'].includes(file));
+});
+
 test('requires the same supported runtime as CI and both packages', () => {
   assertRuntime('24.22.1');
   for (const version of ['18.20.0', '20.19.0', '22.0.0', '25.0.0']) assert.throws(() => assertRuntime(version), /Node.js 24/);
@@ -16,6 +22,14 @@ test('requires the same supported runtime as CI and both packages', () => {
     assert.equal(readFileSync(resolve(root, directory, '.npmrc'), 'utf8').trim(), 'engine-strict=true');
   }
   assert.equal(readFileSync(resolve(root, '.nvmrc'), 'utf8').trim(), '24');
+});
+
+test('production uses the same backend build entry as isolated regression', () => {
+  const production = readFileSync(resolve(root, 'render-build.sh'), 'utf8');
+  assert.match(production, /^npm run build\s*$/m);
+  assert.doesNotMatch(production, /tsconfig\.prod\.json|npx nest build/);
+  const regression = readFileSync(resolve(root, 'frontend/scripts/run-isolated-regression.cjs'), 'utf8');
+  assert(regression.includes("['npm', '--prefix', 'backend', 'run', 'build']"));
 });
 
 test('server subprocess environments exclude production, model, Node injection and database settings', () => {

@@ -6,6 +6,8 @@ const { APIError, createAuthMiddleware } = require('better-auth/api');
 const { getMigrations } = require('better-auth/db/migration');
 const { fromNodeHeaders, toNodeHandler } = require('better-auth/node');
 const { emailOTP } = require('better-auth/plugins/email-otp');
+const { deviceAuthorization } = require('better-auth/plugins/device-authorization');
+const { bearer } = require('better-auth/plugins/bearer');
 
 function buildSiteAuth(config, access) {
   const { origin, secret, databaseUrl, github, google, mail } = config;
@@ -17,7 +19,14 @@ function buildSiteAuth(config, access) {
   const auth = betterAuth({
     baseURL: origin, basePath: '/api/auth', secret, database: pool, trustedOrigins: [origin],
     appName: '随心飞', telemetry: { enabled: false }, logger: { disabled: true },
-    session: { expiresIn: 7 * 86400, updateAge: 86400, cookieCache: { enabled: false } },
+    session: { expiresIn: 7 * 86400, updateAge: 86400, cookieCache: { enabled: false },
+      additionalFields: { cliSession: { type: 'boolean', defaultValue: false, input: false } } },
+    databaseHooks: { session: { create: { before: async (session, ctx) => {
+      if (ctx?.path !== '/device/token') return;
+      const user = await ctx.context.internalAdapter.findUserById(session.userId);
+      if (!user?.emailVerified || !(await access.siteUser(user))?.active) throw new APIError('FORBIDDEN', { message: 'Account unavailable' });
+      return { data: { ...session, cliSession: true, expiresAt: new Date(Date.now() + 3600000) } };
+    } } } },
     rateLimit: { enabled: true, window: 60, max: 60, storage: 'database', customRules: { '/sign-in/social': { window: 60, max: 12 } } },
     advanced: { cookiePrefix: 'flight-site', useSecureCookies: origin.startsWith('https:') },
     onAPIError: { errorURL: `${origin}/?login=error#/account` },
@@ -31,6 +40,9 @@ function buildSiteAuth(config, access) {
     } },
     hooks: {
       before: createAuthMiddleware(async ctx => {
+        if (ctx.path === '/device/code' && (ctx.body?.user_id !== undefined || ctx.body?.scope !== undefined)) {
+          throw new APIError('BAD_REQUEST', { message: 'Only browser-approved account authorization is supported' });
+        }
         if (!['/email-otp/send-verification-otp', '/sign-in/email-otp'].includes(ctx.path)) return;
         const sending = ctx.path === '/email-otp/send-verification-otp';
         const email = ctx.body?.email;
@@ -49,9 +61,13 @@ function buildSiteAuth(config, access) {
         if (ctx.path === '/sign-in/email-otp' && ctx.context.newSession) return ctx.json({ ok: true });
       }),
     },
-    plugins: mail ? [emailOTP({ expiresIn: 300, allowedAttempts: 3, storeOTP: { hash: hashOtp },
+    plugins: [deviceAuthorization({ expiresIn: '10m', interval: '5s', verificationUri: `${origin}/#/cli-authorize`,
+      validateClient: clientId => clientId === 'flight-cli' }),
+    // The stock after hook exposes website HttpOnly tokens through set-auth-token.
+    { id: 'cli-bearer', hooks: { before: bearer().hooks.before } },
+    ...(mail ? [emailOTP({ expiresIn: 300, allowedAttempts: 3, storeOTP: { hash: hashOtp },
       async sendVerificationOTP({ email, otp }) { await mail(email, otp); },
-    })] : [],
+    })] : [])],
   });
   let migration;
   async function ready() {
@@ -68,21 +84,40 @@ function buildSiteAuth(config, access) {
   }
   const nodeHandler = toNodeHandler(auth);
   const routes = new Set(['/email-otp/send-verification-otp', '/sign-in/email-otp', '/sign-in/social', '/sign-out']);
+  async function session(headers) {
+    const cli = headers.authorization !== undefined;
+    if (cli ? (headers.cookie || headers.origin || !/^Bearer [A-Za-z0-9_-]{16,256}$/.test(headers.authorization))
+      : !headers.cookie?.includes('flight-site.session_token=')) return null;
+    await ready();
+    const result = await auth.api.getSession({ headers: fromNodeHeaders(headers), query: { disableRefresh: true } });
+    return result?.user?.emailVerified && Boolean(result.session.cliSession) === cli
+      ? { id: result.user.id, name: result.user.name, email: result.user.email } : null;
+  }
   return {
     async handle(req, res) {
       const path = req.path.slice('/api/auth'.length);
       const provider = path === '/callback/github' ? github : path === '/callback/google' ? google : undefined;
-      if (!(req.method === 'GET' && provider) && !(req.method === 'POST' && routes.has(path) && req.headers.origin === origin)) {
+      const devicePublic = req.method === 'POST' && ['/device/code', '/device/token'].includes(path);
+      const deviceBrowser = (req.method === 'GET' && path === '/device') || (req.method === 'POST' && ['/device/approve', '/device/deny'].includes(path));
+      if (req.headers.authorization || (devicePublic && (req.headers.cookie || req.headers.origin))) {
+        return res.status(403).json({ message: 'Invalid authorization channel' });
+      }
+      if (deviceBrowser) {
+        if ((req.method !== 'GET' && req.headers.origin !== origin) || (req.headers.origin && req.headers.origin !== origin)) return res.status(403).json({ message: 'Invalid origin' });
+        const user = await session(req.headers);
+        if (!user || !(await access.siteUser(user))?.active) return res.status(403).json({ message: 'Sign in with an active verified account' });
+      }
+      if (!devicePublic && !deviceBrowser && !(req.method === 'GET' && provider) && !(req.method === 'POST' && routes.has(path) && req.headers.origin === origin)) {
         return res.status(404).json({ message: 'Unavailable' });
       }
       await ready();
       return nodeHandler(req, res);
     },
-    async session(headers) {
-      if (!headers.cookie?.includes('flight-site.session_token=')) return null;
-      await ready();
-      const result = await auth.api.getSession({ headers: fromNodeHeaders(headers), query: { disableRefresh: true } });
-      return result?.user?.emailVerified ? { id: result.user.id, name: result.user.name, email: result.user.email } : null;
+    session,
+    async revokeCli(headers) {
+      if (!headers.authorization || !await session(headers)) return false;
+      await auth.api.signOut({ headers: fromNodeHeaders(headers) });
+      return true;
     },
     close: () => pool.end(),
   };

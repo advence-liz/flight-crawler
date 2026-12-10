@@ -122,7 +122,7 @@ export default function TripAgent() {
     },
   });
   const pending = status === 'submitted' || status === 'streaming';
-  const busy = pending || loading || working || earlierLoading || sessionsLoading;
+  const busy = pending || loading || working || earlierLoading;
   const archived = session?.archived === true;
   const selectedPlan = plans.find(plan => plan.id === planId);
   const planDirty = !!selectedPlan && (planTitle !== selectedPlan.title || planNotes !== selectedPlan.notes);
@@ -373,11 +373,11 @@ export default function TripAgent() {
     <div className={styles.sessionList} aria-label="会话列表">
       {groups.map(group => <section key={group}><h3>{group}</h3>{sessions.filter(item => (item.group || '未分组') === group).map(item =>
         <button key={item.id} type="button" className={item.id === session?.id ? styles.activeSession : undefined} aria-label={`打开会话：${item.title}`} aria-current={item.id === session?.id ? 'page' : undefined}
-          disabled={busy} onClick={() => void openSession(item)}><span>{item.title}</span><small>{timestamp(item.updatedAt)}{item.archived ? ' · 已归档' : ''}</small></button>)}</section>)}
+          disabled={busy || sessionsLoading} onClick={() => void openSession(item)}><span>{item.title}</span><small>{timestamp(item.updatedAt)}{item.archived ? ' · 已归档' : ''}</small></button>)}</section>)}
       {sessionsLoading && <p role="status">正在加载会话…</p>}
       {!sessionsLoading && !sessionsError && !sessions.length && <p className={styles.muted}>{query || groupFilter ? '没有匹配的会话，试试其他关键词。' : sessionState === 'archived' ? '还没有归档会话。' : '开始一次规划，完成的对话会保存在这里。'}</p>}
-      {sessionsError && <Alert type="error" message={sessionsError} action={<Button size="small" disabled={busy} onClick={() => void loadSessions()}>重试</Button>} />}
-      {nextOffset !== null && <Button block disabled={busy} onClick={() => void loadSessions(nextOffset)}>更多历史会话</Button>}
+      {sessionsError && <Alert type="error" message={sessionsError} action={<Button size="small" disabled={busy || sessionsLoading} onClick={() => void loadSessions()}>重试</Button>} />}
+      {nextOffset !== null && <Button block disabled={busy || sessionsLoading} onClick={() => void loadSessions(nextOffset)}>更多历史会话</Button>}
     </div><p className={styles.sidebarFoot}>会话与行程按账号保存<br />新对话不会删除旧记录</p>
   </div>;
 

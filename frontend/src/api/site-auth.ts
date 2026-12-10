@@ -26,6 +26,10 @@ export const beginSocialLogin = (provider: 'github' | 'google') => {
   return request<{ url: string }>('/auth/sign-in/social', 'POST', { provider, callbackURL: `${home}#/account`, errorCallbackURL: `${home}?login=error#/account` });
 };
 export const signOutSite = () => request('/auth/sign-out', 'POST', {});
+export const reviewCliAuthorization = (code: string, signal: AbortSignal) =>
+  request<{ client_id: string; user_code: string; status: string }>(`/auth/device?user_code=${encodeURIComponent(code)}`, 'GET', undefined, 15000, signal);
+export const decideCliAuthorization = (code: string, approve: boolean) =>
+  request(`/auth/device/${approve ? 'approve' : 'deny'}`, 'POST', { userCode: code });
 export const issueOwnMcpToken = () => request<{ token: string }>('/account/mcp/token', 'POST', {});
 export const revokeOwnMcpToken = () => request<void>('/account/mcp/token', 'DELETE');
 export type TripConversationTurn = { message: { id: string; text: string }; reply: TripAgentReply };

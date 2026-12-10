@@ -12,8 +12,7 @@ cd backend
 npm install --omit=optional
 
 echo "▶ 构建后端..."
-# 使用 tsconfig.prod.json（关闭 noImplicitAny，兼容 puppeteer any 类型）
-npx nest build --tsc -p tsconfig.prod.json
+npm run build
 
 echo "▶ 拉取 data 分支最新数据库（GitHub Actions 每日爬取产出）..."
 # 改用 git clone 而不是 raw.githubusercontent.com：raw 内容走 CDN 缓存

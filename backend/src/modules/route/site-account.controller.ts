@@ -18,6 +18,11 @@ export class SiteAccountController {
     return { name, email, hasToken, isAdmin, mcpEnabled: process.env.FLIGHT_MCP_ENABLED === 'true' };
   }
 
+  @Delete('cli-session')
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  async revokeCli(@Req() req: Request) { await this.auth.revokeCli(req); }
+
   @Post('mcp/token')
   @Header('Cache-Control', 'no-store')
   async issue(@Req() req: Request) {
