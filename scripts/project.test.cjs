@@ -24,6 +24,14 @@ test('requires the same supported runtime as CI and both packages', () => {
   assert.equal(readFileSync(resolve(root, '.nvmrc'), 'utf8').trim(), '24');
 });
 
+test('production uses the same backend build entry as isolated regression', () => {
+  const production = readFileSync(resolve(root, 'render-build.sh'), 'utf8');
+  assert.match(production, /^npm run build\s*$/m);
+  assert.doesNotMatch(production, /tsconfig\.prod\.json|npx nest build/);
+  const regression = readFileSync(resolve(root, 'frontend/scripts/run-isolated-regression.cjs'), 'utf8');
+  assert(regression.includes("['npm', '--prefix', 'backend', 'run', 'build']"));
+});
+
 test('server subprocess environments exclude production, model, Node injection and database settings', () => {
   const input = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'LANG', 'NODE_OPTIONS', 'NODE_PATH', 'DB_DATABASE',
     'DEEPSEEK_API_KEY', 'FLIGHT_MCP_QUOTA_DATABASE_URL', 'TRIP_AI_ENABLED', 'SITE_AUTH_SECRET', 'GITHUB_TOKEN',
