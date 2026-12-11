@@ -53,6 +53,10 @@ for (const mobile of [false, true]) {
       assert.ok(footer, `${route}: the shared layout must have a footer`);
       assert.match(footer, /友情链接/);
       assert.match(footer, /<a\b[^>]*href="https:\/\/moyu-calendar\.onrender\.com\/"[^>]*>摸鱼日历<\/a>/);
+      const githubLink = footer.match(/<a\b[^>]*href="https:\/\/github\.com\/advence-liz\/flight-crawler"[^>]*>GitHub · 给个 Star<\/a>/)?.[0];
+      assert.ok(githubLink, `${route}: the footer must link to the public GitHub repository`);
+      assert.match(githubLink, /target="_blank"/);
+      assert.match(githubLink, /rel="noopener noreferrer"/);
       assert.match(footer, /target="_blank"/);
       assert.match(footer, /rel="noopener noreferrer"/);
     }

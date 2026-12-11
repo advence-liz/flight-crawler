@@ -90,6 +90,7 @@ function Layout() {
       <Footer className={styles.friendLinks}>
         <span>友情链接</span>
         <a href="https://moyu-calendar.onrender.com/" target="_blank" rel="noopener noreferrer">摸鱼日历</a>
+        <a href="https://github.com/advence-liz/flight-crawler" target="_blank" rel="noopener noreferrer">GitHub · 给个 Star</a>
       </Footer>
     </AntLayout>
   );
