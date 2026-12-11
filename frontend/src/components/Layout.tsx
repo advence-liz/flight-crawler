@@ -6,7 +6,7 @@ import { getAiTripStatus } from '@/api/ai-trip';
 import { useSiteSession } from '@/hooks/useSiteSession';
 import styles from './Layout.module.css';
 
-const { Header, Content } = AntLayout;
+const { Header, Content, Footer } = AntLayout;
 const { useBreakpoint } = Grid;
 
 function Layout() {
@@ -87,6 +87,11 @@ function Layout() {
         style={{ padding: isMobile ? '16px' : '24px', background: '#f0f2f5' }}>
         <Outlet context={{ accountSession, tripAgentEnabled }} />
       </Content>
+      <Footer className={styles.friendLinks}>
+        <span>友情链接</span>
+        <a href="https://moyu-calendar.onrender.com/" target="_blank" rel="noopener noreferrer">摸鱼日历</a>
+        <a href="https://github.com/advence-liz/flight-crawler" target="_blank" rel="noopener noreferrer">GitHub · 给个 Star</a>
+      </Footer>
     </AntLayout>
   );
 }
