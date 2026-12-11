@@ -49,6 +49,16 @@ for (const mobile of [false, true]) {
     for (const route of ['/', '/destination', '/route-planner', '/guide']) {
       pathname = route;
       const html = renderToStaticMarkup(React.createElement(Layout));
+      const prominentLinks = html.match(/<nav\b[^>]*aria-label="友情链接"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+      assert.ok(prominentLinks, `${route}: friend links must also appear below the header`);
+      assert.ok(html.indexOf('</header>') < html.indexOf('<nav'));
+      assert.ok(html.indexOf('</nav>') < html.indexOf('<main'));
+      assert.match(prominentLinks, /href="https:\/\/moyu-calendar\.onrender\.com\/"/);
+      assert.match(prominentLinks, /href="https:\/\/github\.com\/advence-liz\/flight-crawler"/);
+      assert.match(prominentLinks, /摸鱼日历/);
+      assert.match(prominentLinks, /GitHub · 给个 Star/);
+      assert.equal((prominentLinks.match(/target="_blank"/g) || []).length, 2);
+      assert.equal((prominentLinks.match(/rel="noopener noreferrer"/g) || []).length, 2);
       const footer = html.match(/<footer\b[^>]*>([\s\S]*?)<\/footer>/)?.[1];
       assert.ok(footer, `${route}: the shared layout must have a footer`);
       assert.match(footer, /友情链接/);
