@@ -59,7 +59,7 @@ function Layout() {
   const currentPath = location.pathname === '/' ? '/destination' : location.pathname;
 
   return (
-    <AntLayout style={{ minHeight: '100vh' }}>
+    <AntLayout style={{ minHeight: '100vh', ...(currentPath === '/trip-agent' ? { height: '100dvh' } : {}) }}>
       <Header style={{ display: 'flex', alignItems: 'center', padding: isMobile ? '0 16px' : '0 50px' }}>
         <Link to="/guide" aria-label="随心飞分析工具：使用指南" style={{
           display: 'flex', alignItems: 'center', gap: isMobile ? 16 : 8, color: 'white',

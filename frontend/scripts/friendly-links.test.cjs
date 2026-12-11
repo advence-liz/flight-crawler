@@ -46,7 +46,7 @@ const Layout = compiled.exports.default;
 for (const mobile of [false, true]) {
   test(`friend link is available across public routes on ${mobile ? 'mobile' : 'desktop'}`, () => {
     desktop = !mobile;
-    for (const route of ['/', '/destination', '/route-planner', '/guide']) {
+    for (const route of ['/', '/destination', '/route-planner', '/guide', '/trip-agent']) {
       pathname = route;
       const html = renderToStaticMarkup(React.createElement(Layout));
       const prominentLinks = html.match(/<nav\b[^>]*aria-label="友情链接"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
