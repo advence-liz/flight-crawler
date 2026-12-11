@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Layout as AntLayout, Menu, Drawer, Button, Grid } from 'antd';
 import { Link, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { CompassOutlined, AimOutlined, DatabaseOutlined, UnorderedListOutlined, EnvironmentOutlined, GlobalOutlined, HddOutlined, MenuOutlined, FieldTimeOutlined, BookOutlined, TeamOutlined, UserOutlined, SettingOutlined } from '@ant-design/icons';
+import { CompassOutlined, AimOutlined, DatabaseOutlined, UnorderedListOutlined, EnvironmentOutlined, GlobalOutlined, HddOutlined, MenuOutlined, FieldTimeOutlined, BookOutlined, TeamOutlined, UserOutlined, SettingOutlined, CalendarOutlined, GithubOutlined } from '@ant-design/icons';
 import { getAiTripStatus } from '@/api/ai-trip';
 import { useSiteSession } from '@/hooks/useSiteSession';
 import styles from './Layout.module.css';
 
 const { Header, Content, Footer } = AntLayout;
 const { useBreakpoint } = Grid;
+const friendLinks = [
+  { href: 'https://moyu-calendar.onrender.com/', label: '摸鱼日历', icon: <CalendarOutlined aria-hidden="true" /> },
+  { href: 'https://github.com/advence-liz/flight-crawler', label: 'GitHub · 给个 Star', icon: <GithubOutlined aria-hidden="true" /> },
+];
 
 function Layout() {
   const navigate = useNavigate();
@@ -55,7 +59,7 @@ function Layout() {
   const currentPath = location.pathname === '/' ? '/destination' : location.pathname;
 
   return (
-    <AntLayout style={{ minHeight: '100vh' }}>
+    <AntLayout style={{ minHeight: '100vh', ...(currentPath === '/trip-agent' ? { height: '100dvh' } : {}) }}>
       <Header style={{ display: 'flex', alignItems: 'center', padding: isMobile ? '0 16px' : '0 50px' }}>
         <Link to="/guide" aria-label="随心飞分析工具：使用指南" style={{
           display: 'flex', alignItems: 'center', gap: isMobile ? 16 : 8, color: 'white',
@@ -83,14 +87,25 @@ function Layout() {
           </>
         )}
       </Header>
+      <nav aria-label="友情链接" className={styles.friendLinksBanner}>
+        <span className={styles.friendLinksTitle}>友情链接</span>
+        <div className={styles.friendLinksActions}>
+          {friendLinks.map(({ href, label, icon }) => (
+            <a key={href} href={href} target="_blank" rel="noopener noreferrer">
+              {icon}{label}
+            </a>
+          ))}
+        </div>
+      </nav>
       <Content className={currentPath === '/trip-agent' ? styles.workbenchContent : undefined}
         style={{ padding: isMobile ? '16px' : '24px', background: '#f0f2f5' }}>
         <Outlet context={{ accountSession, tripAgentEnabled }} />
       </Content>
       <Footer className={styles.friendLinks}>
         <span>友情链接</span>
-        <a href="https://moyu-calendar.onrender.com/" target="_blank" rel="noopener noreferrer">摸鱼日历</a>
-        <a href="https://github.com/advence-liz/flight-crawler" target="_blank" rel="noopener noreferrer">GitHub · 给个 Star</a>
+        {friendLinks.map(({ href, label }) => (
+          <a key={href} href={href} target="_blank" rel="noopener noreferrer">{label}</a>
+        ))}
       </Footer>
     </AntLayout>
   );
