@@ -1,0 +1,15 @@
+.page { max-width: 1000px; margin-inline: auto; min-width: 0; }
+.page h1 { margin: 0 0 8px; }
+.page h2 { font-size: 19px; margin: 0 0 12px; }
+.filters { margin-block: 8px 20px; }
+.total { font-variant-numeric: tabular-nums; line-height: 1.8; }
+.total strong { white-space: nowrap; }
+.page section { margin-block: 24px; min-width: 0; }
+.page section > p, .note { color: rgba(0, 0, 0, .65); }
+.note { margin-top: 28px; line-height: 1.8; }
+.page :global(.ant-table-wrapper) { max-width: 100%; }
+@media (max-width: 480px) {
+  .filters { width: 100%; }
+  .filters > :global(.ant-space-item:first-child) { min-width: 0; max-width: 100%; }
+  .page :global(.ant-picker-range) { width: 100%; max-width: 100%; }
+}

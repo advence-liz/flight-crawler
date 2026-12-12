@@ -214,5 +214,10 @@ export default function UsageGuide() {
       { key: 'website', label: <><CompassOutlined />在本站使用</>, children: <WebsiteGuide /> },
       { key: 'mcp', label: <><CodeOutlined />接入自己的 AI</>, children: <McpGuide /> },
     ]} />
+    <details>
+      <summary>网站访问统计与隐私</summary>
+      <p>本站自建轻量访问统计，用于了解页面浏览次数和独立浏览器数量，不向第三方统计服务上报。浏览器会保存随机访客标识；清除站点存储后会生成新标识。</p>
+      <p>上报内容仅包含随机标识、页面路径和外部来源域名，不包含姓名、邮箱、手机号、IP、查询参数或对话内容。访问记录保留 90 天，仅管理员可查看汇总。启用浏览器 Do Not Track 后不再上报。</p>
+    </details>
   </article>;
 }

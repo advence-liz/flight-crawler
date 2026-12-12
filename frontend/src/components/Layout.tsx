@@ -5,6 +5,7 @@ import { CompassOutlined, AimOutlined, DatabaseOutlined, UnorderedListOutlined, 
 import { getAiTripStatus } from '@/api/ai-trip';
 import { useSiteSession } from '@/hooks/useSiteSession';
 import TripAgentHost from './TripAgentHost';
+import PageviewTracker from './PageviewTracker';
 import styles from './Layout.module.css';
 
 const { Header, Content, Footer } = AntLayout;
@@ -50,6 +51,7 @@ function Layout() {
     { key: '/guide', icon: <BookOutlined />, label: '使用指南' },
     { key: '/trip-lab', icon: <AimOutlined />, label: '行程对照实验', signedInOnly: true },
     { key: '/ai-settings', icon: <SettingOutlined />, label: 'AI 设置', adminOnly: true },
+    { key: '/analytics', icon: <UnorderedListOutlined />, label: '访问统计', adminOnly: true },
     { key: '/user-management', icon: <TeamOutlined />, label: '用户管理', adminOnly: true },
     { key: '/flight-management', icon: <UnorderedListOutlined />, label: '航班管理', adminOnly: true },
     { key: '/airport-management', icon: <EnvironmentOutlined />, label: '机场管理', adminOnly: true },
@@ -72,6 +74,7 @@ function Layout() {
 
   return (
     <AntLayout style={{ minHeight: '100vh', ...(currentPath === '/trip-agent' ? { height: '100dvh' } : {}) }}>
+      <PageviewTracker />
       <Header style={{ display: 'flex', alignItems: 'center', padding: isMobile ? '0 16px' : '0 50px' }}>
         <Link to="/guide" aria-label="随心飞分析工具：使用指南" style={{
           display: 'flex', alignItems: 'center', gap: isMobile ? 16 : 8, color: 'white',
