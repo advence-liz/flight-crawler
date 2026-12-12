@@ -12,6 +12,8 @@ import {
 import { restoreTripMessages, tripChatTransport, tripMessageText, type TripChatUiMessage } from '@/api/trip-chat-transport';
 import type { AiTripResults, TripSearchCriteria } from '@/api/ai-trip';
 import { formatFlightTime } from '@/utils/datetime';
+import TripMarkdown from './TripMarkdown';
+import TripToolActivity from './TripToolActivity';
 import styles from './TripAgent.module.css';
 
 const starters = ['上海出发，找个不用请假的周末，直飞往返。', '北京出发，666 卡，周五下班走、周日回，有哪些选择？'];
@@ -367,9 +369,12 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     finally { if (mounted.current) setWorking(false); }
   }
 
+  const sessionActions = session && <div className={styles.sessionActions}><Button size="small" disabled={busy} onClick={() => { setNewTitle(session.title); setRenaming(true); }}>重命名</Button><Button size="small" disabled={busy} onClick={() => void editSession({ archived: !archived })}>{archived ? '恢复会话' : '归档会话'}</Button></div>;
+  const groupEditor = session && <div className={styles.groupEditor}><label htmlFor="trip-session-group">分组</label><input id="trip-session-group" aria-label="会话分组" placeholder="未分组" maxLength={40} value={newGroup} disabled={busy} onChange={event => setNewGroup(event.target.value)} /><Button size="small" disabled={busy || newGroup.trim() === session.group} onClick={() => void editSession({ group: newGroup.trim() })}>保存分组</Button></div>;
   const groups = [...new Set(sessions.map(item => item.group || '未分组'))];
   const sidebar = <div className={styles.sidebar} data-testid="session-sidebar">
     <div className={styles.sidebarHeading}><h2>我的会话</h2><Button type="primary" icon={<PlusOutlined />} onClick={() => void newConversation()} disabled={busy}>新对话</Button></div>
+    {floating && <section className={styles.drawerManagement} aria-label="当前会话管理"><strong>{session?.title ?? '新对话'}</strong>{sessionActions}<Button size="small" disabled={busy} onClick={refreshConversation}>重新加载对话</Button>{groupEditor}</section>}
     <label className={styles.search}><HistoryOutlined /><input aria-label="搜索会话" placeholder="搜索会话或分组" maxLength={80} value={query} disabled={pending || working} onChange={event => setQuery(event.target.value)} /></label>
     <div className={styles.filters}><select aria-label="会话状态" value={sessionState} disabled={pending || working} onChange={event => setSessionState(event.target.value)}>
       <option value="active">进行中</option><option value="archived">已归档</option><option value="all">全部会话</option>
@@ -433,17 +438,24 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     <main className={styles.conversation} data-testid="conversation-pane">
       <header className={styles.conversationHeading}>
         <div className={styles.mobileControls}><Button icon={<HistoryOutlined />} aria-label="会话列表" onClick={() => setMobileSessions(true)}>会话</Button><Button icon={<FolderOpenOutlined />} aria-label="行程面板" onClick={() => setMobilePlan(true)}>行程</Button></div>
-        <div className={styles.headingText}><span className={styles.agentLabel}><AimOutlined />行程助手</span><h1>{session?.title ?? '新的出发计划'}</h1><p>{archived ? '已归档 · 历史会话只读' : '查航班、比较选择，把想法变成可以继续完善的行程'}</p></div>
-        {session && <div className={styles.sessionActions}><Button size="small" disabled={busy} onClick={() => { setNewTitle(session.title); setRenaming(true); }}>重命名</Button><Button size="small" disabled={busy} onClick={() => void editSession({ archived: !archived })}>{archived ? '恢复会话' : '归档会话'}</Button></div>}
-        <Button className={styles.refreshConversation} size="small" disabled={busy} onClick={refreshConversation}>重新加载对话</Button>
-        {!floating && <Button size="small" aria-label="收起为浮动窗" onClick={onMinimize}>浮动窗</Button>}
+        {floating ? <span className={styles.floatingContext} title={session?.title}>{session?.title ?? '新的出发计划'}{archived && ' · 只读'}</span> : <>
+          <div className={styles.headingText}><span className={styles.agentLabel}><AimOutlined />行程助手</span><h1>{session?.title ?? '新的出发计划'}</h1><p>{archived ? '已归档 · 历史会话只读' : '查航班、比较选择，把想法变成可以继续完善的行程'}</p></div>
+          {sessionActions}
+          <Button className={styles.refreshConversation} size="small" disabled={busy} onClick={refreshConversation}>重新加载对话</Button>
+          <Button size="small" aria-label="收起为浮动窗" onClick={onMinimize}>浮动窗</Button>
+        </>}
       </header>
-      {session && <div className={styles.groupEditor}><label htmlFor="trip-session-group">分组</label><input id="trip-session-group" aria-label="会话分组" placeholder="未分组" maxLength={40} value={newGroup} disabled={busy} onChange={event => setNewGroup(event.target.value)} /><Button size="small" disabled={busy || newGroup.trim() === session.group} onClick={() => void editSession({ group: newGroup.trim() })}>保存分组</Button></div>}
+      {!floating && groupEditor}
       <div ref={history} className={styles.history} role="log" aria-label="行程助手对话" aria-live="polite">
         {!loading && !historyError && !messages.length && <div className={styles.welcome}><div className={styles.departureMark}><AimOutlined /></div><h2>下一次，飞去哪里？</h2><p>告诉我从哪儿出发、什么时候有空。<br />我会直接查随心飞航班，你可以接着调整条件。</p><div className={styles.starters}>{starters.map(prompt => <button key={prompt} type="button" disabled={busy || !tripAgentEnabled} onClick={() => void send(prompt)}>{prompt}<ArrowRightOutlined /></button>)}</div></div>}
         {hasMore && <Button block size="small" disabled={busy} loading={earlierLoading} onClick={() => void loadEarlier()}>加载更早消息</Button>}
         {messages.map(message => <article key={message.id} className={`${styles.turn} ${message.role === 'user' ? styles.userTurn : ''}`}>
-          <div className={styles.messageRole}>{message.role === 'user' ? '你' : <><AimOutlined />行程助手</>}</div><div className={styles.messageText}>{tripMessageText(message)}</div>
+          <div className={styles.messageRole}>{message.role === 'user' ? '你' : <><AimOutlined />行程助手</>}</div>
+          {message.role === 'user' ? <div className={styles.messageText}>{tripMessageText(message)}</div> : <>
+            <span className={styles.answerState} data-testid="trip-answer-state">{message.parts.some(part => part.type === 'data-flight-search') ? '最终回答 · 对话已保存' : pending && message.id === messages[messages.length - 1]?.id ? '生成中 · 部分输出，以最终回答为准' : '未确认完成 · 请重新加载对话核对'}</span>
+            <TripMarkdown text={tripMessageText(message)} partial={!message.parts.some(part => part.type === 'data-flight-search')} />
+            {message.parts.map((part, index) => part.type === 'data-trip-process' && <TripToolActivity key={index} steps={part.data.steps} complete={message.parts.some(item => item.type === 'data-flight-search')} />)}
+          </>}
           {message.parts.map((part, index) => part.type === 'data-flight-search' && (part.data.results || part.data.criteria || !!part.data.unverifiedConstraints?.length) && <div className={styles.toolResult} key={index}>
             {!!part.data.unverifiedConstraints?.length && <Alert type="warning" showIcon message={`尚未核验：${part.data.unverifiedConstraints.join('、')}`} description="这些附加要求未参与航班筛选；候选不代表已满足全部要求。" />}
             {part.data.results && <><p className={styles.searchReceipt}><span />已查询航班快照 · {part.data.results.destinations.length} 个候选</p><FlightOptions results={part.data.results} /></>}
@@ -462,7 +474,8 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
         {archived && <Alert type="info" message="历史会话只读，恢复会话后可继续规划。" />}
         {!tripAgentEnabled && <Alert type="info" message="行程助手当前暂停，仍可查看历史和管理行程草稿。" />}
         <Sender value={draft} onChange={value => setDraft(value.slice(0, 500))} onSubmit={value => void send(value)} disabled={busy || !!historyError || archived || !tripAgentEnabled} placeholder="说说你想怎么飞" autoSize={{ minRows: 2, maxRows: 5 }} />
-        <small>最近 10 条消息用于短期上下文，更早内容自动摘要，完整历史一直保留。消息发送给 DeepSeek；观测开启时脱敏信息发送至 Langfuse Japan，自动脱敏可能遗漏，请勿填写敏感信息。</small>
+        <small>消息发送给 DeepSeek；请勿填写敏感信息。</small>
+        <details className={styles.privacyDetails}><summary>上下文与隐私说明</summary><p>最近 10 条消息用于短期上下文，更早内容自动摘要，完整历史一直保留。观测开启时脱敏信息发送至 Langfuse Japan，自动脱敏可能遗漏，请勿填写敏感信息。</p></details>
       </div>
     </main>
     {!mobile && <div className={styles.desktopPlan}>{planPanel}</div>}

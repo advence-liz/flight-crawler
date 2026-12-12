@@ -1,4 +1,5 @@
 import type { Response } from 'express';
+import type { TripStreamEnvelope } from './trip-stream-journal';
 import type { ConversationTurn } from './trip-conversation-history';
 
 export type TripStreamEvent =
@@ -27,11 +28,13 @@ export class TripSseWriter {
     response.on('close', this.onClose);
     response.on('error', this.onClose);
     response.on('drain', this.onDrain);
-    this.deadline = setTimeout(() => this.detach(true), 70_000);
+    this.deadline = setTimeout(() => this.detach(true), 60_000);
     this.deadline.unref();
   }
 
-  readonly emit: TripStreamObserver = event => {
+  get disconnected() { return this.closed; }
+
+  readonly emit = (event: TripStreamEvent | TripStreamEnvelope | { code: string; message: string }) => {
     if (this.closed || this.ending) return;
     const frame = `data: ${JSON.stringify(event)}\n\n`;
     const size = Buffer.byteLength(frame);

@@ -12,7 +12,7 @@ const compiled = { exports: {} };
 runInNewContext(ts.transpileModule(readFileSync(resolve(__dirname, '../src/api/trip-chat-transport.ts'), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { module: compiled, exports: compiled.exports, require: () => ({}),
-  ReadableStream, TextDecoder, AbortSignal, fetch, Error, JSON, setTimeout, clearTimeout });
+  ReadableStream, TextDecoder, AbortController, AbortSignal, URLSearchParams, fetch, Error, JSON, setTimeout, clearTimeout });
 const { createTripChatTransport, tripMessageText } = compiled.exports;
 const message = { id: 'request-1', role: 'user', metadata: { sessionId: null }, parts: [{ type: 'text', text: '查询航班' }] };
 const final = { sessionId: 'session-1', message: { id: 'request-1', text: '查询航班' }, reply: { text: '最终回答', unverifiedConstraints: [] } };
@@ -81,6 +81,12 @@ test('user stop does not trigger recovery', async () => {
   await assert.rejects(collect(createTripChatTransport({ fetch: async () => { abort.abort(); throw abort.signal.reason; }, send: async () => { sends++; return final; } }), abort.signal));
   assert.equal(sends, 0);
 });
+test('stop before a delayed unsupported response never sends a JSON fallback', async () => {
+  const abort = new AbortController(); let sends = 0;
+  await assert.rejects(collect(createTripChatTransport({ fetch: async () => { abort.abort(); return new Response('{}', { status: 501 }); },
+    send: async () => { sends++; return final; } }), abort.signal));
+  assert.equal(sends, 0);
+});
 test('unknown network failure never automatically starts another model request', async () => {
   let sends = 0;
   await assert.rejects(collect(createTripChatTransport({ fetch: async () => { throw new Error('network'); },
@@ -100,4 +106,56 @@ test('stream uses authenticated same-origin POST and never places text in the UR
     assert.equal(JSON.parse(options.body).id, message.id);
     return fixture([event({ type: 'result', ...final })]).response;
   }, send: async () => { throw new Error('no fallback'); } }));
+});
+const envelope = (id, payload, requestId = message.id) => event({ id, requestId, event: payload });
+test('a newer request aborts old waiting and prevents its late final metadata entering the new turn', async () => {
+  const pending = fixture([event({ type: 'text-delta', delta: '旧输出' })], false);
+  let requests = 0;
+  const transport = createTripChatTransport({ fetch: async () => ++requests === 1 ? pending.response
+    : fixture([event({ type: 'result', ...final })]).response, send: async () => { throw new Error('no fallback'); } });
+  const old = (await transport.sendMessages({ messages: [message] })).getReader();
+  while ((await old.read()).value.type !== 'text-delta') { /* Wait for the actual old partial output. */ }
+  const next = collect(transport);
+  await assert.rejects(old.read(), /请求已切换/); await next;
+  assert.equal(requests, 2);
+});
+test('discarded foreign frames still count toward transport resource bounds', async () => {
+  await assert.rejects(collect(createTripChatTransport({ fetch: async () => fixture([envelope(1, { type: 'start' }, 'foreign').repeat(8193)]).response,
+    send: async () => { throw new Error('no fallback'); } })), /响应过大/);
+});
+test('ordered replay continues from cursor using only authenticated GET and drops duplicates/wrong requests', async () => {
+  const calls = [];
+  const chunks = await collect(createTripChatTransport({ fetch: async (url, options) => {
+    calls.push([url, options]);
+    if (options.method === 'POST') return fixture([envelope(1, { type: 'start', sessionId: final.sessionId }), envelope(2, { type: 'text-delta', delta: '初步' })]).response;
+    assert.equal(url, '/api/routes/ai-trip/conversation/requests/request-1/stream?after=2&sessionId=session-1');
+    assert.equal(options.credentials, 'same-origin'); assert.equal(options.cache, 'no-store');
+    return fixture([envelope(99, { type: 'text-delta', delta: '迟到' }, 'other-request'), envelope(2, { type: 'text-delta', delta: '重复' }), envelope(3, { type: 'result', ...final })]).response;
+  }, send: async () => { throw new Error('must not POST fallback'); } }));
+  assert.equal(calls.length, 2); assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.delta).join(''), '初步');
+  assert.equal(chunks.at(-1).type, 'finish');
+});
+test('sequence gap is recovered from the last contiguous cursor instead of rendering incomplete text', async () => {
+  let gets = 0;
+  const chunks = await collect(createTripChatTransport({ fetch: async (url, options) => {
+    if (options.method === 'POST') return fixture([envelope(1, { type: 'start', sessionId: final.sessionId }), envelope(3, { type: 'text-delta', delta: '丢了前文' })]).response;
+    gets++; assert.match(url, /after=1&sessionId=session-1$/);
+    return fixture([envelope(2, { type: 'progress', stage: 'searching' }), envelope(3, { type: 'result', ...final })]).response;
+  }, send: async () => { throw new Error('no fallback'); } }));
+  assert.equal(gets, 1); assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.delta).join(''), final.reply.text);
+});
+test('expired cursor/storage notice uses completed history only, never another model request', async () => {
+  for (const expired of [true, false]) {
+    let sends = 0;
+    const chunks = await collect(createTripChatTransport({ fetch: async (_, options) => options.method === 'POST'
+      ? fixture([envelope(1, { type: 'start', sessionId: final.sessionId }), ...(expired ? [] : [event({ code: 'STREAM_UNAVAILABLE', message: '回放不可用' })])]).response
+      : new Response(JSON.stringify({ code: 'CURSOR_EXPIRED' }), { status: 410 }),
+      get: async () => ({ sessionId: final.sessionId, turns: [final] }), send: async () => { sends++; return final; } }));
+    assert.equal(sends, 0); assert.equal(chunks.at(-1).type, 'finish');
+  }
+});
+test('completed recovery refuses a different current session even if message ID and text match', async () => {
+  await assert.rejects(collect(createTripChatTransport({ fetch: async (_, options) => options.method === 'POST'
+    ? fixture([envelope(1, { type: 'start', sessionId: 'expected-session' })]).response : new Response('{}', { status: 404 }),
+    get: async () => ({ sessionId: 'another-session', turns: [final] }), send: async () => { throw new Error('no fallback'); } })), /会话已切换/);
 });
