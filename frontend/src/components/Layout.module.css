@@ -1,5 +1,8 @@
 .workbenchContent:global(.ant-layout-content) { padding: 0 !important; min-height: 0; }
 .workbenchContent > :global([data-testid='trip-workbench']) { height: 100%; min-height: 0; }
+.assistantPage { height: 100%; min-height: 0; }
+.assistantPage[hidden] { display: none; }
+.assistantPage > :global([data-testid='trip-workbench']) { height: 100%; min-height: 0; }
 .headerFriendLinks { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: 12px; }
 .headerFriendLinks a {
   display: inline-flex;
