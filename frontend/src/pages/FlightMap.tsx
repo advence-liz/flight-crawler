@@ -23,10 +23,8 @@ import {
   Statistic,
   Radio,
   Grid,
-  Drawer,
-  Descriptions,
 } from 'antd';
-import { SearchOutlined, SwapOutlined, ArrowRightOutlined, NodeIndexOutlined, CalendarOutlined } from '@ant-design/icons';
+import { SearchOutlined, SwapOutlined, ArrowRightOutlined, NodeIndexOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { queryDestinations, getAvailableCities, DestinationResult, discoverTransferDestinations, TransferRoundTripDest, TransferOneWayDest } from '@/api/flight';
 import { getDefaultOrigin, setOriginCookie, getDefaultDateRange } from '@/utils/cookie';
@@ -63,12 +61,11 @@ function FlightMap() {
   const [transferRoundTrip, setTransferRoundTrip] = useState<TransferRoundTripDest[]>([]);
   const [transferOneWay, setTransferOneWay] = useState<TransferOneWayDest[]>([]);
   const [transferLoading, setTransferLoading] = useState(false);
-  const [nodeDrawer, setNodeDrawer] = useState<{ open: boolean; node: any }>({ open: false, node: null });
   // 用 ref 存最新的点击处理逻辑，配合 onEvents 的稳定引用，避免闭包过期又不触发重绑定
   const clickHandlerRef = useRef<(params: any) => void>(() => {});
   // 防止移动端 touch 触发多次 click，300ms 内只响应一次
   const lastClickTimeRef = useRef<number>(0);
-  // onEvents 必须是稳定引用，否则 echarts-for-react 每次 render 都重新绑定，导致 Drawer 一闪而过
+  // 保持 onEvents 引用稳定，避免 echarts-for-react 在每次 render 时反复解绑事件
   const stableOnEvents = useMemo(() => ({
     click: (params: any) => {
       const now = Date.now();
@@ -474,14 +471,12 @@ function FlightMap() {
     return `/route-planner?${p.toString()}`;
   };
 
-  // 每次 render 更新 ref，确保点击时读到最新的 isMobile/origin
+  // 每次 render 更新 ref，确保点击时读到最新的出发地和日期范围
   clickHandlerRef.current = (params: any) => {
-    if (params.dataType !== 'node' || params.data?.id === origin) return;
-    if (isMobile) {
-      setNodeDrawer({ open: true, node: params.data });
-    } else {
-      navigate(buildPlanUrl(params.data.id));
-    }
+    const destination = params.data?.id;
+    if (params.dataType !== 'node' || !destination || destination === origin) return;
+    // 移动端与桌面端一致：点击目的地直接规划，不再先打开详情抽屉。
+    navigate(buildPlanUrl(destination));
   };
 
   return (
@@ -648,7 +643,7 @@ function FlightMap() {
           )}
           <div style={{ padding: '8px 16px', background: '#0f172a', color: '#475569', fontSize: isMobile ? 11 : 12, borderTop: '1px solid #1e293b' }}>
             {isMobile ? (
-              <span>提示：双指缩放 · 点击节点查看详情 · <span style={{ color: GRAPH_COLORS.oneWay }}>点击目的地跳转规划</span></span>
+              <span>提示：双指缩放 · <span style={{ color: GRAPH_COLORS.oneWay }}>点击目的地跳转规划</span></span>
             ) : (
               <span>提示：可拖拽节点调整布局 · 滚轮缩放 · 悬浮节点查看详情 · <span style={{ color: GRAPH_COLORS.oneWay }}>点击目的地节点跳转行程规划</span></span>
             )}
@@ -656,77 +651,6 @@ function FlightMap() {
         </Card>
       )}
 
-      {/* 移动端：节点详情底部抽屉 */}
-      <Drawer
-        open={nodeDrawer.open}
-        onClose={() => setNodeDrawer({ open: false, node: null })}
-        placement="bottom"
-        height="auto"
-        title={nodeDrawer.node ? (
-          <Space>
-            <span style={{ fontSize: 16, fontWeight: 700 }}>{nodeDrawer.node.name}</span>
-            {nodeDrawer.node.nodeType === 'direct' && nodeDrawer.node.hasReturn && <Tag color="success">可往返</Tag>}
-            {nodeDrawer.node.nodeType === 'direct' && !nodeDrawer.node.hasReturn && <Tag color="processing">仅单程</Tag>}
-            {nodeDrawer.node.nodeType === 'transfer' && nodeDrawer.node.isRoundTrip && <Tag color="orange">中转往返</Tag>}
-            {nodeDrawer.node.nodeType === 'transfer' && !nodeDrawer.node.isRoundTrip && <Tag color="default">中转单程</Tag>}
-          </Space>
-        ) : null}
-        styles={{ body: { paddingTop: 12, paddingBottom: 24 } }}
-      >
-        {nodeDrawer.node && (() => {
-          const n = nodeDrawer.node;
-          const isTransfer = n.nodeType === 'transfer';
-          return (
-            <Space direction="vertical" style={{ width: '100%' }} size={16}>
-              <Descriptions column={2} size="small">
-                {!isTransfer && (
-                  <>
-                    <Descriptions.Item label="去程航班">{n.flightCount} 班</Descriptions.Item>
-                    {n.hasReturn && <Descriptions.Item label="返程航班">{n.returnFlightCount} 班</Descriptions.Item>}
-                    {n.availableDates?.length > 0 && (
-                      <Descriptions.Item label="去程日期" span={2}>
-                        <Space size={4} wrap>
-                          <CalendarOutlined style={{ color: GRAPH_COLORS.oneWay }} />
-                          {n.availableDates.slice(0, 5).join('、')}
-                          {n.availableDates.length > 5 && `…共${n.availableDates.length}天`}
-                        </Space>
-                      </Descriptions.Item>
-                    )}
-                    {n.hasReturn && n.returnAvailableDates?.length > 0 && (
-                      <Descriptions.Item label="返程日期" span={2}>
-                        <Space size={4} wrap>
-                          <CalendarOutlined style={{ color: GRAPH_COLORS.roundTrip }} />
-                          {n.returnAvailableDates.slice(0, 5).join('、')}
-                          {n.returnAvailableDates.length > 5 && `…共${n.returnAvailableDates.length}天`}
-                        </Space>
-                      </Descriptions.Item>
-                    )}
-                  </>
-                )}
-                {isTransfer && (
-                  <>
-                    {n.via && <Descriptions.Item label="中转经由" span={2}>{n.via}</Descriptions.Item>}
-                    <Descriptions.Item label="去程方案">{n.outboundCount} 条</Descriptions.Item>
-                    {n.isRoundTrip && <Descriptions.Item label="返程方案">{n.returnCount} 条</Descriptions.Item>}
-                  </>
-                )}
-              </Descriptions>
-              <Button
-                type="primary"
-                block
-                size="large"
-                icon={<SearchOutlined />}
-                onClick={() => {
-                  setNodeDrawer({ open: false, node: null });
-                  navigate(buildPlanUrl(n.id));
-                }}
-              >
-                规划 {origin} → {nodeDrawer.node.name} 行程
-              </Button>
-            </Space>
-          );
-        })()}
-      </Drawer>
     </Space>
   );
 }
