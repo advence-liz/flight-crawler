@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Card, Input, InputNumber, Space, Spin, Switch, Tag, Typography } from 'antd';
 import { getAiSettings, getAiUsage, updateAiBudget, updateAiSettings, SiteRequestError, type AiSettings, type AiUsage } from '@/api/site-auth';
+import TripCostStatistics from '@/components/TripCostStatistics';
 
 export default function AiSettingsPage() {
   const [settings, setSettings] = useState<AiSettings>();
@@ -95,6 +96,7 @@ export default function AiSettingsPage() {
           <p>{usage.date}（北京时间）</p><p>上限 ¥{(usage.limitNanoCny / 1e9).toFixed(2)} · 已计入 ¥{(usage.accountedNanoCny / 1e9).toFixed(4)} · 估算费用 ¥{(usage.estimatedNanoCny / 1e9).toFixed(4)}</p></>
           : usageUnavailable ? '模型账本未配置或暂不可用。' : <Spin size="small" />}
       </Card>
+      <TripCostStatistics />
       <Card title="链路观测" extra={<Switch aria-label="链路观测" checked={settings.tracing}
         disabled={pending || (!settings.credentialsConfigured && !settings.tracing)} onChange={value => void change({ tracing: value })} />}>
         记录脱敏后的对话输入、助手回复和查询条件，以及模型与航班查询的耗时、用量、结果摘要和失败阶段。

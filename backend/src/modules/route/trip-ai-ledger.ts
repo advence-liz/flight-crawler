@@ -6,7 +6,36 @@ import { BUDGET_MODEL, dailyLimitNanoCny, MAX_ATTEMPT_NANO_CNY, TARIFF_VERSION, 
 type Channel = 'chat' | 'interpret';
 type Reservation = { id: string; startedAt: Date };
 const BEIJING_DAY = "(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date";
-type Operation = 'schema' | 'reserve' | 'settle' | 'mark-unknown' | 'summary' | 'set-limit';
+type Operation = 'schema' | 'reserve' | 'settle' | 'mark-unknown' | 'summary' | 'set-limit' | 'question-cost' | 'costs';
+export type QuestionSource = 'user' | 'regression';
+export type QuestionScope = { questionId: string; messageId?: string; userId: string; source: QuestionSource };
+export type QuestionCost = { estimatedNanoCny: number; accountedNanoCny: number; attempts: number; status: 'settled' | 'pending' | 'unknown' };
+export type CostSummary = { questionCount: number; settledQuestionCount: number; unknownQuestionCount: number;
+  pendingQuestionCount: number; totalEstimatedNanoCny: number; totalAccountedNanoCny: number; averageEstimatedNanoCny: number | null };
+const QUESTION_TOTALS = `SELECT question_id, source, user_id, MIN(message_id) AS message_id, MIN(started_at) AS started_at, MIN(budget_day) AS question_day,
+  SUM(COALESCE(estimated_nano_cny, 0)) AS estimated,
+  SUM(CASE WHEN state = 'settled' THEN upper_nano_cny ELSE reserved_nano_cny END) AS accounted,
+  COUNT(*)::int AS attempts,
+  CASE WHEN BOOL_OR(state = 'unknown' OR (state = 'pending' AND started_at <= statement_timestamp() - INTERVAL '1 minute')) THEN 'unknown'
+    WHEN BOOL_OR(state = 'pending') THEN 'pending' ELSE 'settled' END AS status
+  FROM trip_ai_attempts WHERE question_id IS NOT NULL AND source IS NOT NULL AND user_id IS NOT NULL`;
+const SUMMARY_COLUMNS = `COUNT(*)::int AS "questionCount",
+  COUNT(*) FILTER (WHERE status = 'settled')::int AS "settledQuestionCount",
+  COUNT(*) FILTER (WHERE status = 'unknown')::int AS "unknownQuestionCount",
+  COUNT(*) FILTER (WHERE status = 'pending')::int AS "pendingQuestionCount",
+  COALESCE(SUM(estimated), 0) AS "totalEstimatedNanoCny", COALESCE(SUM(accounted), 0) AS "totalAccountedNanoCny",
+  ROUND(AVG(estimated) FILTER (WHERE status = 'settled')) AS "averageEstimatedNanoCny"`;
+function integer(value: string | number): number {
+  const result = Number(value);
+  if (!Number.isSafeInteger(result)) throw new Error('Cost exceeds safe integer range');
+  return result;
+}
+function summaryNumbers(row: CostSummary): CostSummary {
+  return { questionCount: integer(row.questionCount), settledQuestionCount: integer(row.settledQuestionCount),
+    unknownQuestionCount: integer(row.unknownQuestionCount), pendingQuestionCount: integer(row.pendingQuestionCount),
+    totalEstimatedNanoCny: integer(row.totalEstimatedNanoCny), totalAccountedNanoCny: integer(row.totalAccountedNanoCny),
+    averageEstimatedNanoCny: row.averageEstimatedNanoCny === null ? null : integer(row.averageEstimatedNanoCny) };
+}
 
 export class TripAiLedgerError extends Error {
   constructor(operation: Operation, phase: 'connect' | 'query' | 'config', error: unknown, elapsedMs: number) {
@@ -52,6 +81,11 @@ const SCHEMA = `
     output_tokens integer,
     reasoning_tokens integer
   );
+  ALTER TABLE trip_ai_attempts ADD COLUMN IF NOT EXISTS question_id text CHECK (question_id ~ '^[a-f0-9]{64}$');
+  ALTER TABLE trip_ai_attempts ADD COLUMN IF NOT EXISTS source text CHECK (source IN ('user', 'regression'));
+  ALTER TABLE trip_ai_attempts ADD COLUMN IF NOT EXISTS user_id text;
+  ALTER TABLE trip_ai_attempts ADD COLUMN IF NOT EXISTS message_id text;
+  CREATE INDEX IF NOT EXISTS trip_ai_attempts_question_idx ON trip_ai_attempts (question_id, user_id, source) WHERE question_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS trip_ai_attempts_day_idx ON trip_ai_attempts (budget_day);
 `;
 
@@ -101,7 +135,7 @@ export class TripAiLedger implements OnModuleDestroy {
     }
   }
 
-  async reserve(connectionString: string, channel: Channel): Promise<Reservation | null> {
+  async reserve(connectionString: string, channel: Channel, scope?: QuestionScope): Promise<Reservation | null> {
     const limit = this.configuredLimit('reserve');
     const pool = await this.connect(connectionString);
     // The upsert rechecks the cap under a row lock; the attempt is inserted only
@@ -117,10 +151,12 @@ export class TripAiLedger implements OnModuleDestroy {
           WHERE trip_ai_days.accounted_nano_cny + EXCLUDED.accounted_nano_cny <= (SELECT cap FROM settings)
         RETURNING day
       )
-      INSERT INTO trip_ai_attempts (id, budget_day, started_at, channel, model, tariff_version, state, reserved_nano_cny)
-      SELECT $3, day, statement_timestamp(), $4, $5, $6, 'pending', $1 FROM allocation
+      INSERT INTO trip_ai_attempts (id, budget_day, started_at, channel, model, tariff_version, state, reserved_nano_cny, question_id, source, user_id, message_id)
+      SELECT $3, day, statement_timestamp(), $4, $5, $6, 'pending', $1, $7,
+        COALESCE((SELECT source FROM trip_ai_attempts WHERE question_id = $7 AND user_id = $9 ORDER BY started_at LIMIT 1), $8), $9, $10 FROM allocation
       RETURNING id, started_at AS "startedAt"
-    `, [MAX_ATTEMPT_NANO_CNY, limit, randomUUID(), channel, BUDGET_MODEL, TARIFF_VERSION]);
+    `, [MAX_ATTEMPT_NANO_CNY, limit, randomUUID(), channel, BUDGET_MODEL, TARIFF_VERSION,
+      scope?.questionId ?? null, scope?.source ?? null, scope?.userId ?? null, scope?.messageId ?? null]);
     return result.rows[0] ?? null;
   }
 
@@ -151,6 +187,73 @@ export class TripAiLedger implements OnModuleDestroy {
     const pool = await this.connect(connectionString);
     await this.query(pool, 'set-limit', `INSERT INTO trip_ai_settings (singleton, limit_nano_cny) VALUES (true, $1)
       ON CONFLICT (singleton) DO UPDATE SET limit_nano_cny = EXCLUDED.limit_nano_cny`, [limitNanoCny]);
+  }
+
+  async questionCost(connectionString: string, scope: QuestionScope): Promise<QuestionCost | undefined> {
+    const pool = await this.connect(connectionString);
+    const { rows: [row] } = await this.query<{ estimated: string; accounted: string; attempts: number; status: QuestionCost['status'] }>(pool, 'question-cost', `
+      ${QUESTION_TOTALS} AND question_id = $1 AND user_id = $2 GROUP BY question_id, source, user_id
+    `, [scope.questionId, scope.userId]);
+    return row ? { estimatedNanoCny: integer(row.estimated), accountedNanoCny: integer(row.accounted),
+      attempts: row.attempts, status: row.status } : undefined;
+  }
+
+  async costs(connectionString: string) {
+    const pool = await this.connect(connectionString);
+    const started = performance.now();
+    let client: PoolClient | undefined;
+    let phase: 'connect' | 'query' = 'connect';
+    let discard = false;
+    try {
+      client = await pool.connect(); phase = 'query';
+      // All totals and detail rows use one read-only snapshot, even while requests settle.
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const day = "(transaction_timestamp() AT TIME ZONE 'Asia/Shanghai')::date";
+      const cte = `WITH questions AS (${QUESTION_TOTALS}
+        AND budget_day BETWEEN ${day} - 6 AND ${day}
+        GROUP BY question_id, source, user_id), recent AS (SELECT * FROM questions)`;
+      const { rows } = await client.query<CostSummary & { source: QuestionSource; userId: string | null;
+        startDate: string; endDate: string; historicalUnmappedAttemptCount: number }>(`
+        ${cte}, totals AS (
+          SELECT source, NULL::text AS user_id, ${SUMMARY_COLUMNS} FROM recent GROUP BY source
+          UNION ALL SELECT source, user_id, ${SUMMARY_COLUMNS} FROM recent WHERE source = 'user' GROUP BY source, user_id
+        ) SELECT totals.*, user_id AS "userId", (${day} - 6)::text AS "startDate", ${day}::text AS "endDate",
+          (SELECT COUNT(*)::int FROM trip_ai_attempts WHERE (question_id IS NULL OR source IS NULL OR user_id IS NULL)
+            AND budget_day BETWEEN ${day} - 6 AND ${day}) AS "historicalUnmappedAttemptCount"
+        FROM (SELECT 1) seed LEFT JOIN totals ON true
+      `);
+      const empty: CostSummary = { questionCount: 0, settledQuestionCount: 0, unknownQuestionCount: 0,
+        pendingQuestionCount: 0, totalEstimatedNanoCny: 0, totalAccountedNanoCny: 0, averageEstimatedNanoCny: null };
+      const total = (source: QuestionSource) => {
+        const row = rows.find(row => row.source === source && row.userId === null);
+        return row ? summaryNumbers(row) : { ...empty };
+      };
+      const { rows: questions } = await client.query<{ questionId: string; messageId: string | null; userId: string;
+        source: QuestionSource; startedAt: Date; estimated: string; accounted: string; attempts: number; status: QuestionCost['status'] }>(`
+        ${cte} SELECT question_id AS "questionId", message_id AS "messageId", user_id AS "userId", source,
+          started_at AS "startedAt", estimated, accounted, attempts, status FROM recent ORDER BY started_at DESC, question_id LIMIT 201
+      `);
+      const { rows: [overall] } = await client.query<{ attempts: number; estimated: string; accounted: string }>(`
+        SELECT COUNT(*)::int AS attempts, COALESCE(SUM(estimated_nano_cny), 0) AS estimated,
+          COALESCE(SUM(CASE WHEN state = 'settled' THEN upper_nano_cny ELSE reserved_nano_cny END), 0) AS accounted
+        FROM trip_ai_attempts WHERE budget_day BETWEEN ${day} - 6 AND ${day}
+      `);
+      const result = { days: 7, timezone: 'Asia/Shanghai', startDate: rows[0].startDate, endDate: rows[0].endDate,
+        overall: { attempts: overall.attempts, totalEstimatedNanoCny: integer(overall.estimated), totalAccountedNanoCny: integer(overall.accounted) },
+        user: total('user'), regression: total('regression'),
+        questions: questions.slice(0, 200).map(row => ({ questionId: row.questionId, messageId: row.messageId, userId: row.userId,
+          source: row.source, startedAt: row.startedAt.toISOString(), cost: { estimatedNanoCny: integer(row.estimated),
+            accountedNanoCny: integer(row.accounted), attempts: row.attempts, status: row.status } })),
+        questionDetailsTruncated: questions.length > 200,
+        historicalUnmappedAttemptCount: rows[0].historicalUnmappedAttemptCount,
+        users: rows.filter(row => row.source === 'user' && row.userId !== null).map(row => ({ userId: row.userId!, ...summaryNumbers(row) })) };
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      discard = true;
+      await client?.query('ROLLBACK').catch(() => {});
+      throw new TripAiLedgerError('costs', phase, error, Math.round(performance.now() - started));
+    } finally { client?.release(discard); }
   }
 
   async summary(connectionString: string) {

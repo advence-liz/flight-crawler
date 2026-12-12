@@ -21,7 +21,7 @@ let dbReady = false;
 try { env.TEST_TRIP_AI_DATABASE_URL = assertDisposableDatabase(process.env.TEST_TRIP_AI_DATABASE_URL); dbReady = true; }
 catch (error) { console.error(`PostgreSQL preflight: ${error.message}`); }
 step('project-portability-contracts', ['npm', 'run', 'test:contracts']);
-step('regression-contracts', [process.execPath, '--test', 'frontend/scripts/friendly-links.test.cjs', 'frontend/scripts/trip-streaming.test.cjs', 'frontend/scripts/regression-coverage.test.cjs', 'frontend/scripts/regression-mcp.test.mjs',
+step('regression-contracts', [process.execPath, '--test', 'frontend/scripts/friendly-links.test.cjs', 'frontend/scripts/trip-streaming.test.cjs', 'frontend/scripts/trip-cost.test.cjs', 'frontend/scripts/regression-coverage.test.cjs', 'frontend/scripts/regression-mcp.test.mjs',
   'frontend/scripts/regression-snapshot.test.mjs', 'frontend/scripts/regression-production-auth.test.mjs', 'frontend/scripts/trip-regression-workflow.test.mjs']);
 const backend = step('backend-build', ['npm', '--prefix', 'backend', 'run', 'build']);
 // Vite's --mode does not override NODE_ENV; serve the same React build as production.
@@ -29,7 +29,7 @@ const frontend = step('frontend-build', ['npm', '--prefix', 'frontend', 'run', '
 step('backend-tests-postgres', ['npm', '--prefix', 'backend', 'test', '--', '--runInBand'], { ready: dbReady });
 for (const [name, script] of browserSuites) {
   step(name, [process.execPath, `frontend/scripts/${script}`], { ready: frontend
-    && (!['trip-assistant-ui', 'trip-streaming-ui'].includes(name) || backend) && (!['user-management', 'oauth-local-provider'].includes(name) || (backend && dbReady)) });
+    && (!['trip-assistant-ui', 'trip-streaming-ui', 'trip-costs-ui'].includes(name) || backend) && (!['user-management', 'oauth-local-provider', 'trip-costs-ui'].includes(name) || (backend && dbReady)) });
 }
 const summary = '\n| Isolated check | Status | Time (ms) |\n|---|---|---:|\n'
   + rows.map(row => `| ${row.name} | ${row.status} | ${row.ms} |`).join('\n') + '\n';

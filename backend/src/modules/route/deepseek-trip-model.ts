@@ -73,6 +73,10 @@ export class DeepSeekTripModel implements OnApplicationBootstrap {
 
   usage() { return this.budget.summary(this.budgetDatabase()); }
 
+  costs() { return this.budget.costs(this.budgetDatabase()); }
+
+  withRegressionSource<T>(run: () => T): T { return this.budget.withSource('regression', run); }
+
   setDailyLimit(limitNanoCny: number) {
     return this.budget.setDailyLimit(this.budgetDatabase(), limitNanoCny);
   }

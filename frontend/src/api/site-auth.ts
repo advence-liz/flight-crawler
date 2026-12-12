@@ -1,4 +1,7 @@
 import type { AiTripResults, TripAgentReply, TripSearchCriteria } from './ai-trip';
+import type { AllTripCosts } from './trip-cost';
+
+export const getTripCosts = (signal?: AbortSignal) => request<AllTripCosts>('/routes/ai-trip/costs', 'GET', undefined, 15_000, signal);
 
 export type LoginOptions = { email: boolean; github: boolean; google: boolean };
 export type SiteAccount = { name: string; email: string; hasToken: boolean; isAdmin: boolean; mcpEnabled: boolean };

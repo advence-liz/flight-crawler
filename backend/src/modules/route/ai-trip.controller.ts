@@ -154,6 +154,11 @@ export class AiTripController {
   }
 
   @UseGuards(AdminGuard)
+  @Get('costs')
+  @Header('Cache-Control', 'no-store')
+  costs() { return this.model.costs(); }
+
+  @UseGuards(AdminGuard)
   @Get('usage')
   usage() {
     return this.model.usage();
