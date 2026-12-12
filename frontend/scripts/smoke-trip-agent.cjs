@@ -82,7 +82,7 @@ const puppeteer = backend('puppeteer');
   try {
     await once(provider, 'listening');
     Object.assign(process.env, { NODE_ENV: 'test', DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false',
-      SITE_AUTH_ENABLED: 'true', TRIP_AI_ENABLED: 'true', DEEPSEEK_API_KEY: 'fixture', DEEPSEEK_MODEL: 'deepseek-flash',
+      SITE_AUTH_ENABLED: 'true', TRIP_AI_ENABLED: 'true', TRIP_AI_STREAMING_ENABLED: 'false', DEEPSEEK_API_KEY: 'fixture', DEEPSEEK_MODEL: 'deepseek-flash',
       DEEPSEEK_BASE_URL: `http://127.0.0.1:${provider.address().port}`, RENDER: '' });
     const { AppModule } = backend('./dist/app.module');
     const { SiteAuthService } = backend('./dist/modules/route/site-auth.service');

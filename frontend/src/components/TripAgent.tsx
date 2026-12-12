@@ -124,6 +124,8 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     },
   });
   const pending = status === 'submitted' || status === 'streaming';
+  const progress = messages[messages.length - 1]?.parts.slice().reverse().flatMap(part => part.type === 'data-trip-progress' ? [part.data.stage] : [])[0];
+  const pendingText = progress === 'searching' ? '正在查询航班快照…' : progress === 'answering' ? '正在整理回答…' : progress === 'recovering' ? '连接中断，正在恢复本次结果…' : '正在处理需求…';
   const busy = pending || loading || working || earlierLoading;
   const archived = session?.archived === true;
   const selectedPlan = plans.find(plan => plan.id === planId);
@@ -442,7 +444,7 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
         {hasMore && <Button block size="small" disabled={busy} loading={earlierLoading} onClick={() => void loadEarlier()}>加载更早消息</Button>}
         {messages.map(message => <article key={message.id} className={`${styles.turn} ${message.role === 'user' ? styles.userTurn : ''}`}>
           <div className={styles.messageRole}>{message.role === 'user' ? '你' : <><AimOutlined />行程助手</>}</div><div className={styles.messageText}>{tripMessageText(message)}</div>
-          {message.parts.map((part, index) => part.type === 'data-flight-search' && <div className={styles.toolResult} key={index}>
+          {message.parts.map((part, index) => part.type === 'data-flight-search' && (part.data.results || part.data.criteria || !!part.data.unverifiedConstraints?.length) && <div className={styles.toolResult} key={index}>
             {!!part.data.unverifiedConstraints?.length && <Alert type="warning" showIcon message={`尚未核验：${part.data.unverifiedConstraints.join('、')}`} description="这些附加要求未参与航班筛选；候选不代表已满足全部要求。" />}
             {part.data.results && <><p className={styles.searchReceipt}><span />已查询航班快照 · {part.data.results.destinations.length} 个候选</p><FlightOptions results={part.data.results} /></>}
             {part.data.criteria && <SearchCriteria value={part.data.criteria} />}
@@ -450,7 +452,7 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
         </article>)}
         {loading && <div className={styles.loading} role="status"><Spin size="small" />正在恢复对话与行程…</div>}
         {historyError && <Alert type="error" message={historyError} action={<Button size="small" onClick={() => void restoreCurrent()}>重试</Button>} />}
-        {pending && <div className={styles.loading} role="status"><Spin size="small" />正在处理需求与查询航班…<Button size="small" onClick={() => { cancelled.current = true; void stop(); }}>停止等待</Button></div>}
+        {pending && <div className={styles.loading} role="status"><Spin size="small" />{pendingText}<Button size="small" onClick={() => { cancelled.current = true; void stop(); }}>停止等待</Button></div>}
         {error && <Alert type="error" message={problem(error, '没能连接到行程助手，请重试。')} />}
         <div ref={last} />
       </div>
