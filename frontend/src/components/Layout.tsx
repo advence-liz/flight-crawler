@@ -57,6 +57,16 @@ function Layout() {
   ];
   const menuItems = allMenuItems.filter(item => (!item.adminOnly || isAdmin) && (!item.signedInOnly || signedIn));
   const currentPath = location.pathname === '/' ? '/destination' : location.pathname;
+  const headerFriendLinks = (
+    <nav aria-label="友情链接" className={styles.headerFriendLinks}>
+      {friendLinks.map(({ href, label, icon }) => (
+        <a key={href} href={href} target="_blank" rel="noopener noreferrer"
+          title={label} aria-label={`${label}（新窗口打开）`}>
+          {icon}<span className={styles.headerLinkLabel}>{label}</span>
+        </a>
+      ))}
+    </nav>
+  );
 
   return (
     <AntLayout style={{ minHeight: '100vh', ...(currentPath === '/trip-agent' ? { height: '100dvh' } : {}) }}>
@@ -67,10 +77,12 @@ function Layout() {
           whiteSpace: 'nowrap', lineHeight: 1.4,
         }}>
           <img src="/logo.svg" alt="" style={{ width: isMobile ? 28 : 36, height: isMobile ? 28 : 36 }} />
-          随心飞分析工具
+          <span className={styles.fullBrand}>随心飞分析工具</span>
+          <span className={styles.shortBrand}>随心飞</span>
         </Link>
         {isMobile ? (
           <>
+            {headerFriendLinks}
             {accountEntry}
             <Button type="text" icon={<MenuOutlined />} aria-label="打开导航菜单"
               onClick={() => setDrawerVisible(true)} style={{ color: 'white' }} />
@@ -83,20 +95,11 @@ function Layout() {
           <>
             <Menu theme="dark" mode="horizontal" selectedKeys={[currentPath]} items={menuItems}
               onClick={({ key }) => navigate(key)} style={{ flex: 1, minWidth: 0 }} />
+            {headerFriendLinks}
             {accountEntry}
           </>
         )}
       </Header>
-      <nav aria-label="友情链接" className={styles.friendLinksBanner}>
-        <span className={styles.friendLinksTitle}>友情链接</span>
-        <div className={styles.friendLinksActions}>
-          {friendLinks.map(({ href, label, icon }) => (
-            <a key={href} href={href} target="_blank" rel="noopener noreferrer">
-              {icon}{label}
-            </a>
-          ))}
-        </div>
-      </nav>
       <Content className={currentPath === '/trip-agent' ? styles.workbenchContent : undefined}
         style={{ padding: isMobile ? '16px' : '24px', background: '#f0f2f5' }}>
         <Outlet context={{ accountSession, tripAgentEnabled }} />

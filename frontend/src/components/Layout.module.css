@@ -1,39 +1,31 @@
 .workbenchContent:global(.ant-layout-content) { padding: 0 !important; min-height: 0; }
 .workbenchContent > :global([data-testid='trip-workbench']) { height: 100%; min-height: 0; }
-.friendLinksBanner {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px 20px;
-  padding: 12px 24px;
-  background: #e6f4ff;
-  border-bottom: 1px solid #91caff;
-}
-.friendLinksTitle { color: #17324b; font-size: 14px; font-weight: 600; }
-.friendLinksActions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
-.friendLinksActions a {
+.headerFriendLinks { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: 12px; }
+.headerFriendLinks a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 8px 14px;
-  border-radius: 7px;
-  background: #146bb2;
-  color: white;
-  font-size: 14px;
-  font-weight: 600;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: #d9e6f2;
+  font-size: 13px;
   line-height: 1.4;
+  white-space: nowrap;
   text-decoration: none;
 }
-.friendLinksActions a:hover { background: #0e4d85; color: white; }
-.friendLinksActions a:focus-visible { outline: 2px solid #17324b; outline-offset: 3px; }
+.headerFriendLinks a:hover { background: #18354a; color: white; }
+.headerFriendLinks a:focus-visible { outline: 2px solid #a8d8ff; outline-offset: 2px; }
+.shortBrand { display: none; }
 @media (max-width: 767px) {
-  .friendLinksBanner { padding: 12px 16px; }
-  .friendLinksTitle { width: 100%; }
-  .friendLinksActions { width: 100%; }
-  .friendLinksActions a { flex: 1 1 auto; padding-inline: 10px; }
+  .headerFriendLinks { gap: 0; margin-left: 0; }
+  .headerFriendLinks a { min-width: 36px; min-height: 38px; padding: 0 6px; font-size: 17px; }
+  .headerLinkLabel { display: none; }
+}
+@media (max-width: 420px) {
+  .fullBrand { display: none; }
+  .shortBrand { display: inline; }
 }
 .friendLinks {
   display: flex;
