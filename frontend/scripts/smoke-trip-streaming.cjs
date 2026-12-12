@@ -1,4 +1,5 @@
 /* eslint-env node */
+/* eslint-disable @typescript-eslint/no-var-requires -- Node browser regression harness. */
 // Real Nest + React + browser; only provider network, auth and quota are local fixtures.
 const assert = require('node:assert/strict');
 const { createServer, request: httpRequest } = require('node:http');
@@ -23,10 +24,10 @@ const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
       const current = gate;
       current?.entered.resolve();
       if (current) await current.release.promise;
-      const content = '请告诉我出发城市和出行日期，我会帮你查询航班。';
+      const content = '## 出发信息\n\n请告诉我出发城市和出行日期，我会帮你查询航班。\n\n- **出发城市**\n- 出行日期\n\n| 信息 | 用途 |\n| --- | --- |\n| 城市 | 查询起点 |\n\n![不自动加载](https://example.test/tracker.png)';
       if (input.stream) {
         res.setHeader('content-type', 'text/event-stream');
-        for (const delta of ['请告诉我出发城市', '和出行日期，', '我会帮你查询航班。']) res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: { content: delta }, finish_reason: null }] })}\n\n`);
+        for (const delta of [content.slice(0, 12), content.slice(12, 32), content.slice(32)]) res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: { content: delta }, finish_reason: null }] })}\n\n`);
         res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 10 } })}\n\n`);
         res.end('data: [DONE]\n\n');
       } else {
@@ -39,6 +40,7 @@ const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
   let transportFault;
   let interruptedInput;
   let fallbackInput;
+  let replayGets = 0;
   try {
     await once(provider, 'listening');
     Object.assign(process.env, { NODE_ENV: 'test', DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false', FLIGHT_IGNORE_ENV_FILE: 'true',
@@ -59,6 +61,7 @@ const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
     await app.listen(0, '127.0.0.1');
     const target = await app.getUrl();
     gateway = createServer((req, res) => {
+      if (req.method === 'GET' && req.url.includes('/conversation/requests/')) replayGets++;
       const fault = req.url === '/api/routes/ai-trip/conversation/stream' ? transportFault : undefined;
       let requestBody = '';
       req.on('data', chunk => { requestBody += chunk; });
@@ -72,7 +75,7 @@ const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
           response.on('end', () => {
             assert.equal(response.statusCode, 200); assert.match(body, /"type":"result"/);
             interruptedInput = JSON.parse(requestBody);
-            res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: {"type":"start"}\n\n');
+            res.writeHead(200, { 'content-type': 'text/event-stream' }).end(body.split('\n\n')[0] + '\n\n');
           });
         } else { res.writeHead(response.statusCode, response.headers); response.pipe(res); }
       });
@@ -106,6 +109,9 @@ const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
     catch (error) { console.error('Browser fixture diagnostics:', await page.$eval('[data-testid=trip-workbench]', node => node.textContent)); throw error; }
     finally { clearTimeout(timer); }
     await page.waitForFunction(() => [...document.querySelectorAll('[role=status]')].some(node => node.textContent.includes('正在整理回答')));
+    await page.waitForFunction(() => document.querySelector('[data-testid=trip-answer-state]')?.textContent.includes('生成中'));
+    assert.equal(await page.$eval('[role=log] details', node => node.open), true);
+    assert.equal(await page.$$eval('[data-testid=conversation-pane] h1', nodes => nodes.length), 0);
     assert.equal(calls, 1); assert.equal(reserves, 1);
     mkdirSync(resolve(__dirname, '../../.local'), { recursive: true });
     await page.screenshot({ path: resolve(__dirname, '../../.local/trip-streaming-desktop.png') });
@@ -115,11 +121,24 @@ const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
     await page.click('button[aria-label="收起为浮动窗"]');
     gate.release.resolve(); gate = undefined; await ready(1);
     assert.equal(calls, 1); assert.equal(reserves, 1);
-    console.log('PASS streaming browser: live progress and page/floating switch preserve one request');
+    assert.equal(await page.$eval('[data-testid=trip-answer-state]', node => node.textContent), '最终回答 · 对话已保存');
+    assert.equal(await page.$eval('[role=log] details', node => node.open), false);
+    assert.ok(await page.$('[role=log] h3')); assert.ok(await page.$('[role=log] strong')); assert.ok(await page.$('[role=log] table'));
+    assert.equal(await page.$$eval('[role=log] img', nodes => nodes.length), 0);
+    await page.click('button[aria-label="会话列表"]');
+    await page.waitForSelector('[aria-label="当前会话管理"]');
+    assert.match(await page.$eval('[aria-label="当前会话管理"]', node => node.textContent), /重命名.*归档会话/);
+    await page.waitForFunction(() => {
+      const button = document.querySelector('.ant-drawer-open .ant-drawer-close');
+      const rect = button?.getBoundingClientRect(); return rect && rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
+    });
+    await page.click('.ant-drawer-open .ant-drawer-close');
+    await page.waitForFunction(() => !document.querySelector('.ant-drawer-open'));
+    console.log('PASS streaming browser: safe Markdown, partial/final states, collapsed actual process and compact floating management');
     transportFault = 'truncated';
     await send('连接中断后恢复这条回答'); await ready(2);
     transportFault = undefined;
-    assert.ok(interruptedInput); assert.equal(calls, 2); assert.equal(reserves, 2);
+    assert.ok(interruptedInput); assert.equal(calls, 2); assert.equal(reserves, 2); assert.equal(replayGets, 1);
     const turns = await page.evaluate(async () => (await (await fetch('/api/routes/ai-trip/conversation')).json()).turns);
     assert.equal(turns.filter(turn => turn.message.id === interruptedInput.id).length, 1);
     console.log('PASS streaming browser: truncated stream recovers persisted result with no duplicate model/reserve');

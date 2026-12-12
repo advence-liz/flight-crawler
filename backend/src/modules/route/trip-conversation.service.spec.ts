@@ -1,3 +1,4 @@
+import { TripStreamJournal } from './trip-stream-journal';
 import { createHash, randomUUID } from 'node:crypto';
 import { InMemoryStore } from '@langchain/langgraph';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
@@ -172,6 +173,7 @@ it('handles idle connection errors on both owned pools without an uncaught excep
   const saverSetup = jest.spyOn(PostgresSaver.prototype, 'setup').mockResolvedValue();
   const storeSetup = jest.spyOn(PostgresStore.prototype, 'setup').mockResolvedValue();
   const archiveSetup = jest.spyOn(TripConversationHistory.prototype, 'setup').mockResolvedValue();
+  const journalSetup = jest.spyOn(TripStreamJournal.prototype, 'setup').mockResolvedValue();
   try {
     const context = await service['getStore']();
     const pool = (context.store as PostgresStore)['core'].pool as Pool;
@@ -179,7 +181,7 @@ it('handles idle connection errors on both owned pools without an uncaught excep
     expect(() => service['pool']!.emit('error', new Error('synthetic idle connection loss'))).not.toThrow();
   } finally {
     await service.onModuleDestroy();
-    connect.mockRestore(); saverSetup.mockRestore(); storeSetup.mockRestore(); archiveSetup.mockRestore();
+    connect.mockRestore(); saverSetup.mockRestore(); storeSetup.mockRestore(); archiveSetup.mockRestore(); journalSetup.mockRestore();
     if (prior === undefined) delete process.env.TRIP_CHAT_DATABASE_URL;
     else process.env.TRIP_CHAT_DATABASE_URL = prior;
   }

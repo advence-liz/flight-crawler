@@ -249,8 +249,12 @@ const puppeteer = backend('puppeteer');
     assert.equal(await page.evaluate(() => location.hash.split('?')[0]), '#/trip-agent', 'assistant entry must open an independent workbench route');
     await page.waitForSelector('[data-testid="trip-workbench"]');
     assert.equal(await page.$eval('[data-testid="trip-workbench"]', element => element.getBoundingClientRect().width > 900), true, 'desktop planning must use a full workspace instead of a chat modal');
+    await visible('消息发送给 DeepSeek；请勿填写敏感信息');
+    assert.equal(await page.$eval('[class*="privacyDetails"]', node => node.open), false);
+    await page.click('[class*="privacyDetails"] summary');
     await visible('观测开启时脱敏信息发送至 Langfuse Japan');
     await visible('自动脱敏可能遗漏，请勿填写敏感信息');
+    await page.click('[class*="privacyDetails"] summary');
     await page.setViewport({ width: 390, height: 844 });
     await page.waitForFunction(() => {
       const notice = document.querySelector('textarea[placeholder="说说你想怎么飞"]')?.closest('[class*="composer"]')?.querySelector('small');

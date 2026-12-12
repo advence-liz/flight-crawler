@@ -1,10 +1,12 @@
 import type { ChatTransport, UIMessage, UIMessageChunk } from 'ai';
 import { getTripConversation, sendTripMessage, SiteRequestError, type TripConversationTurn } from './site-auth';
 import type { TripAgentReply } from './ai-trip';
+import type { TripProcessStep } from '../components/TripToolActivity';
 
 export type TripChatUiMessage = UIMessage<{ sessionId: string | null }, {
   'flight-search': TripAgentReply;
   'trip-progress': { stage: 'searching' | 'answering' | 'recovering' };
+  'trip-process': { steps: TripProcessStep[] };
 }>;
 
 export function tripMessageText(message: TripChatUiMessage) {
@@ -21,34 +23,33 @@ export function restoreTripMessages(turns: TripConversationTurn[]): TripChatUiMe
 }
 
 type Result = TripConversationTurn & { sessionId: string };
-type Dependencies = {
-  fetch: typeof fetch;
-  send: typeof sendTripMessage;
-  get?: typeof getTripConversation;
-};
+type Dependencies = { fetch: typeof fetch; send: typeof sendTripMessage; get?: typeof getTripConversation };
 class StreamInterrupted extends Error {}
+class ReplayUnavailable extends StreamInterrupted {}
 const MAX_EVENT = 2 * 1024 * 1024;
 
-// POST keeps the existing same-origin session/CSRF boundary; never use a cross-origin EventSource.
+// Same-origin fetch preserves HttpOnly authentication; accepted requests are NEVER POSTed again.
 export function createTripChatTransport(dependencies: Dependencies): ChatTransport<TripChatUiMessage> {
+  let active: AbortController | undefined;
   return {
     async sendMessages({ messages, abortSignal }) {
       const message = messages[messages.length - 1];
       if (message?.role !== 'user') throw new Error('Missing user message');
+      active?.abort(new Error('请求已切换'));
+      const operation = new AbortController(); active = operation;
       const input = { id: message.id, text: tripMessageText(message), sessionId: message.metadata?.sessionId ?? null };
-      const signal = abortSignal ? AbortSignal.any([abortSignal, AbortSignal.timeout(65_000)]) : AbortSignal.timeout(65_000);
+      const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(65_000), ...(abortSignal ? [abortSignal] : [])]);
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       let cancelled = false;
       return new ReadableStream<UIMessageChunk>({
         async start(controller) {
-          let started = false;
-          let textStarted = false;
-          let receivedText = false;
-          let complete = false;
-          let emitted = 0;
-          let emittedBytes = 0;
+          let started = false, textStarted = false, receivedText = false, complete = false;
+          let emitted = 0, emittedBytes = 0, readBytes = 0, frames = 0, cursor = 0, sequenced = false;
+          let actualSession = input.sessionId;
+          let steps: TripProcessStep[] = [];
           const emit = (chunk: UIMessageChunk) => {
-            if (cancelled) return;
+            signal.throwIfAborted();
+            if (cancelled || active !== operation) throw new Error('已停止等待');
             emittedBytes += JSON.stringify(chunk).length;
             if (++emitted > 8192 || emittedBytes > 8 * 1024 * 1024) throw new Error('流式响应过大，请重新加载对话');
             controller.enqueue(chunk);
@@ -56,6 +57,7 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
           const begin = () => {
             if (!started) { emit({ type: 'start', messageId: `reply-${message.id}`, messageMetadata: { sessionId: input.sessionId } }); started = true; }
           };
+          const process = () => { if (steps.length) emit({ type: 'data-trip-process', id: 'trip-process', data: { steps: steps.map(step => ({ ...step })) } }); };
           const text = (delta: string) => {
             begin();
             if (!textStarted) { emit({ type: 'text-start', id: 'trip-answer' }); textStarted = true; }
@@ -63,88 +65,150 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
           };
           const finish = (result: Pick<Result, 'reply' | 'sessionId'>) => {
             if (!result.reply || typeof result.reply.text !== 'string' || typeof result.sessionId !== 'string') throw new StreamInterrupted('无效的完成结果');
+            if (actualSession && actualSession !== result.sessionId) throw new Error('会话已切换，请重新加载');
             begin();
             if (!receivedText) text(result.reply.text);
             if (textStarted) emit({ type: 'text-end', id: 'trip-answer' });
-            // This authoritative persisted reply replaces any partial text rather than appending it.
+            steps = steps.map(step => ({ ...step, status: 'completed' })); process();
+            // Authoritative persisted reply replaces partial text, never appends it.
             emit({ type: 'data-flight-search', data: result.reply });
             emit({ type: 'message-metadata', messageMetadata: { sessionId: result.sessionId } });
             emit({ type: 'finish', finishReason: 'stop' }); complete = true;
           };
-          const recover = async () => {
-            if (abortSignal?.aborted || cancelled) throw abortSignal?.reason ?? new Error('已停止等待');
+          const consume = async (response: Response) => {
+            if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream') || !response.body) {
+              await response.body?.cancel(); throw new ReplayUnavailable('回放暂不可用');
+            }
+            const streamReader = response.body.getReader(); reader = streamReader;
+            const abortRead = () => { void streamReader.cancel().catch(() => {}); };
+            signal.addEventListener('abort', abortRead, { once: true });
+            const decoder = new TextDecoder(); let buffer = '';
+            const dispatch = (frame: string) => {
+              if (++frames > 8192) throw new Error('流式响应过大');
+              const data = frame.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+              if (!data) return;
+              let payload;
+              try { payload = JSON.parse(data); } catch { throw new StreamInterrupted('无效的流式事件'); }
+              if (!payload || typeof payload !== 'object') throw new StreamInterrupted('无效的流式事件');
+              if (payload.code === 'STREAM_UNAVAILABLE') throw new ReplayUnavailable('回放暂不可用');
+              let event = payload;
+              if ('event' in payload) {
+                if (payload.requestId !== input.id) return;
+                sequenced = true;
+                if (!Number.isSafeInteger(payload.id) || payload.id < 1 || payload.id > 2000) throw new StreamInterrupted('无效的事件序号');
+                if (payload.id <= cursor) return;
+                if (payload.id !== cursor + 1) throw new StreamInterrupted('事件缺失，正在回放');
+                event = payload.event;
+                if (!event || typeof event !== 'object') throw new StreamInterrupted('无效的流式事件');
+              } else if (sequenced) return; // Do not mix late legacy frames into a sequenced request.
+              if (event.type === 'start') {
+                if (typeof event.sessionId === 'string') {
+                  if (actualSession && actualSession !== event.sessionId) throw new Error('会话已切换，请重新加载');
+                  actualSession = event.sessionId;
+                }
+                begin();
+              } else if (event.type === 'text-delta' && typeof event.delta === 'string') text(event.delta);
+              else if (event.type === 'progress' && ['searching', 'answering'].includes(event.stage)) {
+                begin(); emit({ type: 'data-trip-progress', id: 'trip-progress', data: { stage: event.stage } });
+                // Keep only actual phase notifications, not fabricated tool calls or progress percentages.
+                if (!steps[steps.length - 1]?.id.startsWith(`${event.stage}-`)) {
+                  steps = [...steps.map(step => ({ ...step, status: 'completed' as const })), {
+                    id: `${event.stage}-${steps.length}`, label: event.stage === 'searching' ? '查询航班快照' : '整理回答', status: 'running',
+                  }];
+                  process();
+                }
+              } else if (event.type === 'result') finish(event);
+              else if (event.type === 'error') {
+                steps = steps.map(step => step.status === 'running' ? { ...step, status: 'failed' } : step); process();
+                throw new Error(typeof event.message === 'string' ? event.message : '回答未完成，请重新加载对话');
+              }
+              if ('event' in payload) cursor = payload.id;
+            };
+            try {
+              while (!complete && !cancelled) {
+                signal.throwIfAborted();
+                let next;
+                try { next = await streamReader.read(); } catch { throw new StreamInterrupted('流式连接中断'); }
+                signal.throwIfAborted();
+                if (next.done) throw new StreamInterrupted('流式连接提前结束');
+                readBytes += next.value.byteLength;
+                if (readBytes > 8 * 1024 * 1024) throw new Error('流式响应过大');
+                buffer += decoder.decode(next.value, { stream: true });
+                let match;
+                while (!complete && (match = /\r?\n\r?\n/.exec(buffer))) {
+                  const frame = buffer.slice(0, match.index).replace(/\r\n/g, '\n');
+                  if (frame.length > MAX_EVENT) throw new Error('流式响应过大');
+                  buffer = buffer.slice(match.index + match[0].length); dispatch(frame);
+                }
+                if (buffer.length > MAX_EVENT) throw new Error('流式响应过大');
+              }
+            } finally {
+              signal.removeEventListener('abort', abortRead);
+              await streamReader.cancel().catch(() => {}); streamReader.releaseLock();
+            }
+          };
+          const recover = async (allowReplay: boolean) => {
+            signal.throwIfAborted();
+            if (cancelled) throw new Error('已停止等待');
             begin(); emit({ type: 'data-trip-progress', id: 'trip-progress', data: { stage: 'recovering' } });
-            // Only recover a completed checkpoint. An unknown/failed attempt must never auto-spend again.
+            if (allowReplay) {
+              // Bounded GET-only reconnect, scoped to the request and its persisted actual session.
+              for (let attempt = 0; attempt < 2 && !complete; attempt++) {
+                const params = new URLSearchParams({ after: String(cursor) });
+                if (actualSession) params.set('sessionId', actualSession);
+                try {
+                  const response = await dependencies.fetch(`/api/routes/ai-trip/conversation/requests/${encodeURIComponent(input.id)}/stream?${params}`, {
+                    method: 'GET', credentials: 'same-origin', cache: 'no-store', signal, headers: { Accept: 'text/event-stream' },
+                  }).catch(() => { throw new StreamInterrupted('回放连接中断'); });
+                  await consume(response);
+                } catch (error) {
+                  signal.throwIfAborted();
+                  if (error instanceof ReplayUnavailable) break;
+                  if (!(error instanceof StreamInterrupted)) throw error;
+                }
+              }
+              if (complete) return;
+            }
+            // History is a final-result fallback only; reject a new selected conversation before matching IDs.
             if (dependencies.get) {
               const page = await dependencies.get(signal);
+              if (actualSession && page.sessionId && page.sessionId !== actualSession) throw new Error('会话已切换，请重新加载');
               const saved = page.turns.find(turn => turn.message.id === input.id && turn.message.text === input.text);
               if (saved && page.sessionId) { finish({ ...saved, sessionId: page.sessionId }); return; }
-              if (page.sessionId !== input.sessionId && page.sessionId !== null && input.sessionId !== null) throw new Error('会话已切换，请重新加载');
             }
+            steps = steps.map(step => step.status === 'running' ? { ...step, status: 'failed' } : step); process();
             throw new Error('本次请求尚未确认完成，请稍后重新加载对话；不会自动重复发送。');
           };
           try {
-            let response: Response;
+            let response: Response | undefined;
             try {
               response = await dependencies.fetch('/api/routes/ai-trip/conversation/stream', {
                 method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
                 headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(input),
               });
-            } catch (error) {
-              if (signal.aborted || cancelled) throw error;
-              await recover(); if (!cancelled) controller.close(); return;
-            }
-            if ([404, 405, 501].includes(response.status)) {
-              await response.body?.cancel(); finish(await dependencies.send(input, signal));
-            } else {
-              if (!response.ok) {
-                const result = await response.json().catch(() => ({}));
-                throw new SiteRequestError(response.status, typeof result.message === 'string' ? result.message : '请求失败');
-              }
-              if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) {
-                await response.body?.cancel(); await recover();
+            } catch { await recover(true); }
+            signal.throwIfAborted();
+            if (response) {
+              if ([404, 405, 501].includes(response.status)) {
+                await response.body?.cancel(); finish(await dependencies.send(input, signal));
               } else {
-                reader = response.body.getReader();
-                const decoder = new TextDecoder();
-                let buffer = '';
-                const dispatch = (frame: string) => {
-                  const data = frame.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-                  if (!data) return;
-                  let event;
-                  try { event = JSON.parse(data); } catch { throw new StreamInterrupted('无效的流式事件'); }
-                  if (event.type === 'start') begin();
-                  else if (event.type === 'text-delta' && typeof event.delta === 'string') text(event.delta);
-                  else if (event.type === 'progress' && ['searching', 'answering'].includes(event.stage)) {
-                    begin(); emit({ type: 'data-trip-progress', id: 'trip-progress', data: { stage: event.stage } });
-                  } else if (event.type === 'result') finish(event);
-                  else if (event.type === 'error') throw new Error(typeof event.message === 'string' ? event.message : '回答未完成，请重新加载对话');
-                };
-                try {
-                  while (!complete && !cancelled) {
-                    let next;
-                    try { next = await reader.read(); } catch { throw new StreamInterrupted('流式连接中断'); }
-                    if (next.done) throw new StreamInterrupted('流式连接提前结束');
-                    buffer += decoder.decode(next.value, { stream: true });
-                    // Normalize CRLF only after a complete frame is available, including split CR/LF packets.
-                    let match;
-                    while (!complete && (match = /\r?\n\r?\n/.exec(buffer))) {
-                      const frame = buffer.slice(0, match.index).replace(/\r\n/g, '\n');
-                      if (frame.length > MAX_EVENT) throw new Error('流式响应过大');
-                      buffer = buffer.slice(match.index + match[0].length); dispatch(frame);
-                    }
-                    if (buffer.length > MAX_EVENT) throw new Error('流式响应过大');
-                  }
-                } catch (error) {
-                  await reader.cancel().catch(() => {});
-                  if (!(error instanceof StreamInterrupted) || signal.aborted || cancelled) throw error;
-                  await recover();
-                } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+                if (!response.ok) {
+                  const result = await response.json().catch(() => ({}));
+                  throw new SiteRequestError(response.status, typeof result.message === 'string' ? result.message : '请求失败');
+                }
+                try { await consume(response); }
+                catch (error) {
+                  signal.throwIfAborted();
+                  if (!(error instanceof StreamInterrupted) || cancelled) throw error;
+                  await recover(sequenced && !(error instanceof ReplayUnavailable));
+                }
               }
             }
             if (!cancelled) controller.close();
           } catch (error) { if (!cancelled) controller.error(error); }
+          finally { if (active === operation) active = undefined; }
         },
-        async cancel() { cancelled = true; await reader?.cancel().catch(() => {}); },
+        async cancel() { cancelled = true; operation.abort(); await reader?.cancel().catch(() => {}); },
       });
     },
     async reconnectToStream() { return null; },

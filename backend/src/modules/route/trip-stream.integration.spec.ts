@@ -1,5 +1,6 @@
 import { AIMessage } from '@langchain/core/messages';
 import { TripAgentService } from './trip-agent.service';
+import type { TripStreamEnvelope } from './trip-stream-journal';
 import { type TripStreamEvent, TripSseWriter } from './trip-stream';
 import { EventEmitter } from 'node:events';
 import { TripConversationService } from './trip-conversation.service';
@@ -105,7 +106,7 @@ it('bounds backpressure and disconnects transport without throwing into the turn
 function responseFixture() {
   const response = Object.assign(new EventEmitter(), { status: jest.fn(), setHeader: jest.fn(), flushHeaders: jest.fn(),
     write: jest.fn().mockReturnValue(true), end: jest.fn(), destroy: jest.fn() });
-  const events = () => response.write.mock.calls.map(([frame]) => JSON.parse(frame.slice(6)) as TripStreamEvent);
+  const events = () => response.write.mock.calls.map(([frame]) => (JSON.parse(frame.slice(6)) as TripStreamEnvelope).event);
   return { response, events };
 }
 
@@ -139,6 +140,7 @@ it('only emits result after persisted completion and ends with one sanitized err
   const input = { id: 'persisted', text: '合成问题', sessionId: null };
   const pending = controller.streamConversation({} as never, input, response as never);
   await answering;
+  await new Promise<void>(resolve => setImmediate(resolve));
   expect(events().map(event => event.type)).toEqual(['start', 'text-delta']);
   complete(); await pending;
   const saved = await service.sendMessage(account, input, async () => { throw new Error('must not reserve again'); });
@@ -153,7 +155,7 @@ it('only emits result after persisted completion and ends with one sanitized err
   expect(failed.response.end).toHaveBeenCalledTimes(1);
   const detached = responseFixture();
   detached.response.write.mockImplementation(frame => {
-    if (JSON.parse(frame.slice(6)).type === 'text-delta') detached.response.emit('close');
+    if (JSON.parse(frame.slice(6)).event?.type === 'text-delta') detached.response.emit('close');
     return true;
   });
   const detachedInput = { id: 'detached', text: '合成断开' };

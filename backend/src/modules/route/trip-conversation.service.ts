@@ -5,6 +5,7 @@ import { PostgresStore } from '@langchain/langgraph-checkpoint-postgres/store';
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TripStreamObserver } from './trip-stream';
+import { TripStreamJournal, type TripStreamEnvelope } from './trip-stream-journal';
 import { Pool } from 'pg';
 import { z } from 'zod/v4';
 import { tripSearchCriteria } from './ai-trip-intent';
@@ -83,7 +84,7 @@ export class TripConversationService implements OnModuleDestroy {
     if (!url && process.env.NODE_ENV === 'test') {
       const saver = new MemorySaver();
       const store = new InMemoryStore();
-      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store), archive: new TripConversationHistory() };
+      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store), archive: new TripConversationHistory(), journal: new TripStreamJournal() };
     }
     if (!url) throw new ServiceUnavailableException('会话存储尚未配置');
     if (!this.pool) {
@@ -97,8 +98,9 @@ export class TripConversationService implements OnModuleDestroy {
     store['core'].pool.on('error', () => {});
     try {
       const archive = new TripConversationHistory(this.pool);
-      await this.withDbLock(SCHEMA_LOCK, async () => { await saver.setup(); await store.setup(); await archive.setup(); }, true);
-      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store), archive };
+      const journal = new TripStreamJournal(this.pool);
+      await this.withDbLock(SCHEMA_LOCK, async () => { await saver.setup(); await store.setup(); await archive.setup(); await journal.setup(); }, true);
+      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store), archive, journal };
     } catch (error) {
       await store.stop();
       throw error;
@@ -269,7 +271,7 @@ export class TripConversationService implements OnModuleDestroy {
     return (await this.sendMessage(accountId, input, reserve)).turn;
   }
 
-  async sendMessage(accountId: string, input: unknown, reserve: () => Promise<void>, emit?: TripStreamObserver) {
+  async sendMessage(accountId: string, input: unknown, reserve: () => Promise<void>, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void) {
     const parsed = messageSchema.safeParse(input);
     if (!parsed.success) throw new BadRequestException('请提供一条有效的对话消息');
     const thread = this.config(accountId).configurable.thread_id;
@@ -281,17 +283,18 @@ export class TripConversationService implements OnModuleDestroy {
       try {
         const result = await running.promise;
         emit?.({ type: 'start', sessionId: result.sessionId });
+        if (envelope) await this.performMessage(accountId, parsed.data, reserve, undefined, envelope);
         return result;
       } finally { running.waiters--; }
     }
     if (this.pending.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
-    const operation = () => this.performMessage(accountId, parsed.data, reserve, emit);
+    const operation = () => this.performMessage(accountId, parsed.data, reserve, emit, envelope);
     const promise = emit ? this.events.run(emit, operation) : operation();
     this.pending.set(thread, { input: parsed.data, promise, waiters: 0 });
     try { return await promise; } finally { this.pending.delete(thread); }
   }
 
-  private async performMessage(accountId: string, input: z.infer<typeof messageSchema>, reserve: () => Promise<void>, emit?: TripStreamObserver) {
+  private async performMessage(accountId: string, input: z.infer<typeof messageSchema>, reserve: () => Promise<void>, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void) {
     const context = await this.getStore();
     const config = this.config(accountId);
     const thread = config.configurable.thread_id;
@@ -307,12 +310,57 @@ export class TripConversationService implements OnModuleDestroy {
       if (saved) {
         if (saved.message.text !== input.text) throw new ConflictException('消息标识已使用');
         emit?.({ type: 'start', sessionId: snapshot.traceSession! });
+        if (envelope) {
+          const key = { account: thread, session: snapshot.traceSession!, request: input.id };
+          const owner = await context.journal.begin(key);
+          if (owner) await context.journal.append(key, owner, { type: 'start', sessionId: key.session });
+          const page = await context.journal.read(thread, input.id, key.session, 0);
+          if (!page.terminal) await context.journal.append(key, owner ?? page.owner, { type: 'result', reply: saved.reply, sessionId: key.session });
+          (await context.journal.read(thread, input.id, key.session, 0)).events.forEach(envelope);
+        }
         return { turn: saved, sessionId: snapshot.traceSession! };
       }
       if (current && (await context.archive.header(thread, current))?.archived) throw new ConflictException('请先恢复已归档的会话');
-      await reserve();
       const incoming = { id: input.id, text: input.text };
       const sessionId = snapshot.traceSession ?? randomUUID();
+      const key = { account: thread, session: sessionId, request: input.id };
+      // Check any prior journal even on JSON: a failed/abandoned paid stream
+      // must not become another model attempt merely by changing transport.
+      let prior: Awaited<ReturnType<TripStreamJournal['read']>> | undefined;
+      try { prior = await context.journal.read(thread, input.id, sessionId, 0); }
+      catch (error) { if (!(error instanceof NotFoundException)) throw error; }
+      if (prior) {
+        if (envelope) { prior.events.forEach(envelope); return Promise.reject(new ConflictException('回复处理未完成，请查看会话历史；不要重复发送问题')); }
+        throw new ConflictException('回复处理未完成，请查看会话历史；不要重复发送问题');
+      }
+      let owner: string | null = null;
+      let queue = Promise.resolve();
+      let pendingWrites = 0;
+      let pendingBytes = 0;
+      let failure: unknown;
+      if (envelope) {
+        // Persist the actual new session before exposing start, so reconnects
+        // and crashes cannot allocate a different journal key for this turn.
+        if (!snapshot.traceSession) await context.graph.updateState(config, { traceSession: sessionId, turns: [], traceTurn: 0, incoming: null }, 'answer');
+        owner = await context.journal.begin(key);
+        if (!owner) throw new ConflictException('回复已接受，请恢复已有回复');
+        const start = await context.journal.append(key, owner, { type: 'start', sessionId });
+        if (!start) throw new ServiceUnavailableException('STREAM_UNAVAILABLE');
+        envelope(start);
+      }
+      const observe: TripStreamObserver = event => {
+        if (!owner) { emit?.(event); return; }
+        if (event.type === 'start' || failure) return;
+        const bytes = Buffer.byteLength(JSON.stringify(event));
+        if (pendingWrites >= 64 || pendingBytes + bytes > 256 * 1024) { failure = new ServiceUnavailableException('STREAM_UNAVAILABLE'); return; }
+        pendingWrites++; pendingBytes += bytes;
+        queue = queue.then(async () => {
+          if (failure) return;
+          const frame = await context.journal.append(key, owner!, event);
+          if (!frame) throw new ServiceUnavailableException('STREAM_UNAVAILABLE');
+          envelope?.(frame);
+        }).catch(error => { failure = error; }).finally(() => { pendingWrites--; pendingBytes -= bytes; });
+      };
       const run = async () => {
         emit?.({ type: 'start', sessionId });
         const result = await context.graph.invoke({ incoming, traceSession: sessionId,
@@ -324,8 +372,35 @@ export class TripConversationService implements OnModuleDestroy {
         return { turn: result.turns[result.turns.length - 1], sessionId: result.traceSession };
       };
       // Message IDs are unique within a conversation, not necessarily across new conversations.
-      return this.budget ? this.budget.withQuestion(JSON.stringify([thread, sessionId]), input.id, accountId, run) : run();
+      try {
+        await reserve();
+        const execute = () => this.budget ? this.budget.withQuestion(JSON.stringify([thread, sessionId]), input.id, accountId, run) : run();
+        const result = await (owner ? this.events.run(observe, execute) : execute());
+        await queue;
+        if (failure) throw failure;
+        if (owner) {
+          const frame = await context.journal.append(key, owner, { type: 'result', reply: result.turn.reply, sessionId: result.sessionId });
+          if (!frame) throw new ServiceUnavailableException('STREAM_UNAVAILABLE');
+          envelope?.(frame);
+        }
+        return result;
+      } catch (error) {
+        await queue;
+        if (owner) {
+          const frame = await context.journal.append(key, owner, { type: 'error', message: failure ? '回复恢复暂不可用，请查看会话历史；不要重复发送问题' : '行程助手暂时无法回答，请查看会话历史；不要重复发送问题' });
+          if (frame) envelope?.(frame);
+        }
+        throw error;
+      }
     }, true);
+  }
+
+  async streamPage(accountId: string, requestId: string, sessionId: string | undefined, after: number) {
+    if (!/^[\w-]{1,64}$/.test(requestId) || (sessionId !== undefined && !z.uuid().safeParse(sessionId).success) || !Number.isSafeInteger(after) || after < 0 || after > 2000) {
+      throw new BadRequestException('无效的回复恢复参数');
+    }
+    const context = await this.getStore();
+    return context.journal.read(this.config(accountId).configurable.thread_id, requestId, sessionId, after);
   }
 
   async reset(accountId: string, purgeRegression = false) {

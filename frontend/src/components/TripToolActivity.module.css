@@ -1,0 +1,6 @@
+.activity { margin: 12px 0; color: var(--slate); font-size: 12px; border-left: 2px solid var(--line); padding-left: 12px; }
+.activity summary { cursor: pointer; color: var(--navy); line-height: 1.8; }
+.activity ul { padding: 0; margin: 8px 0; list-style: none; }
+.activity li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.activity small { color: var(--slate); font-size: 11px; }
+.activity p { font-size: 11px; line-height: 1.6; margin: 8px 0 0; }
