@@ -1,5 +1,6 @@
 const browserSuites = Object.freeze([
   ['account', 'smoke-account.cjs'],
+  ['website-analytics', 'smoke-analytics.cjs'],
   ['destination-preview', 'smoke-default-preview.cjs'],
   ['guide', 'smoke-guide.cjs'],
   ['oauth-local-provider', 'smoke-oauth.cjs'],

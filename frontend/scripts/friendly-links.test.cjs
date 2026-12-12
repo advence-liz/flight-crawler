@@ -32,6 +32,7 @@ const dependencies = {
   },
   './Layout.module.css': {},
   './TripAgentHost': { __esModule: true, default: () => null },
+  './PageviewTracker': { __esModule: true, default: () => null },
 };
 const source = readFileSync(resolve(__dirname, '../src/components/Layout.tsx'), 'utf8');
 const { outputText } = transpileModule(source, {

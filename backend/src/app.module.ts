@@ -11,6 +11,7 @@ import { CrawlerModule } from './modules/crawler/crawler.module';
 import { SiteAuthModule } from './modules/route/site-auth.module';
 import { RouteModule } from './modules/route/route.module';
 import { RetentionModule } from './modules/maintenance/retention.module';
+import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { winstonConfig } from './config/logger.config';
 
 @Module({
@@ -40,6 +41,7 @@ import { winstonConfig } from './config/logger.config';
 
     // 业务模块
     SiteAuthModule,
+    AnalyticsModule,
     FlightModule,
     CrawlerModule,
     RouteModule,
