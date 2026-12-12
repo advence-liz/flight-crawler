@@ -38,7 +38,10 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
         if (!container) return false;
         let fiber = container[Object.keys(container).find(key => key.startsWith('__reactFiber$'))];
         while (fiber && typeof fiber.stateNode?.getEchartsInstance !== 'function') fiber = fiber.return;
-        return Boolean(fiber?.stateNode.eventHandlerRefs.click);
+        const component = fiber?.stateNode;
+        const chart = component?.getEchartsInstance();
+        return chart?.getModel()?.getSeriesByIndex(0)?.getData().count() === 5
+          && chart._$handlers?.click?.some(handler => handler.h === component.eventHandlerRefs.click);
       });
       return page.evaluate(async name => {
         const container = document.querySelector('.echarts-for-react');
