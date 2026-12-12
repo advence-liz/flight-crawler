@@ -1,0 +1,18 @@
+.markdown { min-width: 0; font-size: 14px; line-height: 1.85; overflow-wrap: anywhere; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown p { margin: 0 0 12px; }
+.markdown h3, .markdown h4, .markdown h5, .markdown h6 { margin: 18px 0 8px; font-size: 16px; line-height: 1.5; color: var(--navy); }
+.markdown ul, .markdown ol { padding-left: 24px; margin: 8px 0 12px; }
+.markdown li + li { margin-top: 4px; }
+.markdown a { color: var(--cobalt); text-decoration: underline; text-underline-offset: 3px; }
+.markdown blockquote { margin: 12px 0; padding: 4px 14px; border-left: 3px solid var(--line); color: var(--slate); }
+.markdown pre { max-width: 100%; overflow-x: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--porcelain); white-space: pre; font-size: 12px; line-height: 1.65; }
+.markdown code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .9em; }
+.markdown :not(pre) > code { padding: 2px 5px; background: var(--porcelain); border-radius: 4px; }
+.tableScroll { max-width: 100%; overflow-x: auto; margin: 12px 0; }
+.tableScroll table { border-collapse: collapse; font-size: 13px; }
+.tableScroll th, .tableScroll td { border: 1px solid var(--line); padding: 7px 10px; text-align: left; white-space: nowrap; }
+.tableScroll th { background: var(--porcelain); }
+.markdown hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
+.imageNote { color: var(--slate); font-size: 12px; }

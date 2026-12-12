@@ -213,6 +213,14 @@
   .composer { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
   .composer > small { font-size: 9px; line-height: 1.55; }
 }
+.floatingContext { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--slate); }
+.drawerManagement { padding: 12px 0; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.drawerManagement > strong { width: 100%; overflow-wrap: anywhere; font-size: 13px; }
+.drawerManagement .groupEditor { width: 100%; padding: 4px 0; }
+.answerState { display: block; margin: 0 0 9px; font-size: 10px; line-height: 1.6; color: var(--slate); }
+.privacyDetails { color: var(--slate); font-size: 10px; margin-top: 4px; line-height: 1.6; }
+.privacyDetails summary { cursor: pointer; }
+.privacyDetails p { margin: 6px 0 0; }
 .workbench.floatingWorkbench { display: flex; height: 100%; min-height: 0; }
 .floatingWorkbench .conversation { width: 100%; }
 .floatingWorkbench .conversationHeading { padding: 10px 16px; gap: 8px; }
