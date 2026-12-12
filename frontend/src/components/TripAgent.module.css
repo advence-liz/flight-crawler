@@ -213,6 +213,19 @@
   .composer { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
   .composer > small { font-size: 9px; line-height: 1.55; }
 }
+.workbench.floatingWorkbench { display: flex; height: 100%; min-height: 0; }
+.floatingWorkbench .conversation { width: 100%; }
+.floatingWorkbench .conversationHeading { padding: 10px 16px; gap: 8px; }
+.floatingWorkbench .conversationHeading h1 { font-size: 18px; }
+.floatingWorkbench .conversationHeading p { font-size: 10px; }
+.floatingWorkbench .mobileControls { display: flex; width: 100%; justify-content: space-between; }
+.floatingWorkbench .mobileControls > button:last-child { display: inline-flex; }
+.floatingWorkbench .groupEditor { padding: 7px 16px; }
+.floatingWorkbench .history { padding: 16px; }
+.floatingWorkbench .welcome { padding-top: 16px; }
+.floatingWorkbench .welcome h2 { font-size: 24px; }
+.floatingWorkbench .composer { padding: 10px 16px; }
+.floatingWorkbench .composer > small { font-size: 9px; }
 @media (prefers-reduced-motion: reduce) {
   .workbench *, .mobileDrawer * { scroll-behavior: auto; transition: none; }
 }

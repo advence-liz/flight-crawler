@@ -4,6 +4,7 @@ import { Link, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { CompassOutlined, AimOutlined, DatabaseOutlined, UnorderedListOutlined, EnvironmentOutlined, GlobalOutlined, HddOutlined, MenuOutlined, FieldTimeOutlined, BookOutlined, TeamOutlined, UserOutlined, SettingOutlined, CalendarOutlined, GithubOutlined } from '@ant-design/icons';
 import { getAiTripStatus } from '@/api/ai-trip';
 import { useSiteSession } from '@/hooks/useSiteSession';
+import TripAgentHost from './TripAgentHost';
 import styles from './Layout.module.css';
 
 const { Header, Content, Footer } = AntLayout;
@@ -18,6 +19,7 @@ function Layout() {
   const location = useLocation();
   const [drawerVisible, setDrawerVisible] = useState(false);
   const [tripAgentEnabled, setTripAgentEnabled] = useState(false);
+  const [assistantContainer, setAssistantContainer] = useState<HTMLDivElement | null>(null);
   const accountSession = useSiteSession();
   const { session, options } = accountSession;
   useEffect(() => {
@@ -103,6 +105,7 @@ function Layout() {
       <Content className={currentPath === '/trip-agent' ? styles.workbenchContent : undefined}
         style={{ padding: isMobile ? '16px' : '24px', background: '#f0f2f5' }}>
         <Outlet context={{ accountSession, tripAgentEnabled }} />
+        <div ref={setAssistantContainer} className={styles.assistantPage} hidden={currentPath !== '/trip-agent' || !signedIn} />
       </Content>
       <Footer className={styles.friendLinks}>
         <span>友情链接</span>
@@ -110,6 +113,7 @@ function Layout() {
           <a key={href} href={href} target="_blank" rel="noopener noreferrer">{label}</a>
         ))}
       </Footer>
+      <TripAgentHost signedIn={signedIn} enabled={tripAgentEnabled} pageContainer={assistantContainer} />
     </AntLayout>
   );
 }

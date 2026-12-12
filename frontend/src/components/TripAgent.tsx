@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AimOutlined, ArrowRightOutlined, FolderOpenOutlined, HistoryOutlined, PlusOutlined } from '@ant-design/icons';
 import { Sender } from '@ant-design/x';
 import { Alert, Button, Drawer, Grid, Modal, Spin } from 'antd';
@@ -10,7 +11,6 @@ import {
 } from '@/api/site-auth';
 import { restoreTripMessages, tripChatTransport, tripMessageText, type TripChatUiMessage } from '@/api/trip-chat-transport';
 import type { AiTripResults, TripSearchCriteria } from '@/api/ai-trip';
-import { useAccountPage } from '@/hooks/useSiteSession';
 import { formatFlightTime } from '@/utils/datetime';
 import styles from './TripAgent.module.css';
 
@@ -58,11 +58,13 @@ function SearchCriteria({ value }: { value: TripSearchCriteria }) {
   return <details className={styles.criteria}><summary>本次查询条件</summary><p>{items.filter(Boolean).join(' · ')}</p></details>;
 }
 
-export default function TripAgent() {
-  const { tripAgentEnabled } = useAccountPage();
+type TripAgentProps = { enabled: boolean; presentation: 'page' | 'floating'; container: HTMLDivElement; onMinimize: () => void };
+
+export default function TripAgent({ enabled: tripAgentEnabled, presentation, container, onMinimize }: TripAgentProps) {
   const screens = Grid.useBreakpoint();
-  const compact = !screens.xl;
-  const mobile = !screens.md;
+  const floating = presentation === 'floating';
+  const compact = floating || !screens.xl;
+  const mobile = floating || !screens.md;
   const [session, setSession] = useState<TripConversationSession | null>(null);
   const [sessions, setSessions] = useState<TripConversationSession[]>([]);
   const [query, setQuery] = useState('');
@@ -214,7 +216,7 @@ export default function TripAgent() {
       element.scrollTop = scrollRestore.current.top + element.scrollHeight - scrollRestore.current.height;
       scrollRestore.current = undefined;
     } else if (messages.length) last.current?.scrollIntoView({ block: 'end' });
-  }, [messages.length, pending, error]);
+  }, [messages.length, pending, error, presentation]);
 
   finished.current = id => {
     retry.current = undefined;
@@ -424,7 +426,7 @@ export default function TripAgent() {
     </div>
   </aside>;
 
-  return <div className={styles.workbench} data-testid="trip-workbench">
+  const workbench = <div className={`${styles.workbench} ${floating ? styles.floatingWorkbench : ''}`} data-testid="trip-workbench">
     {!compact && <div className={styles.desktopSidebar}>{sidebar}</div>}
     <main className={styles.conversation} data-testid="conversation-pane">
       <header className={styles.conversationHeading}>
@@ -432,6 +434,7 @@ export default function TripAgent() {
         <div className={styles.headingText}><span className={styles.agentLabel}><AimOutlined />行程助手</span><h1>{session?.title ?? '新的出发计划'}</h1><p>{archived ? '已归档 · 历史会话只读' : '查航班、比较选择，把想法变成可以继续完善的行程'}</p></div>
         {session && <div className={styles.sessionActions}><Button size="small" disabled={busy} onClick={() => { setNewTitle(session.title); setRenaming(true); }}>重命名</Button><Button size="small" disabled={busy} onClick={() => void editSession({ archived: !archived })}>{archived ? '恢复会话' : '归档会话'}</Button></div>}
         <Button className={styles.refreshConversation} size="small" disabled={busy} onClick={refreshConversation}>重新加载对话</Button>
+        {!floating && <Button size="small" aria-label="收起为浮动窗" onClick={onMinimize}>浮动窗</Button>}
       </header>
       {session && <div className={styles.groupEditor}><label htmlFor="trip-session-group">分组</label><input id="trip-session-group" aria-label="会话分组" placeholder="未分组" maxLength={40} value={newGroup} disabled={busy} onChange={event => setNewGroup(event.target.value)} /><Button size="small" disabled={busy || newGroup.trim() === session.group} onClick={() => void editSession({ group: newGroup.trim() })}>保存分组</Button></div>}
       <div ref={history} className={styles.history} role="log" aria-label="行程助手对话" aria-live="polite">
@@ -467,4 +470,5 @@ export default function TripAgent() {
       <label className={styles.renameLabel}>会话名称<input aria-label="会话名称" autoFocus maxLength={80} value={newTitle} onChange={event => setNewTitle(event.target.value)} /></label>
     </Modal>
   </div>;
+  return createPortal(workbench, container);
 }
