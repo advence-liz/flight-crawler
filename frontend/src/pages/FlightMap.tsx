@@ -46,6 +46,19 @@ const GRAPH_COLORS = {
   // 换成低调的青色而不是抹掉色相，降权感靠更低的透明度/字重传达）
 };
 
+interface SelectedMapCity {
+  id: string;
+  name: string;
+  nodeType: 'direct' | 'transfer';
+  hasReturn?: boolean;
+  isRoundTrip?: boolean;
+  flightCount?: number;
+  returnFlightCount?: number;
+  outboundCount?: number;
+  returnCount?: number;
+  via?: string;
+}
+
 // ─── 主页面 ──────────────────────────────────────────────────
 function FlightMap() {
   const [form] = Form.useForm();
@@ -61,6 +74,8 @@ function FlightMap() {
   const [transferRoundTrip, setTransferRoundTrip] = useState<TransferRoundTripDest[]>([]);
   const [transferOneWay, setTransferOneWay] = useState<TransferOneWayDest[]>([]);
   const [transferLoading, setTransferLoading] = useState(false);
+  const [selectedCity, setSelectedCity] = useState<SelectedMapCity | null>(null);
+  const chartRef = useRef<ReactEChartsCore>(null);
   // 用 ref 存最新的点击处理逻辑，配合 onEvents 的稳定引用，避免闭包过期又不触发重绑定
   const clickHandlerRef = useRef<(params: any) => void>(() => {});
   // 防止移动端 touch 触发多次 click，300ms 内只响应一次
@@ -77,6 +92,7 @@ function FlightMap() {
 
   const doSearch = async (originVal: string, startDate: string, endDate: string, flightType: string) => {
     setLoading(true);
+    setSelectedCity(null);
     setTransferRoundTrip([]);
     setTransferOneWay([]);
     try {
@@ -159,8 +175,9 @@ function FlightMap() {
     await doSearch(values.origin, startDate.format('YYYY-MM-DD'), endDate.format('YYYY-MM-DD'), values.flightType);
   };
 
-  const returnDests = destinations.filter(d => d.hasReturn);
-  const onewayDests = destinations.filter(d => !d.hasReturn);
+  // 选中城市只更新信息栏，不能重算 chartOption；否则 notMerge 会重置布局和缩放。
+  const returnDests = useMemo(() => destinations.filter(d => d.hasReturn), [destinations]);
+  const onewayDests = useMemo(() => destinations.filter(d => !d.hasReturn), [destinations]);
 
   const visibleDests = useMemo(() => {
     if (viewMode === 'return') return returnDests;
@@ -206,7 +223,7 @@ function FlightMap() {
           id: dest.destination,
           name: dest.destination,
           symbol: 'circle',
-          symbolSize: 6,
+          symbolSize: isMobile ? 24 : 6,
           itemStyle: { color: 'rgba(0,0,0,0)', borderWidth: 0 },
           label: {
             show: true,
@@ -264,7 +281,7 @@ function FlightMap() {
             id: city,
             name: city,
             symbol: 'circle',
-            symbolSize: 6,
+            symbolSize: isMobile ? 24 : 6,
             itemStyle: { color: 'rgba(0,0,0,0)', borderWidth: 0 },
             label: {
               show: true,
@@ -321,6 +338,8 @@ function FlightMap() {
     return {
       backgroundColor: '#0f172a',
       tooltip: {
+        show: !isMobile,
+        triggerOn: isMobile ? 'none' : 'mousemove|click',
         trigger: 'item',
         backgroundColor: 'rgba(15,23,42,0.95)',
         borderColor: '#334155',
@@ -409,7 +428,9 @@ function FlightMap() {
           type: 'graph',
           layout: 'force',
           roam: true,
-          draggable: true,
+          draggable: !isMobile,
+          selectedMode: isMobile ? 'single' : false,
+          select: { label: { fontWeight: 700 } },
           nodes,
           edges,
           categories: [
@@ -425,16 +446,18 @@ function FlightMap() {
             repulsion: isMobile ? 400 : 600,
             gravity: isMobile ? 0.35 : 0.25,
             edgeLength: isMobile ? [140, 260] : [200, 360],
-            layoutAnimation: true,
+            layoutAnimation: !isMobile,
             friction: 0.6,
           },
           emphasis: {
-            focus: 'adjacency',
+            disabled: isMobile,
+            focus: isMobile ? 'none' : 'adjacency',
             lineStyle: { width: isMobile ? 3 : 4 },
           },
           label: {
             position: 'bottom',
             distance: 4,
+            padding: isMobile ? [6, 8] : 0,
           },
           edgeSymbol: ['none', 'arrow'],
           lineStyle: { curveness: 0.15 },
@@ -475,8 +498,23 @@ function FlightMap() {
   clickHandlerRef.current = (params: any) => {
     const destination = params.data?.id;
     if (params.dataType !== 'node' || !destination || destination === origin) return;
-    // 移动端与桌面端一致：点击目的地直接规划，不再先打开详情抽屉。
-    navigate(buildPlanUrl(destination));
+    if (isMobile) {
+      setSelectedCity(current => current?.id === destination ? null : params.data);
+    } else {
+      navigate(buildPlanUrl(destination));
+    }
+  };
+
+  const clearSelection = () => {
+    if (selectedCity) {
+      chartRef.current?.getEchartsInstance()?.dispatchAction({ type: 'unselect', seriesIndex: 0, name: selectedCity.id });
+    }
+    setSelectedCity(null);
+  };
+
+  const changeViewMode = (mode: typeof viewMode) => {
+    setSelectedCity(null);
+    setViewMode(mode);
   };
 
   return (
@@ -587,7 +625,7 @@ function FlightMap() {
             isMobile ? (
               <Radio.Group
                 value={viewMode}
-                onChange={e => setViewMode(e.target.value)}
+                onChange={e => changeViewMode(e.target.value)}
                 size="small"
                 optionType="button"
                 buttonStyle="solid"
@@ -607,7 +645,7 @@ function FlightMap() {
                 </Space>
                 <Radio.Group
                   value={viewMode}
-                  onChange={e => setViewMode(e.target.value)}
+                  onChange={e => changeViewMode(e.target.value)}
                   size="small"
                   optionType="button"
                   buttonStyle="solid"
@@ -623,6 +661,7 @@ function FlightMap() {
         >
           {chartOption ? (
             <ReactEChartsCore
+              ref={chartRef}
               echarts={echarts}
               option={chartOption}
               style={{ height: isMobile ? Math.round(window.innerHeight * 0.62) : 660, background: '#0f172a', touchAction: isMobile ? 'none' : undefined }}
@@ -643,11 +682,43 @@ function FlightMap() {
           )}
           <div style={{ padding: '8px 16px', background: '#0f172a', color: '#475569', fontSize: isMobile ? 11 : 12, borderTop: '1px solid #1e293b' }}>
             {isMobile ? (
-              <span>提示：双指缩放 · <span style={{ color: GRAPH_COLORS.oneWay }}>点击目的地跳转规划</span></span>
+              <span>提示：单指平移 · 双指缩放 · 轻点选中，再点取消</span>
             ) : (
               <span>提示：可拖拽节点调整布局 · 滚轮缩放 · 悬浮节点查看详情 · <span style={{ color: GRAPH_COLORS.oneWay }}>点击目的地节点跳转行程规划</span></span>
             )}
           </div>
+          {isMobile && (
+            <div data-testid="flight-map-selection" role="region" aria-label="已选目的地"
+              style={{ padding: '12px 16px', minHeight: 124, boxSizing: 'border-box' }}>
+              {selectedCity ? (
+                <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                  <div aria-live="polite" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <strong>{origin} → {selectedCity.name}</strong>
+                    <Button type="text" aria-label="取消选择" onClick={clearSelection}>取消</Button>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div style={{ fontSize: 12, minWidth: 0 }}>
+                      {selectedCity.nodeType === 'transfer' ? (
+                        <>
+                          <div>{selectedCity.isRoundTrip ? '中转往返' : '中转单程'}{selectedCity.via && ` · 经 ${selectedCity.via}`}</div>
+                          <div>去程 {selectedCity.outboundCount} 条方案{selectedCity.isRoundTrip && ` · 返程 ${selectedCity.returnCount} 条`}</div>
+                        </>
+                      ) : (
+                        <>
+                          <div>{selectedCity.hasReturn ? '可往返' : '仅单程'}</div>
+                          <div>去程 {selectedCity.flightCount} 班{selectedCity.hasReturn && ` · 返程 ${selectedCity.returnFlightCount} 班`}</div>
+                        </>
+                      )}
+                    </div>
+                    <Button type="primary" size="large" aria-label="规划路线" style={{ flexShrink: 0 }}
+                      onClick={() => navigate(buildPlanUrl(selectedCity.id))}>规划路线</Button>
+                  </div>
+                </Space>
+              ) : (
+                <div style={{ fontSize: 13 }}>轻点地图中的城市查看航班，再选择「规划路线」。地图可继续平移和缩放。</div>
+              )}
+            </div>
+          )}
         </Card>
       )}
 
