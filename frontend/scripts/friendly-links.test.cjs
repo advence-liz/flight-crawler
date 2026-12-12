@@ -49,10 +49,11 @@ for (const mobile of [false, true]) {
     for (const route of ['/', '/destination', '/route-planner', '/guide', '/trip-agent']) {
       pathname = route;
       const html = renderToStaticMarkup(React.createElement(Layout));
-      const prominentLinks = html.match(/<nav\b[^>]*aria-label="友情链接"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
-      assert.ok(prominentLinks, `${route}: friend links must also appear below the header`);
-      assert.ok(html.indexOf('</header>') < html.indexOf('<nav'));
-      assert.ok(html.indexOf('</nav>') < html.indexOf('<main'));
+      const header = html.match(/<header\b[^>]*>([\s\S]*?)<\/header>/)?.[1];
+      assert.ok(header, `${route}: the shared layout must preserve its header`);
+      const prominentLinks = header.match(/<nav\b[^>]*aria-label="友情链接"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+      assert.ok(prominentLinks, `${route}: friend links must be integrated into the existing header`);
+      assert.doesNotMatch(html.slice(html.indexOf('</header>') + 9, html.indexOf('<main')), /<nav/);
       assert.match(prominentLinks, /href="https:\/\/moyu-calendar\.onrender\.com\/"/);
       assert.match(prominentLinks, /href="https:\/\/github\.com\/advence-liz\/flight-crawler"/);
       assert.match(prominentLinks, /摸鱼日历/);
