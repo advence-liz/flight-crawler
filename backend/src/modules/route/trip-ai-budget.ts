@@ -1,6 +1,12 @@
 import { HttpException, HttpStatus, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { TripAiLedger, TripAiLedgerError } from './trip-ai-ledger';
 import { quoteUsage } from './trip-ai-pricing';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
+import type { QuestionScope, QuestionSource } from './trip-ai-ledger';
+
+const sourceContext = new AsyncLocalStorage<QuestionSource>();
+const questionContext = new AsyncLocalStorage<QuestionScope & { databaseUrl?: string }>();
 
 @Injectable()
 export class TripAiBudget {
@@ -8,10 +14,33 @@ export class TripAiBudget {
 
   constructor(private readonly ledger: TripAiLedger) {}
 
+  withSource<T>(source: QuestionSource, run: () => T): T {
+    return sourceContext.run(source, run);
+  }
+
+  withQuestion<T>(thread: string, messageId: string, userId: string, run: () => T): T {
+    const questionId = createHash('sha256').update(JSON.stringify(['trip-question-v1', thread, messageId])).digest('hex');
+    return questionContext.run({ questionId, messageId, userId, source: sourceContext.getStore() ?? 'user' }, run);
+  }
+
+  async questionCost() {
+    const scope = questionContext.getStore();
+    if (!scope?.databaseUrl) return undefined;
+    // Only the current authenticated server-created question can be queried.
+    return this.access(() => this.ledger.questionCost(scope.databaseUrl!, scope));
+  }
+
+  costs(databaseUrl: string) {
+    return this.access(() => this.ledger.costs(databaseUrl));
+  }
+
   async run<T>(databaseUrl: string, channel: 'chat' | 'interpret', send: () => PromiseLike<T>,
     getUsage: (response: T) => unknown, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
-    const ticket = await this.access(() => this.ledger.reserve(databaseUrl, channel));
+    const context = questionContext.getStore();
+    if (context) context.databaseUrl = databaseUrl;
+    const scope = context ? { questionId: context.questionId, messageId: context.messageId, source: context.source, userId: context.userId } : undefined;
+    const ticket = await this.access(() => this.ledger.reserve(databaseUrl, channel, scope));
     if (!ticket) throw new HttpException({ statusCode: 429, code: 'TRIP_AI_DAILY_BUDGET',
       message: '今日 AI 额度不足，按北京时间零点恢复；你仍可手动查询航班。' }, HttpStatus.TOO_MANY_REQUESTS);
 

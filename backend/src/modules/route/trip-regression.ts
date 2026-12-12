@@ -107,7 +107,7 @@ export class TripRegressionController {
     if (oracle.coverage === 'none' || (step === 'weekend' && !oracle.destinations.length)) {
       throw new HttpException('No usable flight fixture in the current snapshot', 422);
     }
-    const { reply } = existing ?? await this.conversation.send(id, { id: step, text: test.text }, () => this.reserve());
+    const { reply } = existing ?? await this.model.withRegressionSource(() => this.conversation.send(id, { id: step, text: test.text }, () => this.reserve()));
     const actual = this.verifyDateTurn(reply, step, now);
     const results = reply.results;
     if (!results || results.coverage !== oracle.coverage || results.destinations.length !== oracle.destinations.length) {
@@ -139,7 +139,7 @@ export class TripRegressionController {
     const text = window ? `查${REGRESSION_ORIGIN}出发，整趟行程在 ${window.startDate} 至 ${window.endDate} 内，直飞往返，目的地不限，用666权益卡。${candidate ? '希望不下雨，酒店每晚不超过500元。' : ''}`
       : step === 'clear-requirements' ? '取消天气和酒店预算要求，先别重新查航班。'
         : `其他条件不变，只筛选返程 ${REGRESSION_RETURN_AFTER} 后起飞的航班。`;
-    const turn = existing ?? await this.conversation.send(id, { id: step, text }, () => this.reserve());
+    const turn = existing ?? await this.model.withRegressionSource(() => this.conversation.send(id, { id: step, text }, () => this.reserve()));
     const criteria = turn.reply.criteria;
     if (step === 'clear-requirements') {
       if (criteria || turn.reply.results || !isDeepStrictEqual(turn.reply.unverifiedConstraints, [])) {

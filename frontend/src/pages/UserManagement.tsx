@@ -4,6 +4,8 @@ import { PlusOutlined } from '@ant-design/icons';
 import { isAxiosError } from 'axios';
 import { createMcpUser, issueMcpToken, listMcpUsers, revokeMcpToken, setMcpUserActive, type McpUser } from '@/api/mcp-users';
 import styles from './UserManagement.module.css';
+import { getTripCosts } from '@/api/site-auth';
+import { formatNanoCny, type AllTripCosts } from '@/api/trip-cost';
 
 function failure(error: unknown) {
   const status = isAxiosError(error) ? error.response?.status : undefined;
@@ -19,6 +21,8 @@ export default function UserManagement() {
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const [roster, setRoster] = useState<{ users: McpUser[]; hasMore: boolean }>();
+  const [costs, setCosts] = useState<AllTripCosts['users']>();
+  const [costError, setCostError] = useState(false);
   const [readError, setReadError] = useState('');
   const [writeError, setWriteError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -35,6 +39,22 @@ export default function UserManagement() {
       .catch((error: unknown) => { if (active) setReadError(failure(error)); });
     return () => { active = false; };
   }, [page, revision]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setCosts(undefined); setCostError(false);
+    void getTripCosts(controller.signal).then(value => {
+      if (!controller.signal.aborted) { if (!Array.isArray(value.users)) throw new Error('Invalid cost statistics'); setCosts(value.users); }
+    }).catch(() => { if (!controller.signal.aborted) setCostError(true); });
+    return () => controller.abort();
+  }, [revision]);
+
+  function userCostLabel(userId: string) {
+    if (costError) return '成本统计暂不可用';
+    if (!costs) return '正在读取成本…';
+    const cost = costs.find(value => value.userId === userId);
+    return cost ? `近7天 ${cost.questionCount} 个问题 · 已知费用 ${formatNanoCny(cost.totalEstimatedNanoCny)} · 已结算均价 ${formatNanoCny(cost.averageEstimatedNanoCny)}${cost.unknownQuestionCount || cost.pendingQuestionCount ? ' · 含未确认费用' : ''}` : '近7天暂无关联的问题记录';
+  }
 
   async function change(run: () => Promise<void>) {
     setWriteError('');
@@ -79,7 +99,9 @@ export default function UserManagement() {
         ? <Empty description="还没有受邀用户。新建用户后，再为其发放 Token。" /> : <>
         <div className={styles.columns} aria-hidden="true"><span>用户</span><span>访问状态</span><span>今日调用</span><span>操作</span></div>
         <div role="list">{roster.users.map(user => <div className={styles.row} role="listitem" key={user.id}>
-          <strong className={styles.name}>{user.name}{user.email && <small style={{ display: 'block', fontWeight: 'normal' }}>{user.email}</small>}</strong>
+          <strong className={styles.name}>{user.name}{user.email && <small style={{ display: 'block', fontWeight: 'normal' }}>{user.email}</small>}
+            <small style={{ display: 'block', fontWeight: 'normal' }}>{userCostLabel(user.id)}</small>
+          </strong>
           <span>{user.active ? user.hasToken ? <Tag color="green">已发放 Token</Tag> : <Tag>未发放 Token</Tag> : <Tag color="red">已停用</Tag>}</span>
           <span className={styles.calls}><span className={styles.mobileLabel}>今日调用 </span>{user.todayCalls} 次</span>
           <Space wrap size={4}>

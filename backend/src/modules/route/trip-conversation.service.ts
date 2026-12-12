@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, NotFoundException, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, NotFoundException, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { Annotation, END, InMemoryStore, MemorySaver, START, StateGraph, type BaseCheckpointSaver, type BaseStore } from '@langchain/langgraph';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import { PostgresStore } from '@langchain/langgraph-checkpoint-postgres/store';
@@ -11,6 +11,7 @@ import { tripSearchCriteria } from './ai-trip-intent';
 import { TripAgentService } from './trip-agent.service';
 import { TripPersonalMemory, type PersonalMemoryChanges } from './trip-personal-memory';
 import type { RunnableConfig } from '@langchain/core/runnables';
+import { TripAiBudget } from './trip-ai-budget';
 import { TripConversationHistory, type ConversationMemory, type ConversationTurn } from './trip-conversation-history';
 
 const messageSchema = z.object({ id: z.string().regex(/^[\w-]{1,64}$/), text: z.string().trim().min(1).max(500), sessionId: z.uuid().nullable().optional() }).strict();
@@ -47,7 +48,7 @@ export class TripConversationService implements OnModuleDestroy {
   private readonly pending = new Map<string, { input: z.infer<typeof messageSchema>; promise: Promise<{ turn: Turn; sessionId: string }>; waiters: number }>();
   private store?: ReturnType<TripConversationService['initialize']>;
 
-  constructor(private readonly agent: TripAgentService) {}
+  constructor(private readonly agent: TripAgentService, @Optional() private readonly budget?: TripAiBudget) {}
 
   private createGraph(saver: BaseCheckpointSaver, store: BaseStore) {
     const personal = new TripPersonalMemory(store);
@@ -312,14 +313,18 @@ export class TripConversationService implements OnModuleDestroy {
       await reserve();
       const incoming = { id: input.id, text: input.text };
       const sessionId = snapshot.traceSession ?? randomUUID();
-      emit?.({ type: 'start', sessionId });
-      const result = await context.graph.invoke({ incoming, traceSession: sessionId,
-        historyCount: snapshot.historyCount ?? snapshot.traceTurn ?? snapshot.turns?.length ?? 0,
-        traceTurn: (snapshot.traceTurn ?? snapshot.turns?.length ?? 0) + 1 }, config);
-      await this.finishMemory(context, thread, result);
-      // Checkpoint first: a failed archive write is repaired on retry without another model call.
-      await context.archive.save(thread, result);
-      return { turn: result.turns[result.turns.length - 1], sessionId: result.traceSession };
+      const run = async () => {
+        emit?.({ type: 'start', sessionId });
+        const result = await context.graph.invoke({ incoming, traceSession: sessionId,
+          historyCount: snapshot.historyCount ?? snapshot.traceTurn ?? snapshot.turns?.length ?? 0,
+          traceTurn: (snapshot.traceTurn ?? snapshot.turns?.length ?? 0) + 1 }, config);
+        await this.finishMemory(context, thread, result);
+        // Checkpoint first: a failed archive write is repaired on retry without another model call.
+        await context.archive.save(thread, result);
+        return { turn: result.turns[result.turns.length - 1], sessionId: result.traceSession };
+      };
+      // Message IDs are unique within a conversation, not necessarily across new conversations.
+      return this.budget ? this.budget.withQuestion(JSON.stringify([thread, sessionId]), input.id, accountId, run) : run();
     }, true);
   }
 

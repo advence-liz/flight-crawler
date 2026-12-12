@@ -62,7 +62,7 @@ describe('date regression journey', () => {
     });
     const search = jest.fn().mockResolvedValue(fixture);
     const deps = [{ read, send }, { reserveTripRegression: reserve }, { runtime: async () => ({ chat: true }) },
-      { enabled: () => true }, { search }] as unknown as ConstructorParameters<typeof TripRegressionController>;
+      { enabled: () => true, withRegressionSource: <T>(run: () => T) => run() }, { search }] as unknown as ConstructorParameters<typeof TripRegressionController>;
     const controller = new TripRegressionController(...deps);
     jest.spyOn(controller as unknown as { subject: () => Promise<string> }, 'subject').mockResolvedValue('test-regression');
     jest.spyOn(Date, 'now').mockReturnValue(Date.parse(now) - 8 * 3_600_000);
@@ -128,7 +128,7 @@ describe('answer-first production regression journey', () => {
     const send = jest.fn().mockImplementation(async (_id, message, approve) => { await approve(); return { ...first, message }; });
     const search = jest.fn().mockResolvedValue(results);
     const deps = [{ read: async () => ({ turns }), send }, { reserveTripRegression: reserve }, { runtime: async () => ({ chat: true }) },
-      { enabled: () => true }, { search }] as unknown as ConstructorParameters<typeof TripRegressionController>;
+      { enabled: () => true, withRegressionSource: <T>(run: () => T) => run() }, { search }] as unknown as ConstructorParameters<typeof TripRegressionController>;
     const controller = new TripRegressionController(...deps);
     jest.spyOn(controller as unknown as { subject: () => Promise<string> }, 'subject').mockResolvedValue('test-regression');
     jest.spyOn(Date, 'now').mockReturnValue(Date.parse(now) - 8 * 3_600_000);
