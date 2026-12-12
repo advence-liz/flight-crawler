@@ -292,7 +292,7 @@ const connectionString = process.env.TEST_TRIP_AI_DATABASE_URL;
   it('never sends an official request without a budget DB or with a production gateway', async () => {
     process.env.TRIP_AI_BUDGET_DATABASE_URL = '';
     try {
-      expect(await (await request('status')).json()).toEqual({ enabled: false, chatEnabled: false });
+      expect(await (await request('status')).json()).toEqual({ enabled: false, chatEnabled: false, streamingEnabled: false });
       expect((await request('chat', chat)).status).toBe(503);
       expect((await request('interpret', interpret)).status).toBe(503);
       process.env.NODE_ENV = 'production';

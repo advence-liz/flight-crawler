@@ -1,7 +1,7 @@
 import { BadGatewayException, GatewayTimeoutException, HttpException, HttpStatus, Injectable, Logger, OnApplicationBootstrap, ServiceUnavailableException } from '@nestjs/common';
 import OpenAI from 'openai';
 import { ChatOpenAI } from '@langchain/openai';
-import type { BaseMessage } from '@langchain/core/messages';
+import type { AIMessageChunk, BaseMessage } from '@langchain/core/messages';
 import { tripIntentPrompt } from './ai-trip-intent';
 import { TripAiBudget } from './trip-ai-budget';
 import { TripTelemetry } from './trip-telemetry';
@@ -53,6 +53,10 @@ export class DeepSeekTripModel implements OnApplicationBootstrap {
     return Boolean(this.target());
   }
 
+  streamingEnabled(): boolean {
+    return this.enabled() && process.env.TRIP_AI_STREAMING_ENABLED !== 'false';
+  }
+
   private requireTarget() {
     const target = this.target();
     if (!target) throw new ServiceUnavailableException('AI 行程规划未启用');
@@ -73,23 +77,40 @@ export class DeepSeekTripModel implements OnApplicationBootstrap {
     return this.budget.setDailyLimit(this.budgetDatabase(), limitNanoCny);
   }
 
-  async invokeChat(messages: BaseMessage[], tools: Parameters<ChatOpenAI['bindTools']>[0], signal: AbortSignal, prompt?: TripPromptReference) {
+  async invokeChat(messages: BaseMessage[], tools: Parameters<ChatOpenAI['bindTools']>[0], signal: AbortSignal,
+    prompt?: TripPromptReference, onDelta?: (delta: string) => void) {
     const { baseURL, model, apiKey, databaseUrl } = this.requireTarget();
+    let emittedText = false;
     // Each actual HTTP attempt gets its own ticket; disable SDK retries.
     const attempt = () => {
       let usage: unknown;
       const client = new ChatOpenAI({
-        apiKey, model, useResponsesApi: false, maxRetries: 0,
+        apiKey, model, useResponsesApi: false, maxRetries: 0, streamUsage: true,
         timeout: 45_000, maxTokens: MAX_OUTPUT_TOKENS,
         modelKwargs: { thinking: { type: 'disabled' } },
         configuration: { baseURL, fetch: async (url, init) => {
           const response = await fetch(url, init);
           // Normalized token totals omit DeepSeek's cache pricing fields.
-          if (databaseUrl && response.ok) usage = (await response.clone().json().catch(() => null))?.usage;
+          if (!onDelta && databaseUrl && response.ok) usage = (await response.clone().json().catch(() => null))?.usage;
           return response;
         } },
       }).bindTools(tools);
-      const invoke = () => client.invoke(messages, { signal });
+      const invoke = async () => {
+        if (!onDelta) return client.invoke(messages, { signal });
+        let complete: AIMessageChunk | undefined;
+        const stream = await client.stream(messages, { signal });
+        for await (const chunk of stream) {
+          signal.throwIfAborted();
+          complete = complete ? complete.concat(chunk) : chunk;
+          // The pinned LangChain adapter emits a final metadata chunk with RAW
+          // DeepSeek usage (including cache hit/miss), not just normalized totals.
+          if (chunk.response_metadata.usage) usage = chunk.response_metadata.usage;
+          if (chunk.text) { emittedText = true; onDelta(chunk.text); }
+        }
+        signal.throwIfAborted();
+        if (!complete) throw new BadGatewayException('DeepSeek 没有返回完整回复，请重试');
+        return complete;
+      };
       const send = () => this.telemetry ? this.telemetry.spans.model(model, async report => {
         const response = await invoke();
         report(response.usage_metadata, { text: response.text,
@@ -102,7 +123,7 @@ export class DeepSeekTripModel implements OnApplicationBootstrap {
     try {
       return await attempt();
     } catch (error) {
-      if (signal.aborted || error instanceof HttpException || !(error instanceof Error)) throw error;
+      if (emittedText || signal.aborted || error instanceof HttpException || !(error instanceof Error)) throw error;
       const status = 'status' in error && typeof error.status === 'number' ? error.status : undefined;
       if (status === 408 || status === 409 || status === 429 || (status !== undefined && status >= 500)
         || error.name === 'APIConnectionError' || error.name === 'APIConnectionTimeoutError') return attempt();

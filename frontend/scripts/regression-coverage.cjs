@@ -5,6 +5,7 @@ const browserSuites = Object.freeze([
   ['oauth-local-provider', 'smoke-oauth.cjs'],
   ['search-performance', 'smoke-search-speed.cjs'],
   ['trip-assistant-ui', 'smoke-trip-agent.cjs'],
+  ['trip-streaming-ui', 'smoke-trip-streaming.cjs'],
   ['user-management', 'smoke-user-management.cjs'],
 ]);
 

@@ -1,5 +1,5 @@
-import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, HttpException, Param, Patch, Post, Query, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
-import type { Request } from 'express';
+import { BadRequestException, Body, Controller, Delete, Get, Header, HttpCode, HttpException, Param, Patch, Post, Query, Req, Res, ServiceUnavailableException, UseGuards } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { z } from 'zod/v4';
 import { dailyLimitNanoCny } from './trip-ai-pricing';
 import { FlightMcpQuota } from './flight-mcp-quota';
@@ -10,6 +10,7 @@ import { DeepSeekTripModel } from './deepseek-trip-model';
 import { TripAgentService } from './trip-agent.service';
 import { TripConversationService } from './trip-conversation.service';
 import { TripSettings } from './trip-settings';
+import { TripSseWriter } from './trip-stream';
 
 @Controller('routes/ai-trip')
 export class AiTripController {
@@ -92,6 +93,28 @@ export class AiTripController {
     return { ...result.turn, sessionId: result.sessionId };
   }
 
+  @Post('conversation/stream')
+  @HttpCode(200)
+  async streamConversation(@Req() req: Request, @Body() input: unknown, @Res() response: Response) {
+    const { id, isAdmin } = await this.auth.user(req, true);
+    // Unsupported transport is a pre-accept response: safe same-ID JSON fallback.
+    if (!this.model.streamingEnabled()) throw new HttpException('流式行程助手未启用', 501);
+    response.status(200);
+    response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    response.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
+    response.setHeader('X-Accel-Buffering', 'no');
+    const writer = new TripSseWriter(response);
+    response.flushHeaders();
+    try {
+      const result = await this.conversation.sendMessage(id, input, () => this.reserveChat(id, isAdmin), writer.emit);
+      // Checkpoint, personal memory, and archive are committed before result.
+      writer.emit({ type: 'result', reply: result.turn.reply, sessionId: result.sessionId });
+    } catch (error) {
+      // Never expose raw provider, storage, credentials, or account errors.
+      writer.emit({ type: 'error', message: error instanceof HttpException ? error.message : '行程助手暂时无法回答，请稍后重试' });
+    } finally { writer.finish(); }
+  }
+
   @Delete('conversation')
   @HttpCode(204)
   @Header('Cache-Control', 'no-store')
@@ -120,7 +143,7 @@ export class AiTripController {
   @Get('status')
   async status() {
     const enabled = this.model.enabled() && (await this.settings.runtime()).chat;
-    return { enabled, chatEnabled: enabled };
+    return { enabled, chatEnabled: enabled, streamingEnabled: enabled && this.model.streamingEnabled() };
   }
 
   @UseGuards(AdminGuard)

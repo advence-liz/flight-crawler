@@ -3,6 +3,8 @@ import { Annotation, END, InMemoryStore, MemorySaver, START, StateGraph, type Ba
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import { PostgresStore } from '@langchain/langgraph-checkpoint-postgres/store';
 import { createHash, randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { TripStreamObserver } from './trip-stream';
 import { Pool } from 'pg';
 import { z } from 'zod/v4';
 import { tripSearchCriteria } from './ai-trip-intent';
@@ -41,6 +43,8 @@ const SCHEMA_LOCK = 'suixinfei-trip-conversation-schema-v1';
 export class TripConversationService implements OnModuleDestroy {
   private pool?: Pool;
   private readonly writing = new Set<string>();
+  private readonly events = new AsyncLocalStorage<TripStreamObserver>();
+  private readonly pending = new Map<string, { input: z.infer<typeof messageSchema>; promise: Promise<{ turn: Turn; sessionId: string }>; waiters: number }>();
   private store?: ReturnType<TripConversationService['initialize']>;
 
   constructor(private readonly agent: TripAgentService) {}
@@ -58,9 +62,13 @@ export class TripConversationService implements OnModuleDestroy {
         if (older.length) summary = await this.agent.summarize(summary, text(older), { sessionId: traceSession, turn: traceTurn });
         const thread = config.configurable!.thread_id as string;
         const personalMemory = await personal.read(thread);
-        const { memoryChanges, ...reply } = await this.agent.chat({ messages: [...text(recent), { role: 'user', content: incoming.text }], previous,
+        const emit = this.events.getStore();
+        const request = { messages: [...text(recent), { role: 'user', content: incoming.text }], previous,
           ...(Object.keys(personalMemory).length ? { personalMemory } : {}),
-          ...(summary ? { summary } : {}), ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) }, { sessionId: traceSession, turn: traceTurn }, undefined, true);
+          ...(summary ? { summary } : {}), ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) };
+        const trace = { sessionId: traceSession, turn: traceTurn };
+        const { memoryChanges, ...reply } = await (emit ? this.agent.chat(request, trace, undefined, true, emit)
+          : this.agent.chat(request, trace, undefined, true));
         return { incoming: null, pendingMemory: memoryChanges ?? null, turns: [...recent, { message: incoming, reply }], summary, historyCount: historyCount + 1,
           previous: reply.criteria ?? previous, unverifiedConstraints: reply.unverifiedConstraints ?? unverifiedConstraints };
       })
@@ -110,12 +118,13 @@ export class TripConversationService implements OnModuleDestroy {
     return { configurable: { thread_id: key }, durability: 'sync' as const };
   }
 
-  private async withDbLock<T>(key: string, run: () => Promise<T>, wait = false): Promise<T> {
+  private async withDbLock<T>(key: string, run: () => Promise<T>, wait = false, waitMs = 5000): Promise<T> {
     if (!this.pool) return run();
     const client = await this.pool.connect();
     let releaseError: Error | undefined;
     try {
       await client.query('BEGIN');
+      if (wait) await client.query("SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)", [String(waitMs)]);
       const result = await client.query<{ locked: boolean }>(wait
         ? 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))'
         : 'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked', [key]);
@@ -134,12 +143,12 @@ export class TripConversationService implements OnModuleDestroy {
     }
   }
 
-  private async write<T>(thread: string, run: () => Promise<T>) {
+  private async write<T>(thread: string, run: () => Promise<T>, wait = false) {
     if (this.writing.has(thread)) throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
     // Reserve connections for checkpointer operations and restore requests.
     if (this.writing.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
     this.writing.add(thread);
-    try { return await this.safely(() => this.withDbLock(thread, run)); }
+    try { return await this.safely(() => this.withDbLock(thread, run, wait, 65_000)); }
     finally { this.writing.delete(thread); }
   }
 
@@ -175,13 +184,15 @@ export class TripConversationService implements OnModuleDestroy {
     if (!parsed.success) throw new BadRequestException('无效的历史分页参数');
     const context = await this.getStore();
     const thread = this.config(accountId).configurable.thread_id;
+    // A history read may repair checkpoints/archive rows. Concurrent instances
+    // must serialize those repairs, not reject an otherwise read-only restore.
     return this.write(thread, async () => {
       const snapshot = await this.load(context, thread);
       await context.archive.save(thread, snapshot);
       const session = parsed.data.sessionId ?? (snapshot.turns?.length ? snapshot.traceSession : undefined);
       if (!session) return { sessionId: null, session: null, turns: [] as Turn[], hasMore: false, before: null };
       return context.archive.page(thread, session, parsed.data.before);
-    });
+    }, true);
   }
 
   async sessions(accountId: string, offset: unknown = 0, filter: unknown = {}) {
@@ -257,9 +268,29 @@ export class TripConversationService implements OnModuleDestroy {
     return (await this.sendMessage(accountId, input, reserve)).turn;
   }
 
-  async sendMessage(accountId: string, input: unknown, reserve: () => Promise<void>) {
+  async sendMessage(accountId: string, input: unknown, reserve: () => Promise<void>, emit?: TripStreamObserver) {
     const parsed = messageSchema.safeParse(input);
     if (!parsed.success) throw new BadRequestException('请提供一条有效的对话消息');
+    const thread = this.config(accountId).configurable.thread_id;
+    const running = this.pending.get(thread);
+    if (running) {
+      if (JSON.stringify(running.input) !== JSON.stringify(parsed.data)) throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
+      if (running.waiters >= 8) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+      running.waiters++;
+      try {
+        const result = await running.promise;
+        emit?.({ type: 'start', sessionId: result.sessionId });
+        return result;
+      } finally { running.waiters--; }
+    }
+    if (this.pending.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+    const operation = () => this.performMessage(accountId, parsed.data, reserve, emit);
+    const promise = emit ? this.events.run(emit, operation) : operation();
+    this.pending.set(thread, { input: parsed.data, promise, waiters: 0 });
+    try { return await promise; } finally { this.pending.delete(thread); }
+  }
+
+  private async performMessage(accountId: string, input: z.infer<typeof messageSchema>, reserve: () => Promise<void>, emit?: TripStreamObserver) {
     const context = await this.getStore();
     const config = this.config(accountId);
     const thread = config.configurable.thread_id;
@@ -267,26 +298,29 @@ export class TripConversationService implements OnModuleDestroy {
       const snapshot = await this.load(context, thread);
       await context.archive.save(thread, snapshot);
       const current = snapshot.turns?.length ? snapshot.traceSession : null;
-      const saved = snapshot.traceSession ? await context.archive.find(thread, snapshot.traceSession, parsed.data.id) : undefined;
+      const saved = snapshot.traceSession ? await context.archive.find(thread, snapshot.traceSession, input.id) : undefined;
       // The first response can be lost before the client learns the new session ID.
-      if (parsed.data.sessionId !== undefined && parsed.data.sessionId !== current && !(parsed.data.sessionId === null && saved)) {
+      if (input.sessionId !== undefined && input.sessionId !== current && !(input.sessionId === null && saved)) {
         throw new ConflictException('会话已在其他页面切换，请刷新后重试');
       }
       if (saved) {
-        if (saved.message.text !== parsed.data.text) throw new ConflictException('消息标识已使用');
+        if (saved.message.text !== input.text) throw new ConflictException('消息标识已使用');
+        emit?.({ type: 'start', sessionId: snapshot.traceSession! });
         return { turn: saved, sessionId: snapshot.traceSession! };
       }
       if (current && (await context.archive.header(thread, current))?.archived) throw new ConflictException('请先恢复已归档的会话');
       await reserve();
-      const incoming = { id: parsed.data.id, text: parsed.data.text };
-      const result = await context.graph.invoke({ incoming, traceSession: snapshot.traceSession ?? randomUUID(),
+      const incoming = { id: input.id, text: input.text };
+      const sessionId = snapshot.traceSession ?? randomUUID();
+      emit?.({ type: 'start', sessionId });
+      const result = await context.graph.invoke({ incoming, traceSession: sessionId,
         historyCount: snapshot.historyCount ?? snapshot.traceTurn ?? snapshot.turns?.length ?? 0,
         traceTurn: (snapshot.traceTurn ?? snapshot.turns?.length ?? 0) + 1 }, config);
       await this.finishMemory(context, thread, result);
       // Checkpoint first: a failed archive write is repaired on retry without another model call.
       await context.archive.save(thread, result);
       return { turn: result.turns[result.turns.length - 1], sessionId: result.traceSession };
-    });
+    }, true);
   }
 
   async reset(accountId: string, purgeRegression = false) {
