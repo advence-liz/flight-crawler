@@ -48,6 +48,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
         let fiber = container[Object.keys(container).find(key => key.startsWith('__reactFiber$'))];
         while (fiber && typeof fiber.stateNode?.getEchartsInstance !== 'function') fiber = fiber.return;
         const chart = fiber.stateNode.getEchartsInstance();
+        window.__mapChart = chart;
         chart.setOption({ series: [{ force: { layoutAnimation: false } }] });
         await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
         const data = chart.getModel().getSeriesByIndex(0).getData();
@@ -69,10 +70,76 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
         await page.waitForFunction(() => document.body.innerText.includes('航线关系图') && document.body.innerText.includes('2'));
         await page.waitForFunction(() => !document.body.innerText.includes('搜索中'));
         await page.$eval('.echarts-for-react', element => element.scrollIntoView({ block: 'center' }));
-        const point = await locateLabel(city);
+        let point = await locateLabel(city);
+        if (mobile && city === '北京') {
+          const beforeZoom = await page.evaluate(() => window.__mapChart.getOption().series[0].zoom);
+          const bounds = await page.$eval('.echarts-for-react', el => {
+            const rect = el.getBoundingClientRect();
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+          });
+          const cdp = await page.target().createCDPSession();
+          const fingers = distance => [{ x: bounds.x - distance, y: bounds.y, id: 0 }, { x: bounds.x + distance, y: bounds.y, id: 1 }];
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(30) });
+          for (const distance of [32, 34, 36]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(distance) });
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await cdp.detach();
+          await page.waitForFunction(zoom => window.__mapChart.getOption().series[0].zoom > zoom, {}, beforeZoom);
+          assert.equal(await page.$('[data-testid="flight-map-selection"] button[aria-label="规划路线"]'), null, 'pinch zoom must not select a city');
+          point = await locateLabel(city);
+          const beforePan = await page.evaluate(() => window.__mapChart.getOption().series[0].center);
+          const pan = await page.target().createCDPSession();
+          await pan.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: point.x, y: point.y, id: 0 }] });
+          for (const offset of [6, 12, 18]) await pan.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x + offset, y: point.y + offset, id: 0 }] });
+          await pan.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await pan.detach();
+          await page.waitForFunction(center => JSON.stringify(window.__mapChart.getOption().series[0].center) !== JSON.stringify(center), {}, beforePan);
+          assert.equal(await page.$('[data-testid="flight-map-selection"] button[aria-label="规划路线"]'), null, 'panning must not select a city');
+          point = await locateLabel(city);
+        }
         assert.ok(point.x > 0 && point.x < (mobile ? 390 : 1280) && point.y > 0 && point.y < (mobile ? 844 : 900), `label ${city} must be on screen`);
-        if (mobile) await page.touchscreen.tap(point.x, point.y);
-        else await page.mouse.click(point.x, point.y);
+        if (mobile) {
+          const before = await page.evaluate(() => {
+            const chart = window.__mapChart;
+            const option = chart.getOption();
+            const series = chart.getModel().getSeriesByIndex(0);
+            return { draggable: option.series[0].draggable, tooltip: option.tooltip[0].show,
+              focus: option.series[0].emphasis.focus, symbolSize: option.series[0].data?.[1]?.symbolSize ?? option.series[0].nodes[1].symbolSize,
+              zoom: option.series[0].zoom, center: option.series[0].center,
+              positions: Array.from({ length: series.getData().count() }, (_, i) => series.getData().getItemLayout(i)) };
+          });
+          assert.equal(before.draggable, false, 'mobile gestures pan the map, not individual nodes');
+          assert.equal(before.tooltip, false, 'mobile tooltips must not obscure the map');
+          assert.equal(before.focus, 'none', 'other routes must remain visible');
+          assert.ok(before.symbolSize >= 24, 'mobile node touch targets must be larger than the old 6px mark');
+          await page.touchscreen.tap(point.x, point.y);
+          await page.waitForFunction(name => document.querySelector('[data-testid="flight-map-selection"]')?.textContent.includes(name), {}, city);
+          assert.ok((await page.evaluate(() => location.hash)).startsWith('#/flight-map?'), 'a city tap selects without navigating');
+          const after = await page.evaluate(() => {
+            const chart = window.__mapChart;
+            const option = chart.getOption();
+            const data = chart.getModel().getSeriesByIndex(0).getData();
+            return { zoom: option.series[0].zoom, center: option.series[0].center,
+              positions: Array.from({ length: data.count() }, (_, i) => data.getItemLayout(i)) };
+          });
+          assert.deepEqual(after, { zoom: before.zoom, center: before.center, positions: before.positions }, 'selection must preserve map layout and viewport');
+          assert.equal(await page.$('.ant-drawer-mask'), null, 'selection must not block the map with a drawer');
+          assert.equal(await page.evaluate(() => {
+            const data = window.__mapChart.getModel().getSeriesByIndex(0).getData();
+            return Array.from({ length: data.count() }, (_, i) => data.getItemGraphicEl(i)).some(el => el.currentStates.includes('blur'));
+          }), false, 'unselected cities must not be dimmed');
+          if (city === '北京') {
+            await page.screenshot({ path: '/tmp/mobile-map-selection-local.png' });
+            await page.click('[data-testid="flight-map-selection"] button[aria-label="取消选择"]');
+            await page.waitForFunction(() => !document.querySelector('[data-testid="flight-map-selection"]')?.textContent.includes('上海 → 北京'));
+            // Let the explicit 300ms duplicate-touch guard expire before selecting again.
+            await new Promise(done => setTimeout(done, 320));
+            await page.$eval('.echarts-for-react', el => el.scrollIntoView({ block: 'center' }));
+            point = await locateLabel(city);
+            await page.touchscreen.tap(point.x, point.y);
+            await page.waitForFunction(() => document.querySelector('[data-testid="flight-map-selection"]')?.textContent.includes('上海 → 北京'));
+          }
+          await page.click('[data-testid="flight-map-selection"] button[aria-label="规划路线"]');
+        } else await page.mouse.click(point.x, point.y);
         try {
           await page.waitForFunction(() => location.hash.startsWith('#/route-planner?'), { timeout: 3000 });
         } catch (error) {
