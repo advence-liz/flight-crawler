@@ -178,6 +178,12 @@ describe('bounded conversation summaries', () => {
     await expect(service.summarize('', messages)).rejects.toMatchObject({ status: 503, message: '上下文压缩暂不可用，原始历史仍已保留' });
   });
 
+  it('does not start another model attempt after the shared compaction deadline expires', async () => {
+    const { service, invokeChat } = setup();
+    await expect(service.summarize('', messages, undefined, AbortSignal.abort())).rejects.toMatchObject({ status: 504 });
+    expect(invokeChat).not.toHaveBeenCalled();
+  });
+
   it('aborts expired compression instead of accepting a late result', async () => {
     const { service, invokeChat } = setup();
     invokeChat.mockResolvedValue(new AIMessage({ content: '迟到的摘要', response_metadata: { finish_reason: 'stop' } }));

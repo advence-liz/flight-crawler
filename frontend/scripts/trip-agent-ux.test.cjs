@@ -17,6 +17,23 @@ function load(file) {
   } }).outputText, { module: compiled, exports: compiled.exports, URL, require: name => name.endsWith('.module.css') ? new Proxy({}, { get: (_, key) => String(key) }) : frontend(name) });
   return compiled.exports;
 }
+test('collapsed privacy explanation distinguishes model context, saved preferences and retained history', () => {
+  const source = readFileSync(resolve(__dirname, '../src/components/TripAgent.tsx'), 'utf8');
+  const details = source.match(/<details className=\{styles\.privacyDetails\}[^>]*>[\s\S]*?<\/details>/)?.[0];
+  assert.ok(details, 'keep the existing compact privacy disclosure');
+  assert.doesNotMatch(details, /<details[^>]*\bopen\b/);
+  for (const text of [
+    '短期上下文最多保留最近 5 轮对话',
+    '长回复在模型上下文中可能被截断，历史中的完整回复仍保留',
+    '更早对话会滚动摘要，摘要有信息损失，完整历史仍保留',
+    '跨会话旅行偏好需明确说“记住”或“忘记”',
+    '“忘记”只移除未来默认使用的偏好，不会删除已有对话、历史或摘要中的副本',
+    '新对话不会清除已保存的长期偏好',
+    '观测开启时脱敏信息发送至 Langfuse Japan',
+    '自动脱敏可能遗漏，请勿填写敏感信息',
+  ]) assert.ok(details.includes(text), `missing privacy boundary: ${text}`);
+  assert.doesNotMatch(details, /最近 10 条消息|彻底删除|完整隐私删除/);
+});
 test('renders safe Markdown headings, emphasis, lists, code and internally scrollable tables', () => {
   const Markdown = load('../src/components/TripMarkdown.tsx').default;
   const html = renderToStaticMarkup(React.createElement(Markdown, { text: '# 推荐\n\n- **直飞**\n- 往返\n\n```txt\n<script>literal code</script>\n```\n\n| 日期 | 方案 |\n| --- | --- |\n| 周末 | 直飞 |' }));

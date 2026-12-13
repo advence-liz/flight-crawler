@@ -99,13 +99,16 @@ export class TripAgentService {
     return switches?.tracing && this.telemetry ? this.telemetry.spans.turn(run, trace) : run();
   }
 
-  async summarize(summary: string, messages: { role: string; content: string }[], trace?: TripTrace) {
+  async summarize(summary: string, messages: { role: string; content: string }[], trace?: TripTrace, parentSignal?: AbortSignal) {
+    if (parentSignal?.aborted) throw new GatewayTimeoutException('上下文压缩超时，原始历史仍已保留');
     const switches = await this.settings?.runtime();
     const run = async () => {
+      if (parentSignal?.aborted) throw new GatewayTimeoutException('上下文压缩超时，原始历史仍已保留');
       if (!this.model.enabled()) throw new ServiceUnavailableException('行程助手未启用');
       if (this.inFlight >= 2) throw new HttpException('行程助手正在忙，请稍后重试', HttpStatus.TOO_MANY_REQUESTS);
       this.inFlight++;
-      const signal = AbortSignal.timeout(12_000);
+      const timeout = AbortSignal.timeout(12_000);
+      const signal = parentSignal ? AbortSignal.any([timeout, parentSignal]) : timeout;
       try {
         this.telemetry?.spans.phase('model');
         const reply = await this.model.invokeChat([

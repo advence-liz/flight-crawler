@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { z } from 'zod/v4';
 import type { tripSearchCriteria } from './ai-trip-intent';
 import type { TripAgentService } from './trip-agent.service';
+import type { SummaryAnchor } from './trip-context-memory';
 
 export type ConversationTurn = { message: { id: string; text: string }; reply: Awaited<ReturnType<TripAgentService['chat']>> };
 export type ConversationMemory = {
@@ -12,6 +13,7 @@ export type ConversationMemory = {
   traceTurn: number;
   historyCount: number;
   summary?: string;
+  summaryThrough?: SummaryAnchor;
   previous?: z.infer<typeof tripSearchCriteria>;
   unverifiedConstraints?: string[];
 };
@@ -143,7 +145,7 @@ export class TripConversationHistory {
     const first = count - memory.turns.length + 1;
     const next = (old?: Header): Header => ({
       traceSession: session, traceTurn: memory.traceTurn ?? old?.traceTurn ?? count, historyCount: count,
-      summary: memory.summary ?? old?.summary, previous: memory.previous ?? old?.previous,
+      summary: memory.summary ?? old?.summary, summaryThrough: memory.summaryThrough ?? old?.summaryThrough, previous: memory.previous ?? old?.previous,
       unverifiedConstraints: memory.unverifiedConstraints ?? old?.unverifiedConstraints,
       first: old?.first ?? first, title: old?.title ?? memory.turns![0].message.text.slice(0, 80),
       ...(old?.group === undefined ? {} : { group: old.group }),

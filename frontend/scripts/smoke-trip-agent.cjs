@@ -252,6 +252,16 @@ const puppeteer = backend('puppeteer');
     await visible('消息发送给 DeepSeek；请勿填写敏感信息');
     assert.equal(await page.$eval('[class*="privacyDetails"]', node => node.open), false);
     await page.click('[class*="privacyDetails"] summary');
+    const privacyText = await page.$eval('[class*="privacyDetails"]', node => node.innerText);
+    for (const text of [
+      '短期上下文最多保留最近 5 轮对话',
+      '长回复在模型上下文中可能被截断，历史中的完整回复仍保留',
+      '更早对话会滚动摘要，摘要有信息损失，完整历史仍保留',
+      '跨会话旅行偏好需明确说“记住”或“忘记”',
+      '“忘记”只移除未来默认使用的偏好，不会删除已有对话、历史或摘要中的副本',
+      '新对话不会清除已保存的长期偏好',
+    ]) assert.ok(privacyText.includes(text), `missing visible privacy boundary: ${text}`);
+    assert.doesNotMatch(privacyText, /最近 10 条消息|彻底删除|完整隐私删除/);
     await visible('观测开启时脱敏信息发送至 Langfuse Japan');
     await visible('自动脱敏可能遗漏，请勿填写敏感信息');
     await page.click('[class*="privacyDetails"] summary');
