@@ -338,20 +338,30 @@ jobs:
       - name: 触发 Render 重新构建部署
         if: ${{ env.RENDER_API_KEY != '' && github.event.inputs.skip_crawl != 'true' }}
         run: |
-          curl -sf -X POST "https://api.render.com/v1/services/srv-d6t91fua2pns738l8iqg/deploys" \
-            -H "Authorization: Bearer ${RENDER_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -d '{"clearCache":"do_not_clear"}'
-          echo "已触发 Render 后端重新部署"
+          node <<'JS'
+          (async () => {
+            const response = await fetch('https://api.render.com/v1/services/srv-d6t91fua2pns738l8iqg/deploys', {
+              method: 'POST', headers: { Authorization: `Bearer ${process.env.RENDER_API_KEY}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ clearCache: 'do_not_clear' }), signal: AbortSignal.timeout(30000),
+            });
+            if (!response.ok) throw Error(`Render backend deploy request failed (${response.status})`);
+            const result = await response.json(); console.log(`Render backend deployment requested: ${result.id}`);
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          JS
 
       - name: 更新 Render 静态站的首页快照
         if: ${{ env.RENDER_API_KEY != '' && github.event.inputs.skip_crawl != 'true' }}
         run: |
-          curl -sSf --max-time 30 -X POST "https://api.render.com/v1/services/srv-d6t9dunpm1nc739e4dr0/deploys" \
-            -H "Authorization: Bearer ${RENDER_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -d '{"clearCache":"do_not_clear"}' >/dev/null
-          echo "已触发 Render 前端重新部署"
+          node <<'JS'
+          (async () => {
+            const response = await fetch('https://api.render.com/v1/services/srv-d6t9dunpm1nc739e4dr0/deploys', {
+              method: 'POST', headers: { Authorization: `Bearer ${process.env.RENDER_API_KEY}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ clearCache: 'do_not_clear' }), signal: AbortSignal.timeout(30000),
+            });
+            if (!response.ok) throw Error(`Render frontend deploy request failed (${response.status})`);
+            const result = await response.json(); console.log(`Render frontend deployment requested: ${result.id}`);
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          JS
 
       - name: 失败诊断（仅 GitHub，不接第三方通知）
         if: ${{ failure() }}

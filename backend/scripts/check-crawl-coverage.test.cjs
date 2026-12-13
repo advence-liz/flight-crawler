@@ -274,6 +274,29 @@ test('snapshot close requires explicit stopped-writer authorization and never cr
   assert.equal(spawnSync(process.execPath, [closer, missing, '--writer-stopped'], { encoding: 'utf8' }).status, 1);
   assert(!existsSync(missing));
 });
+test('Render deployment requests read credentials from environment rather than command arguments', () => {
+  const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
+  const steps = workflow.jobs['crawl-and-publish'].steps.filter(s => s.run?.includes('api.render.com'));
+  assert.equal(steps.length, 2);
+  for (const step of steps) {
+    assert(!step.run.includes('-H "Authorization:'), 'Do not expand platform credentials into curl arguments');
+    assert(step.run.includes('process.env.RENDER_API_KEY'));
+    const script = step.run.split("node <<'JS'\n")[1]?.split('\nJS')[0];
+    assert(script, 'Execute the actual workflow JavaScript');
+    const fixture = `global.fetch = async (url, options) => {
+      const assert = require('node:assert/strict');
+      assert(url.startsWith('https://api.render.com/v1/services/'));
+      assert.equal(options.method, 'POST'); assert.equal(options.headers.Authorization, 'Bearer fixture');
+      assert.deepEqual(JSON.parse(options.body), { clearCache: 'do_not_clear' });
+      assert(options.signal instanceof AbortSignal);
+      return { ok: true, json: async () => ({ id: 'fixture-deploy' }) };
+    };\n`;
+    const result = spawnSync(process.execPath, ['-e', fixture + script], {
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, RENDER_API_KEY: 'fixture' },
+    });
+    assert.equal(result.status, 0, result.stderr); assert(result.stdout.includes('fixture-deploy'));
+  }
+});
 test('workflow restores recovery evidence and allows only one bounded failed-pair phase', () => {
   const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
   assert.equal(workflow.on.workflow_dispatch.inputs.recovery_run.type, 'string');
