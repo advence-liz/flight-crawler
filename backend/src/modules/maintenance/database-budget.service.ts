@@ -2,7 +2,7 @@ import { ConflictException, HttpException, Injectable, Logger, OnApplicationBoot
 import { Cron } from '@nestjs/schedule';
 import { Pool, type PoolClient } from 'pg';
 import { readDatabaseBudgetConfig } from './database-budget.config';
-import { pruneCheckpoints } from './checkpoint-pruning';
+import { pruneCheckpoints, type CheckpointPruningReport } from './checkpoint-pruning';
 
 type Role = 'chat' | 'usage' | 'budget';
 type Target = { id: string; url: string; roles: Role[] };
@@ -10,7 +10,7 @@ type Measurement = { id: string; roles: Role[]; status: 'ok' | 'unavailable'; sa
   level: 'ok' | 'warning' | 'critical' | 'unknown'; tables: { schema: string; table: string; bytes: number }[];
   history: { at: string; bytes: number }[]; growthBytesPerDay?: number; daysToBudget?: number };
 export type CleanupReport = { at: string; status: 'ok' | 'partial' | 'failed'; dryRun: boolean;
-  targets: { id: string; roles: Role[]; status: 'ok' | 'unavailable'; skipped: boolean; threads: number; checkpoints: number; blobs: number; writes: number }[] };
+  targets: (CheckpointPruningReport & { id: string; roles: Role[]; status: 'ok' | 'unavailable' })[] };
 
 @Injectable()
 export class DatabaseBudgetService implements OnModuleDestroy, OnApplicationBootstrap {
@@ -164,6 +164,7 @@ export class DatabaseBudgetService implements OnModuleDestroy, OnApplicationBoot
               maxThreads: this.config.maxThreads, maxCheckpoints: this.config.maxCheckpoints,
             }, new Date(), signal));
             targets.push({ id: target.id, roles: target.roles, status: 'ok', ...result });
+            if (result.diagnostics) this.logger.log(`Checkpoint pruning target=${target.id} dryRun=${dryRun} ${Object.entries(result.diagnostics).map(([key, value]) => `${key}=${value}`).join(' ')}`);
           } catch (error) {
             if (authorizationError) throw authorizationError;
             if (error instanceof HttpException && [401, 403].includes(error.getStatus())) throw error;

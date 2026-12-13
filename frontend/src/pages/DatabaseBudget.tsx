@@ -12,13 +12,26 @@ const count = (value?: number) => finite(value) && value >= 0 ? value.toLocaleSt
 const timestamp = (value?: string) => value && Number.isFinite(Date.parse(value)) ? value : '不可用';
 const levelLabels = { ok: '正常', warning: '警告', critical: '严重', unknown: '未知' };
 const reportLabels = { ok: '完成', partial: '部分完成', failed: '失败' };
+function cleanupStatus(target: CleanupReport['targets'][number]) {
+  if (target.status === 'unavailable') return '不可用';
+  const status = target.skipped ? '跳过' : '可用';
+  const diagnostics = target.diagnostics;
+  if (!diagnostics) return status;
+  if ('passSkipReason' in diagnostics) return `${status} · ${diagnostics.passSkipReason === 'busy' ? '维护锁忙碌' : 'checkpoint 表缺失'}`;
+  const labels = {
+    candidateThreads: '候选线程', inspectedThreads: '已检查线程', inspectedCheckpoints: '已检查 checkpoint',
+    busyThreads: '忙碌', malformedThreads: '格式异常', unsupportedThreads: '不支持', oversizedThreads: '超大',
+    noEligibleThreads: '无可删项', deferredThreads: '批次上限暂缓',
+  };
+  return `${status} · 本批 ${Object.entries(labels).map(([key, label]) => `${label}：${count(diagnostics[key as keyof typeof labels])}`).join(' · ')}`;
+}
 function CleanupResult({ report, title }: { report: CleanupReport; title: string }) {
   return <section><h2>{title}</h2>
     <p>{timestamp(report.at)} · {report.dryRun ? '预览（未删除）' : '执行结果'} · {reportLabels[report.status]}</p>
     {report.status !== 'ok' && <Alert showIcon type="warning" message="部分目标不可用或清理失败；请核对各目标，不代表全部成功。" />}
     <Table size="small" rowKey="id" dataSource={report.targets} pagination={false} scroll={{ x: 760 }} columns={[
       { title: '数据库', dataIndex: 'id' }, { title: '用途', dataIndex: 'roles', render: (roles: string[]) => roles.join(' / ') },
-      { title: '状态', dataIndex: 'status', render: (_: string, target: CleanupReport['targets'][number]) => target.status === 'unavailable' ? '不可用' : target.skipped ? '跳过' : '可用' },
+      { title: '状态', dataIndex: 'status', render: (_: string, target: CleanupReport['targets'][number]) => cleanupStatus(target) },
       ...(['threads', 'checkpoints', 'blobs', 'writes'] as const).map(key => ({ title: key, dataIndex: key,
         render: (value: number, target: CleanupReport['targets'][number]) => target.status === 'unavailable' || target.skipped ? '不可用 / 跳过' : count(value) })),
     ]} />

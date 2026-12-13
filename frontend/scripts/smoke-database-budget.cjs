@@ -70,6 +70,7 @@ const { Pool } = backend('pg');
       if (!button) throw new Error('Missing button ' + label); button.click();
     }, label);
     await click('预览清理'); await page.waitForFunction(() => document.body.innerText.includes('本次预览'));
+    await page.waitForFunction(() => ['候选线程', '已检查 checkpoint', '批次上限暂缓'].every(text => document.body.innerText.includes(text)));
     assert.equal(await count(), before, 'preview must not prune');
     await click('确认执行清理'); await page.waitForSelector('.ant-modal-confirm-body');
     assert.equal(await count(), before, 'opening confirmation must not prune');
@@ -79,6 +80,7 @@ const { Pool } = backend('pg');
     assert.equal(await count(), 2, 'keep latest two checkpoint versions');
     assert.equal((await fixture.read(account)).turns.length, 12, 'full history survives'); assert.equal(modelCalls, 12, 'cleanup/recovery must not call model');
     await click('刷新'); await page.waitForFunction(() => document.body.innerText.includes('最后清理记录'));
+    await page.waitForFunction(() => ['候选线程', '已检查 checkpoint', '格式异常', '不支持', '批次上限暂缓'].every(text => document.body.innerText.includes(text)));
     await page.screenshot({ path: resolve(__dirname, '../../.local/database-budget-browser-desktop.png') });
     for (const width of [390, 320]) {
       await page.setViewport({ width, height: 844 }); await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth);

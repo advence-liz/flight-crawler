@@ -98,10 +98,15 @@ export const getAiUsage = (signal?: AbortSignal) => request<AiUsage>('/routes/ai
 export const updateAiBudget = (dailyLimitCny: string) =>
   request<void>('/routes/ai-trip/usage', 'PATCH', { dailyLimitCny });
 
+export type CheckpointCleanupDiagnostics = {
+  candidateThreads: number; inspectedThreads: number; inspectedCheckpoints: number;
+  busyThreads: number; malformedThreads: number; unsupportedThreads: number; oversizedThreads: number;
+  noEligibleThreads: number; deferredThreads: number;
+} | { passSkipReason: 'busy' | 'missing-tables' };
 export type CleanupReport = {
   at: string; status: 'ok' | 'partial' | 'failed'; dryRun: boolean;
   targets: Array<{ id: string; roles: string[]; status: 'ok' | 'unavailable'; skipped: boolean;
-    threads: number; checkpoints: number; blobs: number; writes: number }>;
+    threads: number; checkpoints: number; blobs: number; writes: number; diagnostics?: CheckpointCleanupDiagnostics }>;
 };
 export type DatabaseBudgetSnapshot = {
   enabled: boolean; scope: 'database-not-neon-project';

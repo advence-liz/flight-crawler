@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, Logger } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
 import { Pool } from 'pg';
 import { DatabaseBudgetService } from './database-budget.service';
@@ -120,6 +120,35 @@ it('rejects overlapping manual cleanup instead of queuing unbounded work', async
   await new Promise(resolve => setImmediate(resolve));
   await expect(service.cleanup(true)).rejects.toMatchObject({ status: 409 });
   finish(); await first; await service.onModuleDestroy();
+});
+
+it('preserves diagnostics in manual and last cleanup reports and logs only safe per-target counts', async () => {
+  const diagnostics = { candidateThreads: 3, inspectedThreads: 2, inspectedCheckpoints: 8,
+    busyThreads: 1, malformedThreads: 1, unsupportedThreads: 0, oversizedThreads: 0, noEligibleThreads: 1, deferredThreads: 0 };
+  const result = { skipped: false, threads: 0, checkpoints: 0, blobs: 0, writes: 0, diagnostics };
+  jest.mocked(pruneCheckpoints).mockResolvedValueOnce(result);
+  const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+  const service = new DatabaseBudgetService();
+  try {
+    const report = await service.cleanup(true);
+    expect(report.targets[0]).toMatchObject({ status: 'ok', diagnostics });
+    expect((await service.status()).lastCleanup).toEqual(report);
+    expect(log.mock.calls.some(([message]) => String(message).includes('candidateThreads=3') && String(message).includes('busyThreads=1'))).toBe(true);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-value|postgres:/);
+  } finally { log.mockRestore(); await service.onModuleDestroy(); }
+});
+
+it('does not attach invented diagnostic zeros or log counts for a failed target', async () => {
+  jest.mocked(pruneCheckpoints).mockRejectedValueOnce(new Error('private-provider-detail'));
+  const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+  const service = new DatabaseBudgetService();
+  try {
+    const report = await service.cleanup(false);
+    expect(report.status).toBe('failed');
+    expect(report.targets[0].status).toBe('unavailable');
+    expect(report.targets[0]).not.toHaveProperty('diagnostics');
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/candidateThreads=0|inspectedThreads=0|private-provider-detail|private-value/);
+  } finally { log.mockRestore(); await service.onModuleDestroy(); }
 });
 
 it('previews only chat checkpoints and passes live authorization into actual pruning', async () => {

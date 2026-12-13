@@ -127,6 +127,29 @@ test('partial preview shows unavailable targets; all skipped cannot apply', asyn
   h.render(); await h.settle(); h.render(); h.click('预览清理'); await h.settle();
   const html = h.render(); assert.match(html, /部分完成/); assert.match(html, /不可用 \/ 跳过/); assert.equal(h.disabled('确认执行清理'), true);
 });
+test('cleanup diagnostics show bounded candidate and skip counts in the existing result table', async () => {
+  const diagnostics = { candidateThreads: 7, inspectedThreads: 6, inspectedCheckpoints: 10008,
+    busyThreads: 1, malformedThreads: 1, unsupportedThreads: 2, oversizedThreads: 1, noEligibleThreads: 1, deferredThreads: 0 };
+  const h = harness({ getDatabaseBudget: async () => ({ ...summary, databases: [], lastCleanup: {
+    ...report, targets: [{ ...report.targets[0], checkpoints: 0, diagnostics }],
+  } }) });
+  h.render(); await h.settle(); const html = h.render();
+  for (const text of ['候选线程：7', '已检查线程：6', '已检查 checkpoint：10,008', '忙碌：1', '格式异常：1', '不支持：2', '超大：1', '无可删项：1', '批次上限暂缓：0']) assert.ok(html.includes(text), text);
+  assert.equal((html.match(/<td>/g) || []).length, 7);
+});
+test('global skips explain why candidates are unknown, and failed or legacy targets do not invent diagnostics', async () => {
+  for (const [reason, text] of [['busy', '维护锁忙碌'], ['missing-tables', 'checkpoint 表缺失']]) {
+    const h = harness({ getDatabaseBudget: async () => ({ ...summary, lastCleanup: {
+      ...report, targets: [{ ...report.targets[0], skipped: true, diagnostics: { passSkipReason: reason } }],
+    } }) });
+    h.render(); await h.settle(); const html = h.render();
+    assert.ok(html.includes(text)); assert.doesNotMatch(html, /候选线程：0|已检查线程：0/);
+  }
+  for (const target of [report.targets[0], { ...report.targets[0], status: 'unavailable', diagnostics: { candidateThreads: 0, inspectedThreads: 0 } }]) {
+    const h = harness({ getDatabaseBudget: async () => ({ ...summary, lastCleanup: { ...report, targets: [target] } }) });
+    h.render(); await h.settle(); assert.doesNotMatch(h.render(), /候选线程：|已检查线程：/);
+  }
+});
 test('cancel never applies; apply failure requires a new preview', async () => {
   const calls = [];
   const h = harness({ getDatabaseBudget: async () => summary, cleanupDatabaseCheckpoints: async input => {

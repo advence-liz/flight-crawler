@@ -87,21 +87,29 @@ export class TripStreamJournal {
 
   async read(account: string, request: string, session: string | undefined, after: number) {
     return this.safe(async () => {
-      let records: Record[];
+      if (!Number.isSafeInteger(after) || after < 0) throw new BadRequestException('无效的回复恢复游标');
+      let records: (Record & { eventCount: number })[];
       if (this.pool) {
-        const { rows } = await this.pool.query(`SELECT owner, events, bytes, terminal, expires, session FROM trip_chat.stream_requests
-          WHERE account=$1 AND request=$2 AND ($3::text IS NULL OR session=$3) LIMIT 2`, [account, request, session ?? null]);
-        records = rows.map(row => ({ ...row, expires: Number(row.expires) }));
+        // Keep the full count for cursor validation, but transfer only unseen
+        // frames. Expired/out-of-range reads need metadata, never old payloads.
+        const { rows } = await this.pool.query(`SELECT owner, bytes, terminal, expires, session,
+          jsonb_array_length(events) AS event_count,
+          CASE WHEN expires < $5 OR $4::bigint > jsonb_array_length(events) THEN '[]'::jsonb
+            ELSE jsonb_path_query_array(events, '$[*] ? (@.id > $after)', jsonb_build_object('after', $4::bigint)) END AS events
+          FROM trip_chat.stream_requests
+          WHERE account=$1 AND request=$2 AND ($3::text IS NULL OR session=$3) LIMIT 2`, [account, request, session ?? null, after, this.now()]);
+        records = rows.map(row => ({ ...row, expires: Number(row.expires), eventCount: Number(row.event_count) }));
       } else {
         records = [...this.memory.entries()].filter(([key]) => {
           const [a, s, r] = JSON.parse(key); return a === account && r === request && (!session || s === session);
-        }).map(([, record]) => record);
+        }).map(([, record]) => ({ ...record, eventCount: record.events.length }));
       }
       if (!records.length) throw new NotFoundException('回复记录不存在');
       if (records.length > 1) throw new ConflictException('请提供会话标识以恢复回复');
       const record = records[0];
       if (record.expires < this.now()) throw new HttpException({ code: 'CURSOR_EXPIRED', message: '回复恢复记录已过期，请查看会话历史' }, 410);
-      if (after > record.events.length) throw new BadRequestException('无效的回复恢复游标');
+      if (!Number.isSafeInteger(record.eventCount) || record.eventCount < 0) throw unavailable();
+      if (after > record.eventCount) throw new BadRequestException('无效的回复恢复游标');
       return { owner: record.owner, sessionId: record.session, terminal: record.terminal, events: record.events.filter(event => event.id > after) };
     });
   }
