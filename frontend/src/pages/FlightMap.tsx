@@ -23,10 +23,8 @@ import {
   Statistic,
   Radio,
   Grid,
-  Drawer,
-  Descriptions,
 } from 'antd';
-import { SearchOutlined, SwapOutlined, ArrowRightOutlined, NodeIndexOutlined, CalendarOutlined } from '@ant-design/icons';
+import { SearchOutlined, SwapOutlined, ArrowRightOutlined, NodeIndexOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { queryDestinations, getAvailableCities, DestinationResult, discoverTransferDestinations, TransferRoundTripDest, TransferOneWayDest } from '@/api/flight';
 import { getDefaultOrigin, setOriginCookie, getDefaultDateRange } from '@/utils/cookie';
@@ -48,6 +46,19 @@ const GRAPH_COLORS = {
   // 换成低调的青色而不是抹掉色相，降权感靠更低的透明度/字重传达）
 };
 
+interface SelectedMapCity {
+  id: string;
+  name: string;
+  nodeType: 'direct' | 'transfer';
+  hasReturn?: boolean;
+  isRoundTrip?: boolean;
+  flightCount?: number;
+  returnFlightCount?: number;
+  outboundCount?: number;
+  returnCount?: number;
+  via?: string;
+}
+
 // ─── 主页面 ──────────────────────────────────────────────────
 function FlightMap() {
   const [form] = Form.useForm();
@@ -63,12 +74,13 @@ function FlightMap() {
   const [transferRoundTrip, setTransferRoundTrip] = useState<TransferRoundTripDest[]>([]);
   const [transferOneWay, setTransferOneWay] = useState<TransferOneWayDest[]>([]);
   const [transferLoading, setTransferLoading] = useState(false);
-  const [nodeDrawer, setNodeDrawer] = useState<{ open: boolean; node: any }>({ open: false, node: null });
+  const [selectedCity, setSelectedCity] = useState<SelectedMapCity | null>(null);
+  const chartRef = useRef<ReactEChartsCore>(null);
   // 用 ref 存最新的点击处理逻辑，配合 onEvents 的稳定引用，避免闭包过期又不触发重绑定
   const clickHandlerRef = useRef<(params: any) => void>(() => {});
   // 防止移动端 touch 触发多次 click，300ms 内只响应一次
   const lastClickTimeRef = useRef<number>(0);
-  // onEvents 必须是稳定引用，否则 echarts-for-react 每次 render 都重新绑定，导致 Drawer 一闪而过
+  // 保持 onEvents 引用稳定，避免 echarts-for-react 在每次 render 时反复解绑事件
   const stableOnEvents = useMemo(() => ({
     click: (params: any) => {
       const now = Date.now();
@@ -80,6 +92,7 @@ function FlightMap() {
 
   const doSearch = async (originVal: string, startDate: string, endDate: string, flightType: string) => {
     setLoading(true);
+    setSelectedCity(null);
     setTransferRoundTrip([]);
     setTransferOneWay([]);
     try {
@@ -162,8 +175,9 @@ function FlightMap() {
     await doSearch(values.origin, startDate.format('YYYY-MM-DD'), endDate.format('YYYY-MM-DD'), values.flightType);
   };
 
-  const returnDests = destinations.filter(d => d.hasReturn);
-  const onewayDests = destinations.filter(d => !d.hasReturn);
+  // 选中城市只更新信息栏，不能重算 chartOption；否则 notMerge 会重置布局和缩放。
+  const returnDests = useMemo(() => destinations.filter(d => d.hasReturn), [destinations]);
+  const onewayDests = useMemo(() => destinations.filter(d => !d.hasReturn), [destinations]);
 
   const visibleDests = useMemo(() => {
     if (viewMode === 'return') return returnDests;
@@ -209,7 +223,7 @@ function FlightMap() {
           id: dest.destination,
           name: dest.destination,
           symbol: 'circle',
-          symbolSize: 6,
+          symbolSize: isMobile ? 24 : 6,
           itemStyle: { color: 'rgba(0,0,0,0)', borderWidth: 0 },
           label: {
             show: true,
@@ -267,7 +281,7 @@ function FlightMap() {
             id: city,
             name: city,
             symbol: 'circle',
-            symbolSize: 6,
+            symbolSize: isMobile ? 24 : 6,
             itemStyle: { color: 'rgba(0,0,0,0)', borderWidth: 0 },
             label: {
               show: true,
@@ -324,6 +338,8 @@ function FlightMap() {
     return {
       backgroundColor: '#0f172a',
       tooltip: {
+        show: !isMobile,
+        triggerOn: isMobile ? 'none' : 'mousemove|click',
         trigger: 'item',
         backgroundColor: 'rgba(15,23,42,0.95)',
         borderColor: '#334155',
@@ -412,7 +428,9 @@ function FlightMap() {
           type: 'graph',
           layout: 'force',
           roam: true,
-          draggable: true,
+          draggable: !isMobile,
+          selectedMode: isMobile ? 'single' : false,
+          select: { label: { fontWeight: 700 } },
           nodes,
           edges,
           categories: [
@@ -428,16 +446,18 @@ function FlightMap() {
             repulsion: isMobile ? 400 : 600,
             gravity: isMobile ? 0.35 : 0.25,
             edgeLength: isMobile ? [140, 260] : [200, 360],
-            layoutAnimation: true,
+            layoutAnimation: !isMobile,
             friction: 0.6,
           },
           emphasis: {
-            focus: 'adjacency',
+            disabled: isMobile,
+            focus: isMobile ? 'none' : 'adjacency',
             lineStyle: { width: isMobile ? 3 : 4 },
           },
           label: {
             position: 'bottom',
             distance: 4,
+            padding: isMobile ? [6, 8] : 0,
           },
           edgeSymbol: ['none', 'arrow'],
           lineStyle: { curveness: 0.15 },
@@ -474,14 +494,27 @@ function FlightMap() {
     return `/route-planner?${p.toString()}`;
   };
 
-  // 每次 render 更新 ref，确保点击时读到最新的 isMobile/origin
+  // 每次 render 更新 ref，确保点击时读到最新的出发地和日期范围
   clickHandlerRef.current = (params: any) => {
-    if (params.dataType !== 'node' || params.data?.id === origin) return;
+    const destination = params.data?.id;
+    if (params.dataType !== 'node' || !destination || destination === origin) return;
     if (isMobile) {
-      setNodeDrawer({ open: true, node: params.data });
+      setSelectedCity(current => current?.id === destination ? null : params.data);
     } else {
-      navigate(buildPlanUrl(params.data.id));
+      navigate(buildPlanUrl(destination));
     }
+  };
+
+  const clearSelection = () => {
+    if (selectedCity) {
+      chartRef.current?.getEchartsInstance()?.dispatchAction({ type: 'unselect', seriesIndex: 0, name: selectedCity.id });
+    }
+    setSelectedCity(null);
+  };
+
+  const changeViewMode = (mode: typeof viewMode) => {
+    setSelectedCity(null);
+    setViewMode(mode);
   };
 
   return (
@@ -592,7 +625,7 @@ function FlightMap() {
             isMobile ? (
               <Radio.Group
                 value={viewMode}
-                onChange={e => setViewMode(e.target.value)}
+                onChange={e => changeViewMode(e.target.value)}
                 size="small"
                 optionType="button"
                 buttonStyle="solid"
@@ -612,7 +645,7 @@ function FlightMap() {
                 </Space>
                 <Radio.Group
                   value={viewMode}
-                  onChange={e => setViewMode(e.target.value)}
+                  onChange={e => changeViewMode(e.target.value)}
                   size="small"
                   optionType="button"
                   buttonStyle="solid"
@@ -628,6 +661,7 @@ function FlightMap() {
         >
           {chartOption ? (
             <ReactEChartsCore
+              ref={chartRef}
               echarts={echarts}
               option={chartOption}
               style={{ height: isMobile ? Math.round(window.innerHeight * 0.62) : 660, background: '#0f172a', touchAction: isMobile ? 'none' : undefined }}
@@ -648,85 +682,46 @@ function FlightMap() {
           )}
           <div style={{ padding: '8px 16px', background: '#0f172a', color: '#475569', fontSize: isMobile ? 11 : 12, borderTop: '1px solid #1e293b' }}>
             {isMobile ? (
-              <span>提示：双指缩放 · 点击节点查看详情 · <span style={{ color: GRAPH_COLORS.oneWay }}>点击目的地跳转规划</span></span>
+              <span>提示：单指平移 · 双指缩放 · 轻点选中，再点取消</span>
             ) : (
               <span>提示：可拖拽节点调整布局 · 滚轮缩放 · 悬浮节点查看详情 · <span style={{ color: GRAPH_COLORS.oneWay }}>点击目的地节点跳转行程规划</span></span>
             )}
           </div>
+          {isMobile && (
+            <div data-testid="flight-map-selection" role="region" aria-label="已选目的地"
+              style={{ padding: '12px 16px', minHeight: 124, boxSizing: 'border-box' }}>
+              {selectedCity ? (
+                <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                  <div aria-live="polite" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <strong>{origin} → {selectedCity.name}</strong>
+                    <Button type="text" aria-label="取消选择" onClick={clearSelection}>取消</Button>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div style={{ fontSize: 12, minWidth: 0 }}>
+                      {selectedCity.nodeType === 'transfer' ? (
+                        <>
+                          <div>{selectedCity.isRoundTrip ? '中转往返' : '中转单程'}{selectedCity.via && ` · 经 ${selectedCity.via}`}</div>
+                          <div>去程 {selectedCity.outboundCount} 条方案{selectedCity.isRoundTrip && ` · 返程 ${selectedCity.returnCount} 条`}</div>
+                        </>
+                      ) : (
+                        <>
+                          <div>{selectedCity.hasReturn ? '可往返' : '仅单程'}</div>
+                          <div>去程 {selectedCity.flightCount} 班{selectedCity.hasReturn && ` · 返程 ${selectedCity.returnFlightCount} 班`}</div>
+                        </>
+                      )}
+                    </div>
+                    <Button type="primary" size="large" aria-label="规划路线" style={{ flexShrink: 0 }}
+                      onClick={() => navigate(buildPlanUrl(selectedCity.id))}>规划路线</Button>
+                  </div>
+                </Space>
+              ) : (
+                <div style={{ fontSize: 13 }}>轻点地图中的城市查看航班，再选择「规划路线」。地图可继续平移和缩放。</div>
+              )}
+            </div>
+          )}
         </Card>
       )}
 
-      {/* 移动端：节点详情底部抽屉 */}
-      <Drawer
-        open={nodeDrawer.open}
-        onClose={() => setNodeDrawer({ open: false, node: null })}
-        placement="bottom"
-        height="auto"
-        title={nodeDrawer.node ? (
-          <Space>
-            <span style={{ fontSize: 16, fontWeight: 700 }}>{nodeDrawer.node.name}</span>
-            {nodeDrawer.node.nodeType === 'direct' && nodeDrawer.node.hasReturn && <Tag color="success">可往返</Tag>}
-            {nodeDrawer.node.nodeType === 'direct' && !nodeDrawer.node.hasReturn && <Tag color="processing">仅单程</Tag>}
-            {nodeDrawer.node.nodeType === 'transfer' && nodeDrawer.node.isRoundTrip && <Tag color="orange">中转往返</Tag>}
-            {nodeDrawer.node.nodeType === 'transfer' && !nodeDrawer.node.isRoundTrip && <Tag color="default">中转单程</Tag>}
-          </Space>
-        ) : null}
-        styles={{ body: { paddingTop: 12, paddingBottom: 24 } }}
-      >
-        {nodeDrawer.node && (() => {
-          const n = nodeDrawer.node;
-          const isTransfer = n.nodeType === 'transfer';
-          return (
-            <Space direction="vertical" style={{ width: '100%' }} size={16}>
-              <Descriptions column={2} size="small">
-                {!isTransfer && (
-                  <>
-                    <Descriptions.Item label="去程航班">{n.flightCount} 班</Descriptions.Item>
-                    {n.hasReturn && <Descriptions.Item label="返程航班">{n.returnFlightCount} 班</Descriptions.Item>}
-                    {n.availableDates?.length > 0 && (
-                      <Descriptions.Item label="去程日期" span={2}>
-                        <Space size={4} wrap>
-                          <CalendarOutlined style={{ color: GRAPH_COLORS.oneWay }} />
-                          {n.availableDates.slice(0, 5).join('、')}
-                          {n.availableDates.length > 5 && `…共${n.availableDates.length}天`}
-                        </Space>
-                      </Descriptions.Item>
-                    )}
-                    {n.hasReturn && n.returnAvailableDates?.length > 0 && (
-                      <Descriptions.Item label="返程日期" span={2}>
-                        <Space size={4} wrap>
-                          <CalendarOutlined style={{ color: GRAPH_COLORS.roundTrip }} />
-                          {n.returnAvailableDates.slice(0, 5).join('、')}
-                          {n.returnAvailableDates.length > 5 && `…共${n.returnAvailableDates.length}天`}
-                        </Space>
-                      </Descriptions.Item>
-                    )}
-                  </>
-                )}
-                {isTransfer && (
-                  <>
-                    {n.via && <Descriptions.Item label="中转经由" span={2}>{n.via}</Descriptions.Item>}
-                    <Descriptions.Item label="去程方案">{n.outboundCount} 条</Descriptions.Item>
-                    {n.isRoundTrip && <Descriptions.Item label="返程方案">{n.returnCount} 条</Descriptions.Item>}
-                  </>
-                )}
-              </Descriptions>
-              <Button
-                type="primary"
-                block
-                size="large"
-                icon={<SearchOutlined />}
-                onClick={() => {
-                  setNodeDrawer({ open: false, node: null });
-                  navigate(buildPlanUrl(n.id));
-                }}
-              >
-                规划 {origin} → {nodeDrawer.node.name} 行程
-              </Button>
-            </Space>
-          );
-        })()}
-      </Drawer>
     </Space>
   );
 }
