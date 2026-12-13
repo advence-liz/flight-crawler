@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Space, Spin } from 'antd';
 import { AimOutlined, ApiOutlined, ArrowRightOutlined, CheckCircleOutlined, CopyOutlined, GithubOutlined, GoogleOutlined, KeyOutlined, LogoutOutlined, MailOutlined, UserOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
@@ -14,6 +14,8 @@ export default function Account() {
   const { session, options, refresh, clearSession, setHasToken } = accountSession;
   const account = session.status === 'member' ? session.account : undefined;
   const [sentTo, setSentTo] = useState('');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'email' | null>(null);
+  const showRecovery = useCallback(() => setLoginMethod('password'), []);
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState<string>();
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>();
@@ -86,7 +88,7 @@ export default function Account() {
       {account && <div className={styles.identityActions}>
         <span><CheckCircleOutlined aria-hidden="true" /> 已登录</span>
         <Button ghost icon={<LogoutOutlined />} loading={busy} onClick={() => void action(async () => {
-          await signOutSite(); setToken(undefined); setSentTo(''); clearSession();
+          await signOutSite(); setToken(undefined); setSentTo(''); setLoginMethod(null); clearSession();
         }, '退出失败，当前仍处于登录状态。请稍后再试。')}>退出登录</Button>
       </div>}
     </header>
@@ -127,9 +129,10 @@ export default function Account() {
         : options === null ? <Alert type="warning" showIcon message="暂时无法读取登录方式" action={<Button size="small" onClick={retry}>重试</Button>} />
         : <>
           {!providersEnabled && <Alert type="info" message="网站登录暂未开放，仍可直接查询航班。" />}
-          {options?.password && <PasswordAuth github={options.github} onAuthenticated={refresh} onCodes={setRecoveryCodes} onReset={resetPasswordSession} />}
+          {providersEnabled && <h2 className={styles.methodHeading}>选择登录方式</h2>}
           {(options?.github || options?.google) && <div className={styles.providers}>
             {options.github && <>
+              <p className={styles.recommended}>推荐 · GitHub 授权登录</p>
               <Button block icon={<GithubOutlined />} type="primary" disabled={busy} onClick={() => social('github')}>使用 GitHub 登录</Button>
               <details className={styles.signupHelp}>
                 <summary>没有 GitHub 账号？</summary>
@@ -147,14 +150,26 @@ export default function Account() {
             {options.google && <Button block icon={<GoogleOutlined />} disabled={busy} onClick={() => social('google')}>使用 Google 登录</Button>}
             <p>首次授权会创建网站账号。</p>
           </div>}
-          {options?.email && <div className={styles.email}>
+          {options?.password && <div className={styles.alternative}>
+            <Button block aria-expanded={loginMethod === 'password'} aria-controls="password-login" onClick={() => setLoginMethod(current => current === 'password' ? null : 'password')}>邮箱与密码登录 / 注册 / 找回</Button>
+            <div id="password-login" hidden={loginMethod !== 'password'} onSubmitCapture={event => {
+              if (loginMethod !== 'password') { event.preventDefault(); event.stopPropagation(); }
+            }}>
+              <PasswordAuth active={loginMethod === 'password'} onRecoveryReady={showRecovery} github={options.github} onAuthenticated={refresh} onCodes={setRecoveryCodes} onReset={resetPasswordSession} />
+            </div>
+          </div>}
+          {options?.email && <div className={styles.alternative}>
+            <Button block aria-expanded={loginMethod === 'email'} aria-controls="email-login" onClick={() => setLoginMethod(current => current === 'email' ? null : 'email')}>受邀用户邮箱验证码登录</Button>
+            <div id="email-login" className={styles.email} hidden={loginMethod !== 'email'} onSubmitCapture={event => {
+              if (loginMethod !== 'email') { event.preventDefault(); event.stopPropagation(); }
+            }}>
             <p>邮箱验证码仅限受邀用户。</p>
-            {!sentTo ? <Form layout="vertical" onFinish={({ email }: { email: string }) => void action(async () => {
+            {!sentTo ? <Form layout="vertical" disabled={busy || loginMethod !== 'email'} onFinish={({ email }: { email: string }) => void action(async () => {
               const normalized = email.trim().toLowerCase(); await sendEmailCode(normalized); setSentTo(normalized);
             }, '验证码发送失败，请稍后重试。')}>
               <Form.Item label="邮箱地址" name="email" rules={[{ required: true, type: 'email', message: '请输入有效邮箱' }]}><Input type="email" autoComplete="email" maxLength={254} /></Form.Item>
               <Button block type="primary" htmlType="submit" loading={busy}>发送验证码</Button>
-            </Form> : <Form layout="vertical" onFinish={({ otp }: { otp: string }) => void action(async () => {
+            </Form> : <Form layout="vertical" disabled={busy || loginMethod !== 'email'} onFinish={({ otp }: { otp: string }) => void action(async () => {
               await enterEmailCode(sentTo, otp); setSentTo(''); await refresh();
             }, '验证码无效或已过期，请重试。')}>
               <p>如果该邮箱已受邀，你将收到一封验证码邮件（5 分钟内有效）。</p>
@@ -162,6 +177,7 @@ export default function Account() {
               <Button block type="primary" htmlType="submit" loading={busy}>验证并登录</Button>
               <Button type="link" disabled={busy} onClick={() => setSentTo('')}>更换邮箱或重新发送</Button>
             </Form>}
+            </div>
           </div>}
           <Link to="/destination" className={styles.guideLink}>先不登录，去查航班</Link>
         </>}
