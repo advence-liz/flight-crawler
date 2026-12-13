@@ -64,6 +64,27 @@ describe('checkpoint pruning input boundaries', () => {
     expect(query.mock.calls.some(([sql]) => sql.includes('DELETE'))).toBe(false);
     expect(release).toHaveBeenCalledTimes(1);
   });
+  it('materializes bounded reference metadata once rather than rescanning it for every auxiliary row', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('pg_try_advisory')) return { rows: [{ locked: true }] };
+      if (sql.includes('to_regclass')) return { rows: [{ checkpoints: 'present', blobs: 'present', writes: 'present' }] };
+      if (sql.includes('WITH ranked')) return { rows: [{ thread_id: 'bounded' }] };
+      if (sql.includes('SELECT checkpoint_ns, checkpoint_id')) return { rows: ['3', '2', '1'].map(checkpoint_id => ({
+        checkpoint_ns: '', checkpoint_id, parent_checkpoint_id: null,
+        checkpoint: { ts: '2000-01-01T00:00:00.000Z', channel_versions: { state: '1' } },
+        metadata: { source: 'loop', step: 1, parents: {} },
+      })) };
+      return { rows: [], rowCount: 1 };
+    });
+    connect.mockResolvedValueOnce({ query, release: jest.fn() });
+    await pruneCheckpoints(pool, options, now, signal());
+    const statements = query.mock.calls.map(([sql]) => sql).filter(sql => sql.includes('WITH doomed'));
+    expect(statements).toHaveLength(3);
+    for (const sql of statements) {
+      expect(sql).toContain('doomed AS MATERIALIZED');
+      expect(sql).toContain('retained AS MATERIALIZED');
+    }
+  });
   it('sanitizes connection failures', async () => {
     connect.mockRejectedValueOnce(new Error('postgres://secret records'));
     await expect(pruneCheckpoints(pool, options, now, signal())).rejects.toThrow('Checkpoint pruning failed');

@@ -150,9 +150,11 @@ export async function pruneCheckpoints(
         }
       }
       if (!doomed.length) continue;
-      const cte = `WITH doomed AS (
+      // Freeze the bounded reference sets once per statement. Inlining them
+      // can rescan the doomed JSON and checkpoints for every auxiliary row.
+      const cte = `WITH doomed AS MATERIALIZED (
         SELECT * FROM jsonb_to_recordset($2::jsonb) AS d(checkpoint_ns text, checkpoint_id text)
-      ), retained AS (
+      ), retained AS MATERIALIZED (
         SELECT c.* FROM trip_chat.checkpoints c WHERE c.thread_id = $1 AND NOT EXISTS (
           SELECT 1 FROM doomed d WHERE d.checkpoint_ns = c.checkpoint_ns AND d.checkpoint_id = c.checkpoint_id)
       )`;
