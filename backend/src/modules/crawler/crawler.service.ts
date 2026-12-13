@@ -1786,7 +1786,9 @@ export class CrawlerService implements OnApplicationBootstrap {
     }
 
     const endTime = new Date();
-    const duration = Math.floor((endTime.getTime() - log.startTime.getTime()) / 1000);
+    const duration = log.startTime
+      ? Math.max(0, Math.floor((endTime.getTime() - log.startTime.getTime()) / 1000))
+      : 0;
 
     const updateResult = await this.crawlerLogRepository.update(logId, {
       status: success ? CrawlerTaskStatus.SUCCESS : CrawlerTaskStatus.FAILED,
@@ -2102,7 +2104,7 @@ export class CrawlerService implements OnApplicationBootstrap {
     }
 
     // 获取启用的机场
-    const airports = await this.flightService.getEnabledOriginAirports();
+    const airports = [...new Set(await this.flightService.getEnabledOriginAirports())];
     if (airports.length === 0) {
       this.logger.warn('⚠️ 没有可用的机场，请先执行【初始化阶段1】发现机场');
       return {
@@ -2204,37 +2206,9 @@ export class CrawlerService implements OnApplicationBootstrap {
 
     // 同步模式：等待执行完成（向后兼容）
     try {
-      // 执行所有日期任务（分批并行）
-      const MAX_CONCURRENT_TASKS = CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY;
-      const taskResults: Array<{ taskId: number; date: string; success: boolean; count: number }> = [];
-      let totalCount = 0;
-
-      this.logger.log(`📋 [父任务 #${mainLog.id}] 开始执行：${dates.length} 天 × ${airports.length} 个机场`);
-
-      for (let i = 0; i < dates.length; i += MAX_CONCURRENT_TASKS) {
-        const batch = dates.slice(i, i + MAX_CONCURRENT_TASKS);
-        const batchIndex = Math.floor(i / MAX_CONCURRENT_TASKS) + 1;
-        const totalBatches = Math.ceil(dates.length / MAX_CONCURRENT_TASKS);
-
-        this.logger.log(`├─ [批次 ${batchIndex}/${totalBatches}] ${batch.join(', ')}`);
-
-        const batchPromises = batch.map((date, idx) =>
-          this.executeDailyTask(date, airports, i + idx + 1, mainLog.id)
-            .then(result => {
-              taskResults.push(result);
-              totalCount += result.count;
-              return result;
-            })
-            .catch(error => {
-              this.logger.error(`  ├─ [子任务 ${i + idx + 1}] ❌ ${date} 失败`, error);
-              const failedResult = { taskId: i + idx + 1, date, success: false, count: 0 };
-              taskResults.push(failedResult);
-              return failedResult;
-            })
-        );
-
-        await Promise.all(batchPromises);
-      }
+      const { taskResults, totalCount, coverageComplete } = await this.runRefreshCoverage(
+        mainLog.id, dates, airports, executionPlan,
+      );
 
       // 排序结果（按任务 ID）
       taskResults.sort((a, b) => a.taskId - b.taskId);
@@ -2245,37 +2219,141 @@ export class CrawlerService implements OnApplicationBootstrap {
       this.logger.log(`└─ [父任务 #${mainLog.id}] ✅ 全部完成：${successCount} 成功 / ${failedCount} 失败，共 ${totalCount} 条航班`);
 
       // 更新主日志
-      await this.completeCrawlerLog(mainLog.id, failedCount === 0, {
-        airportCount: airports.length,
+      await this.completeCrawlerLog(mainLog.id, failedCount === 0 && coverageComplete, {
+        airportCount: executionPlan.totalAirports,
         flightCount: totalCount,
         details: {
           executionPlan,
           taskResults,
+          coverageComplete,
         },
-        errorMessage: failedCount > 0
+        errorMessage: !coverageComplete ? '机场覆盖未完成（补查失败、达到上限或任务被停止），不应发布本轮快照' : failedCount > 0
           ? `${failedCount} 天完全没抓到数据：${taskResults.filter(t => !t.success).map(t => t.date).join(', ')}`
           : undefined,
       });
 
-      await this.clearPlanCaches();
-
       return {
-        success: failedCount === 0,
+        success: failedCount === 0 && coverageComplete,
         executionPlan,
         executionResult: {
-          success: failedCount === 0,
+          success: failedCount === 0 && coverageComplete,
           totalCount,
           successTasks: successCount,
           failedTasks: failedCount,
           taskDetails: taskResults,
         },
       };
+    } catch (error) {
+      await this.completeCrawlerLog(mainLog.id, false, {
+        airportCount: executionPlan.totalAirports,
+        errorMessage: '机场覆盖执行异常，未完成',
+      });
+      throw error;
     } finally {
-      // 释放并发锁
-      this.isCrawlerRunning = false;
-      this.runningTaskId = null;
-      this.logger.log('🔓 爬虫锁已释放');
+      try {
+        await this.clearPlanCaches();
+      } finally {
+        this.isCrawlerRunning = false;
+        this.runningTaskId = null;
+        this.logger.log('🔓 爬虫锁已释放');
+      }
     }
+  }
+
+  /**
+   * 按轮次覆盖机场：初始轮完成后重新读取启用机场，新机场补查整个日期窗口。
+   * 每个机场只进入一轮；补查沿用日期/机场并发上限，最多 4 轮、256 个机场。
+   * 达到上限、补查失败或取消时不将未完成的覆盖标为成功。
+   */
+  private async runRefreshCoverage(
+    mainLogId: number,
+    dates: string[],
+    initialAirports: string[],
+    executionPlan: any,
+  ): Promise<{
+    taskResults: Array<{ taskId: number; date: string; success: boolean; count: number }>;
+    totalCount: number;
+    coverageComplete: boolean;
+  }> {
+    const MAX_COMPENSATION_ROUNDS = 4;
+    const MAX_AIRPORTS = 256;
+    const covered = new Set<string>();
+    const taskResults: Array<{ taskId: number; date: string; success: boolean; count: number }> = [];
+    let airports = [...new Set(initialAirports)];
+    let compensationSucceeded = true;
+
+    for (let round = 0; ; round++) {
+      if (this.stopRequested || airports.length + covered.size > MAX_AIRPORTS) break;
+      if (round > 0) {
+        if (round > MAX_COMPENSATION_ROUNDS) break;
+        this.logger.log(`🔎 [父任务 #${mainLogId}] 补查第 ${round} 轮：${airports.join(', ')} × ${dates.length} 天`);
+        executionPlan.taskList.push(...dates.map((date, i) => ({
+          taskId: round * dates.length + i + 1,
+          date,
+          airports: airports.length,
+          airportNames: [...airports],
+          estimatedTaskTime: this.calculateEstimatedTime(1, airports.length),
+          crawlerInfo: {
+            description: `补查 ${date} 新发现的 ${airports.length} 个机场（权益卡：666 + 2666）`,
+            expectedFlights: Math.ceil(airports.length * 2.5),
+            maxConcurrency: CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY,
+          },
+        })));
+      }
+      airports.forEach(airport => covered.add(airport));
+      executionPlan.airportList = [...covered];
+      executionPlan.totalAirports = covered.size;
+      executionPlan.totalTasks = executionPlan.taskList.length;
+      executionPlan.estimatedTime = this.calculateEstimatedTime(dates.length, covered.size);
+      await this.updateCrawlerLog(mainLogId, {
+        details: JSON.stringify({ dateRange: dates, totalAirports: covered.size, executionPlan }),
+      });
+
+      // 每轮先生成日志；少量固定 worker 取日期，避免一次启动无界任务。
+      const logIds: number[] = [];
+      for (const date of dates) {
+        const log = await this.createCrawlerLog(
+          CrawlerTaskType.REFRESH_FLIGHTS_DAILY, 1, mainLogId, CrawlerTaskStatus.PENDING,
+          JSON.stringify({ dateRange: [date], totalAirports: airports.length, coverageRound: round }),
+        );
+        logIds.push(log.id);
+      }
+      let nextDate = 0;
+      const worker = async () => {
+        while (!this.stopRequested && nextDate < dates.length) {
+          const index = nextDate++;
+          const taskId = round * dates.length + index + 1;
+          try {
+            const result = await this.executeDailyTask(dates[index], airports, taskId, mainLogId, logIds[index]);
+            taskResults.push(result);
+            if (round > 0 && !result.fullySucceeded) compensationSucceeded = false;
+          } catch (error) {
+            this.logger.error(`补查日期任务 ${dates[index]} 失败`, error);
+            taskResults.push({ taskId, date: dates[index], success: false, count: 0 });
+            compensationSucceeded = false;
+            await this.completeCrawlerLog(logIds[index], false, { errorMessage: '日期任务执行失败' });
+          }
+        }
+      };
+      const workers = await Promise.allSettled(Array.from({ length: Math.min(dates.length, CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY) }, worker));
+      const failedWorker = workers.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (failedWorker) throw failedWorker.reason;
+      for (let i = nextDate; i < dates.length; i++) {
+        await this.completeCrawlerLog(logIds[i], false, { errorMessage: '任务被停止，未执行' });
+        taskResults.push({ taskId: round * dates.length + i + 1, date: dates[i], success: false, count: 0 });
+      }
+      if (this.stopRequested) break;
+      try {
+        airports = [...new Set(await this.flightService.getEnabledOriginAirports())].filter(airport => !covered.has(airport));
+      } catch {
+        this.logger.error('读取补查机场失败，覆盖未完成');
+        break;
+      }
+      if (airports.length === 0) {
+        return { taskResults, totalCount: taskResults.reduce((sum, task) => sum + task.count, 0), coverageComplete: compensationSucceeded };
+      }
+    }
+    return { taskResults, totalCount: taskResults.reduce((sum, task) => sum + task.count, 0), coverageComplete: false };
   }
 
   /**
@@ -2288,7 +2366,7 @@ export class CrawlerService implements OnApplicationBootstrap {
     taskId: number,
     parentLogId?: number,
     existingLogId?: number,
-  ): Promise<{ taskId: number; date: string; success: boolean; count: number }> {
+  ): Promise<{ taskId: number; date: string; success: boolean; count: number; fullySucceeded?: boolean }> {
     this.logger.log(`  ├─ [子任务 ${taskId}] 启动 ${date}（${airports.length} 个机场）`);
 
     let logId: number;
@@ -2324,6 +2402,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       let running = 0;
       let airportIndex = 0;
       let totalSaved = 0;
+      let successAirports = 0;
       let totalDeleted = 0;
       const failedAirports: string[] = [];
 
@@ -2359,8 +2438,7 @@ export class CrawlerService implements OnApplicationBootstrap {
             return;
           }
           // 合并重试队列和剩余队列
-          const pendingAirports = [...retryQueue.splice(0), ...airports.slice(airportIndex)];
-          if (pendingAirports.length === 0 && airportIndex >= airports.length && running === 0) {
+          if (retryQueue.length === 0 && airportIndex >= airports.length && running === 0) {
             resolve();
             return;
           }
@@ -2382,6 +2460,7 @@ export class CrawlerService implements OnApplicationBootstrap {
                 this.logger.log(`  │  │  ✅ ${airport}: 删 ${deleted} 旧，存 ${flights.length} 新`);
                 totalSaved += flights.length;
                 totalDeleted += deleted;
+                successAirports++;
               })
               .catch(async err => {
                 if (isBrowserCrashError(err.message)) {
@@ -2409,12 +2488,11 @@ export class CrawlerService implements OnApplicationBootstrap {
         runNext();
       });
 
-      const successAirports = airports.length - failedAirports.length;
-      const dayFullySucceeded = failedAirports.length === 0;
+      const dayFullySucceeded = !this.stopRequested && successAirports === airports.length;
       // 整体任务是否要算这一天"能用"：只要有机场成功就算，不能因为 79 个机场里 1 个抽风
       // 就把这一天、进而把整个刷新任务判为失败——线上曾出现过 79 个机场里 1 个报错
       // 就拖累整天、甚至整批并发日期一起被判失败，而实际已经拿到几百条数据的情况
-      const dayUsable = successAirports > 0;
+      const dayUsable = !this.stopRequested && successAirports > 0;
       this.logger.log(`  ├─ [子任务 ${taskId}] ✅ ${date} 完成：${successAirports}/${airports.length} 机场成功，删 ${totalDeleted} 旧，存 ${totalSaved} 新${failedAirports.length > 0 ? `，失败保留：${failedAirports.join(', ')}` : ''}`);
 
       await this.completeCrawlerLog(logId, dayFullySucceeded, {
@@ -2426,7 +2504,7 @@ export class CrawlerService implements OnApplicationBootstrap {
           : undefined,
       });
 
-      return { taskId, date, success: dayUsable, count: totalSaved };
+      return { taskId, date, success: dayUsable, count: totalSaved, fullySucceeded: dayFullySucceeded };
     } catch (error) {
       this.logger.error(`  ├─ [子任务 ${taskId}] ❌ ${date} 异常`, error);
       await this.completeCrawlerLog(logId, false, {
@@ -2452,85 +2530,11 @@ export class CrawlerService implements OnApplicationBootstrap {
     airports: string[],
     executionPlan: any,
   ): Promise<void> {
-    // 确保停止信号已清除（防止上次 forceStop 的残留信号影响本次任务）
-    this.stopRequested = false;
     this.logger.log(`📋 [父任务 #${mainLogId}] 后台开始执行：${dates.length} 天 × ${airports.length} 个机场`);
-
     try {
-      // 预创建所有子任务日志记录（状态为 PENDING），让前端能立即看到完整任务列表
-      const pendingLogIds: number[] = [];
-      for (let i = 0; i < dates.length; i++) {
-        const pendingLog = await this.createCrawlerLog(
-          CrawlerTaskType.REFRESH_FLIGHTS_DAILY,
-          1,
-          mainLogId,
-          CrawlerTaskStatus.PENDING,
-          JSON.stringify({ dateRange: [dates[i]], totalAirports: airports.length }),
-        );
-        pendingLogIds.push(pendingLog.id);
-      }
-      this.logger.log(`📝 [父任务 #${mainLogId}] 预创建 ${dates.length} 个子任务记录`);
-
-      // 日期子任务并行执行，每个子任务独立浏览器，最多 REFRESH_FLIGHTS_DATE_CONCURRENCY 个同时运行
-      const MAX_CONCURRENT_DATES = CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY;
-      const taskResults: Array<{ taskId: number; date: string; success: boolean; count: number }> = [];
-      let totalCount = 0;
-      let dateIndex = 0;
-      let running = 0;
-
-      this.logger.log(`🚀 [父任务 #${mainLogId}] 最多 ${MAX_CONCURRENT_DATES} 个日期并行，每日 ${CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY} 个机场并发`);
-
-      await new Promise<void>((resolve, reject) => {
-        const runNext = () => {
-          // 收到停止信号：等待当前运行的子任务完成后退出，不再启动新任务
-          if (this.stopRequested && running === 0) {
-            this.logger.warn(`⛔ [父任务 #${mainLogId}] 收到停止信号，已退出`);
-            resolve();
-            return;
-          }
-          if (dateIndex >= dates.length && running === 0) {
-            resolve();
-            return;
-          }
-          while (!this.stopRequested && running < MAX_CONCURRENT_DATES && dateIndex < dates.length) {
-            const date = dates[dateIndex];
-            const taskId = dateIndex + 1;
-            const existingLogId = pendingLogIds[dateIndex];
-            dateIndex++;
-            running++;
-
-            this.logger.log(`├─ [子任务 ${taskId}/${dates.length}] 开始 ${date}`);
-
-            this.executeDailyTask(date, airports, taskId, mainLogId, existingLogId)
-              .then(result => {
-                taskResults.push(result);
-                totalCount += result.count;
-              })
-              .catch(error => {
-                this.logger.error(`  ├─ [子任务 ${taskId}] ❌ ${date} 失败`, error);
-                taskResults.push({ taskId, date, success: false, count: 0 });
-              })
-              .finally(() => {
-                running--;
-                runNext();
-              });
-          }
-        };
-        runNext();
-      });
-
-      // 将剩余 PENDING 子任务（未执行就停止的）标记为 FAILED
-      if (this.stopRequested && dateIndex < dates.length) {
-        const cancelledIds = pendingLogIds.slice(dateIndex);
-        for (const cid of cancelledIds) {
-          await this.crawlerLogRepository.update(cid, {
-            status: CrawlerTaskStatus.FAILED,
-            errorMessage: '任务被停止，未执行',
-            endTime: new Date(),
-          });
-        }
-        this.logger.warn(`⛔ [父任务 #${mainLogId}] 取消 ${cancelledIds.length} 个未执行子任务`);
-      }
+      const { taskResults, totalCount, coverageComplete } = await this.runRefreshCoverage(
+        mainLogId, dates, airports, executionPlan,
+      );
 
       // 排序结果（按任务 ID）
       taskResults.sort((a, b) => a.taskId - b.taskId);
@@ -2541,19 +2545,19 @@ export class CrawlerService implements OnApplicationBootstrap {
       this.logger.log(`└─ [父任务 #${mainLogId}] ✅ 后台完成：${successCount} 成功 / ${failedCount} 失败，共 ${totalCount} 条航班`);
 
       // 更新主日志
-      await this.completeCrawlerLog(mainLogId, failedCount === 0, {
-        airportCount: airports.length,
+      await this.completeCrawlerLog(mainLogId, failedCount === 0 && coverageComplete, {
+        airportCount: executionPlan.totalAirports,
         flightCount: totalCount,
         details: {
           executionPlan,
           taskResults,
+          coverageComplete,
         },
-        errorMessage: failedCount > 0
+        errorMessage: !coverageComplete ? '机场覆盖未完成（补查失败、达到上限或任务被停止），不应发布本轮快照' : failedCount > 0
           ? `${failedCount} 天完全没抓到数据：${taskResults.filter(t => !t.success).map(t => t.date).join(', ')}`
           : undefined,
       });
 
-      await this.clearPlanCaches();
     } catch (error) {
       this.logger.error(`❌ 后台执行异常`, error);
 
@@ -2564,10 +2568,13 @@ export class CrawlerService implements OnApplicationBootstrap {
         errorMessage: error instanceof Error ? error.message : '未知错误',
       });
     } finally {
-      // 释放并发锁
-      this.isCrawlerRunning = false;
-      this.runningTaskId = null;
-      this.logger.log('🔓 后台执行：爬虫锁已释放');
+      try {
+        await this.clearPlanCaches();
+      } finally {
+        this.isCrawlerRunning = false;
+        this.runningTaskId = null;
+        this.logger.log('🔓 后台执行：爬虫锁已释放');
+      }
     }
   }
 
