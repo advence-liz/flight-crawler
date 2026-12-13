@@ -14,6 +14,7 @@ export interface OriginResult {
   status: OriginStatus;
   count: number;
   attempts: number;
+  errorCode?: string;
 }
 export interface DailyResult {
   taskId: number;

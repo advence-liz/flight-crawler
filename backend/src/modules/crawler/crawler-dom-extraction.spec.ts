@@ -51,8 +51,8 @@ it.each(['8L9518', '9H8350', '9H8428', '3U1234', 'HU7744', '9H850'])('extracts t
   const flights = await query();
   expect(flights).toHaveLength(1);
   expect(flights[0]).toMatchObject({ flightNo, origin: '西宁', destination: '郑州', cardType: '666权益卡航班,2666权益卡航班' });
-  expect(flights[0].departureTime.getHours()).toBe(21);
-  expect(flights[0].departureTime.getMinutes()).toBe(25);
+  expect(flights[0].departureTime.getUTCHours()).toBe(21);
+  expect(flights[0].departureTime.getUTCMinutes()).toBe(25);
   expect(page.close).toHaveBeenCalled();
 });
 it('preserves every letter and numeric-leading airline in a mixed result list', async () => {

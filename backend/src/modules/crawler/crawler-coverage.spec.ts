@@ -10,6 +10,7 @@ function fixture() {
   const enabled = new Set(['广州']);
   let logId = 0;
   service.logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  service.activeJsonQueries = new Set();
   service.stopRequested = false;
   service.isCrawlerRunning = false;
   service.flightService = {

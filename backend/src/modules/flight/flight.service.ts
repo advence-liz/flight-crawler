@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, SelectQueryBuilder } from 'typeorm';
+import { DataSource, Repository, SelectQueryBuilder } from 'typeorm';
 import { Flight } from './entities/flight.entity';
 import { Airport } from './entities/airport.entity';
 import { QueryCache } from '../route/entities/query-cache.entity';
@@ -20,34 +20,7 @@ const DESTINATIONS_CACHE_TTL_MS = DISABLED ? 0 : 24 * 60 * 60 * 1000;
 @Injectable()
 export class FlightService {
   private readonly logger = new Logger(FlightService.name);
-  private flightWrites: Promise<void> = Promise.resolve();
-
-  /** SQLite has one transaction connection: serialize writes, roll back the whole replacement on error. */
-  replaceFlightsByOriginAndDate(origin: string, date: string, flights: Partial<Flight>[]): Promise<{ deleted: number; saved: number }> {
-    const work = this.flightWrites.then(() => this.flightRepository.manager.transaction(async manager => {
-      const scoped = new FlightService(manager.getRepository(Flight), manager.getRepository(Airport), manager.getRepository(QueryCache));
-      const replacement = flights.map(flight => ({ ...flight }));
-      await scoped.discoverAirportsFromFlights(replacement);
-      if (replacement.some(flight => flight.origin !== origin || !flight.flightNo || flight.flightNo === 'UNKNOWN'
-        || !flight.destination || ['未知', '待解析', origin].includes(flight.destination)
-        || !(flight.departureTime instanceof Date) || !Number.isFinite(flight.departureTime.getTime())
-        || flight.departureTime.toISOString().slice(0, 10) !== date || !(flight.arrivalTime instanceof Date)
-        || !Number.isFinite(flight.arrivalTime.getTime()) || flight.arrivalTime < flight.departureTime
-        || !(flight.crawledAt instanceof Date) || !Number.isFinite(flight.crawledAt.getTime()))) {
-        throw Object.assign(new Error('Replacement flights do not match the requested origin/date or required flight fields'), { code: 'CRAWL_VALIDATION_FAILURE' });
-      }
-      const expected = new Set(replacement.map(flight => JSON.stringify([flight.flightNo, flight.origin, flight.destination,
-        flight.departureTime!.toISOString(), flight.cardType ?? '全部']))).size;
-      const deleted = await scoped.deleteFlightsByOriginAndDate(origin, date);
-      await scoped.saveFlights(replacement);
-      const saved = await manager.getRepository(Flight).createQueryBuilder('flight')
-        .where('flight.origin = :origin', { origin }).andWhere('DATE(flight.departureTime) = :date', { date }).getCount();
-      if (saved !== expected) throw new Error('Replacement stored incomplete flight rows');
-      return { deleted, saved };
-    }));
-    this.flightWrites = work.then(() => undefined, () => undefined);
-    return work;
-  }
+  private replacementQueue: Promise<void> = Promise.resolve();
 
   constructor(
     @InjectRepository(Flight)
@@ -342,6 +315,81 @@ export class FlightService {
       .execute();
   }
 
+  async replaceFlightsByOriginAndDate(
+    origin: string,
+    date: string,
+    flights: Partial<Flight>[],
+    { deduplicate = false }: { deduplicate?: boolean } = {},
+  ): Promise<{ deleted: number; saved: number }> {
+    const start = new Date(`${date}T00:00:00.000Z`);
+    if (!origin || origin.trim() !== origin || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(start.getTime()) || start.toISOString().slice(0, 10) !== date) {
+      throw new Error('Invalid flight snapshot replacement scope');
+    }
+    const options = this.flightRepository.manager.connection.options;
+    if (options.type !== 'sqlite' || !options.database || options.database === ':memory:' ||
+      /^file::memory:|^file:.*[?&]mode=memory(?:&|$)/i.test(options.database)) {
+      throw new Error('Flight snapshot replacement requires file-backed SQLite');
+    }
+    const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+    const snapshot = flights.map(flight => ({ ...flight }));
+
+    // A separate connection keeps readers and unrelated writes outside the snapshot transaction.
+    const replacement = this.replacementQueue.then(async () => {
+      const writer = new DataSource({ ...options, synchronize: false, dropSchema: false, migrationsRun: false });
+      try {
+        await writer.initialize();
+        return await writer.transaction(async manager => {
+          // Reserve the writer before reads so a WAL snapshot never needs a stale read-to-write upgrade.
+          await manager.query('UPDATE "airports" SET "name" = "name" WHERE 0');
+          const target: Partial<Flight> = { origin };
+          await this.discoverAirportsFromFlights([target, ...snapshot], manager.getRepository(Airport));
+          for (const flight of snapshot) {
+            if (flight.origin !== target.origin || !flight.flightNo || flight.flightNo === 'UNKNOWN' ||
+              !flight.destination || ['未知', '待解析', target.origin].includes(flight.destination) ||
+              !(flight.departureTime instanceof Date) || !Number.isFinite(flight.departureTime.getTime()) ||
+              flight.departureTime < start || flight.departureTime >= end ||
+              !(flight.arrivalTime instanceof Date) || !Number.isFinite(flight.arrivalTime.getTime()) ||
+              flight.arrivalTime < flight.departureTime ||
+              !(flight.crawledAt instanceof Date) || !Number.isFinite(flight.crawledAt.getTime())) {
+              throw Object.assign(new Error('Replacement flights do not match the requested origin/date or required flight fields'), {
+                code: 'CRAWL_VALIDATION_FAILURE',
+              });
+            }
+          }
+
+          const seen = new Set<string>();
+          const normalized = deduplicate ? snapshot.filter(flight => {
+            const key = JSON.stringify([flight.flightNo, flight.origin, flight.destination, flight.departureTime!.getTime(), flight.cardType ?? '全部']);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          }) : snapshot;
+          const scope = { origin: target.origin, start, end };
+          const flightRepository = manager.getRepository(Flight);
+          const deleted = await flightRepository.createQueryBuilder().delete()
+            .where('origin = :origin AND departureTime >= :start AND departureTime < :end', scope).execute();
+          if (normalized.length > 0) {
+            // Strict JSON inserts must fail on duplicate keys; only the explicit DOM path deduplicates.
+            await flightRepository.createQueryBuilder().insert().values(
+              normalized.map(flight => ({ ...flight, ...this.deriveCardFlags(flight.cardType) })) as Flight[],
+            ).execute();
+          }
+          const saved = await flightRepository.createQueryBuilder('flight')
+            .where('flight.origin = :origin AND flight.departureTime >= :start AND flight.departureTime < :end', scope)
+            .getCount();
+          if (saved !== normalized.length) throw new Error('Replacement stored incomplete flight rows');
+          await manager.getRepository(QueryCache).clear();
+          return { deleted: deleted.affected || 0, saved };
+        });
+      } finally {
+        if (writer.isInitialized) await writer.destroy();
+      }
+    });
+    this.replacementQueue = replacement.then(() => undefined, () => undefined);
+    return replacement;
+  }
+
   /**
    * 从 cardType 字符串（如 "666权益卡航班,2666权益卡航班"）解析出精确的布尔标记。
    * 用逗号分隔的 token 精确匹配，避免 "2666权益卡航班" 被子串 "666权益卡航班" 误命中。
@@ -610,7 +658,10 @@ export class FlightService {
    * 直接改掉传入 flights 的 origin/destination，避免同一座机场的数据被名字分裂
    * 成两条、互不合并。
    */
-  async discoverAirportsFromFlights(flights: Partial<Flight>[]): Promise<void> {
+  async discoverAirportsFromFlights(
+    flights: Partial<Flight>[],
+    airportRepository: Repository<Airport> = this.airportRepository,
+  ): Promise<void> {
     // 收集所有唯一机场名
     const rawNames = new Set<string>();
     for (const flight of flights) {
@@ -620,7 +671,7 @@ export class FlightService {
     if (rawNames.size === 0) return;
 
     // 一次查出全部已知机场，按城市分组，避免 N+1
-    const allAirports = await this.airportRepository.find();
+    const allAirports = await airportRepository.find();
     const byName = new Map(allAirports.map(a => [a.name, a]));
     const byCity = new Map<string, Airport[]>();
     for (const airport of allAirports) {
@@ -643,7 +694,7 @@ export class FlightService {
         // 该城市已有且仅有一座机场，且不是已知的多机场城市：判定为同一座机场改口叫法
         nameAlias.set(rawName, cityAirports[0].name);
       } else {
-        const airport = this.airportRepository.create({ name: rawName, city });
+        const airport = airportRepository.create({ name: rawName, city });
         toInsert.push(airport);
         byCity.set(city, [...cityAirports, airport]); // 同批次内再遇到同城市新名字也能命中上面的判断
       }
@@ -660,7 +711,7 @@ export class FlightService {
     }
 
     if (toInsert.length > 0) {
-      await this.airportRepository.save(toInsert);
+      await airportRepository.save(toInsert);
       this.logger.log(`批量新增 ${toInsert.length} 个机场`);
     }
   }
