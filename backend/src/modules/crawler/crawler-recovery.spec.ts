@@ -57,7 +57,8 @@ describe('bounded failed-pair recovery', () => {
     const created = jest.fn();
     const result = await recover(query, { onRootCreated: created });
     expect(result.success).toBe(true);
-    expect(query.mock.calls.map(args => args.slice(0, 2))).toEqual(dates.map(date => ['宁波', date]));
+    // Bounded workers may begin in either order; verify the exact pair multiset.
+    expect(query.mock.calls.map(args => args.slice(0, 2)).sort()).toEqual(dates.map(date => ['宁波', date]).sort());
     expect(await history()).toEqual(before);
     expect(await db.getRepository(Flight).findOneByOrFail({ flightNo: 'HU7777' })).toEqual(confirmed);
     expect(created).toHaveBeenCalledWith(result.taskId);
