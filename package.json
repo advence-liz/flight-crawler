@@ -11,7 +11,7 @@
     "dev": "node scripts/project.cjs dev",
     "flight": "node scripts/flight.cjs",
     "test": "node scripts/project.cjs test",
-    "test:contracts": "node --test scripts/project.test.cjs scripts/flight.test.cjs scripts/flight-login.test.cjs",
+    "test:contracts": "node --test scripts/project.test.cjs scripts/flight.test.cjs scripts/flight-login.test.cjs scripts/render-snapshot.test.cjs backend/scripts/check-crawl-coverage.test.cjs",
     "test:context": "node --test scripts/context.test.cjs",
     "test:startup": "node scripts/project.cjs smoke && node --test scripts/dev-lifecycle.test.cjs",
     "lint": "node backend/node_modules/eslint/bin/eslint.js --no-eslintrc --config .eslintrc.cjs --ext .cjs scripts"

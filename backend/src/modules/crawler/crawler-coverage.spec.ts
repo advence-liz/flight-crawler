@@ -4,7 +4,7 @@ jest.mock('puppeteer', () => ({
   launch: jest.fn(async () => ({ close: jest.fn(async () => {}) })),
 }));
 
-const dates = ['2027-01-04', '2027-01-05'];
+const dates = [2, 3].map(offset => new Date(Date.now() + 8 * 3600000 + offset * 86400000).toISOString().slice(0, 10));
 function fixture() {
   const service: any = Object.create(CrawlerService.prototype);
   const enabled = new Set(['广州']);
@@ -17,6 +17,11 @@ function fixture() {
     deleteFlightsByOriginAndDate: jest.fn(async () => 0),
     saveFlights: jest.fn(async () => {}),
   };
+  service.flightService.replaceFlightsByOriginAndDate = jest.fn(async (origin: string, date: string, flights: any[]) => {
+    const deleted = await service.flightService.deleteFlightsByOriginAndDate(origin, date);
+    if (flights.length) await service.flightService.saveFlights(flights);
+    return { deleted, saved: flights.length };
+  });
   service.crawlerLogRepository = { update: jest.fn(async () => ({ affected: 1 })) };
   service.createCrawlerLog = jest.fn(async () => ({ id: ++logId }));
   service.updateCrawlerLog = jest.fn(async () => {});
@@ -50,7 +55,7 @@ function calls(service: any): string[] {
 it.each([false, true])('covers late-discovered origins on ALL dates without repeating initial work (background=%s)', async background => {
   const { service } = fixture();
   const result = await refresh(service, background);
-  expect(calls(service)).toEqual(['宁波@2027-01-04', '宁波@2027-01-05', '广州@2027-01-04', '广州@2027-01-05'].sort());
+  expect(calls(service)).toEqual([`宁波@${dates[0]}`, `宁波@${dates[1]}`, `广州@${dates[0]}`, `广州@${dates[1]}`].sort());
   expect(result.executionPlan.airportList).toEqual(['广州', '宁波']);
   expect(result.executionPlan.totalTasks).toBe(4);
   expect(result.executionPlan.taskList).toHaveLength(4);
@@ -71,8 +76,8 @@ it('follows destinations discovered in compensation rounds to a fixed point', as
   await refresh(service);
   expect(calls(service)).toHaveLength(6);
   expect(new Set(calls(service)).size).toBe(6);
-  expect(calls(service)).toContain('南通@2027-01-04');
-  expect(calls(service)).toContain('南通@2027-01-05');
+  expect(calls(service)).toContain(`南通@${dates[0]}`);
+  expect(calls(service)).toContain(`南通@${dates[1]}`);
 });
 
 it('keeps old records on compensation failures and does not publish a falsely successful parent', async () => {
@@ -130,7 +135,7 @@ it('deduplicates enabled origins before starting daily work', async () => {
   service.flightService.getEnabledOriginAirports.mockResolvedValue(['广州', '广州']);
   service.crawlSinglePageWithBrowser.mockResolvedValue([]);
   await refresh(service);
-  expect(calls(service)).toEqual(['广州@2027-01-04', '广州@2027-01-05']);
+  expect(calls(service)).toEqual([`广州@${dates[0]}`, `广州@${dates[1]}`]);
 });
 
 it('completes a cancelled PENDING log with no startTime and zero duration', async () => {
@@ -147,4 +152,76 @@ it.each([false, true])('completes the parent and clears caches when post-round d
   expect(service.completeCrawlerLog.mock.calls.find(([id]: [number]) => id === 1)[1]).toBe(false);
   expect(service.clearPlanCaches).toHaveBeenCalledTimes(1);
   expect(service.isCrawlerRunning).toBe(false);
+});
+
+it.each([false, true])('blocks publication when a known initial origin fails on only part of a usable day (background=%s)', async background => {
+  const { service } = fixture();
+  service.flightService.getEnabledOriginAirports.mockResolvedValue(['广州', '宁波']);
+  service.crawlSinglePageWithBrowser.mockImplementation(async (_browser: unknown, origin: string) => {
+    if (origin === '宁波') throw new Error('source timeout');
+    return [{ origin }];
+  });
+  await refresh(service, background);
+  const parent = service.completeCrawlerLog.mock.calls.find(([id]: [number]) => id === 1);
+  expect(parent[1]).toBe(false);
+  expect(parent[2].details.coverageReport.failed).toBe(2);
+  expect(parent[2].details.coverageReport.complete).toBe(false);
+});
+
+it('retries only a failed origin/date once, without repeating its successful peers', async () => {
+  const { service } = fixture();
+  service.flightService.getEnabledOriginAirports.mockResolvedValue(['广州', '宁波']);
+  let failed = false;
+  service.crawlSinglePageWithBrowser.mockImplementation(async (_browser: unknown, origin: string, date: string) => {
+    if (origin === '宁波' && date === dates[0] && !failed) { failed = true; throw new Error('temporary timeout'); }
+    return [{ origin }];
+  });
+  const result = await refresh(service);
+  expect(result.success).toBe(true);
+  expect(calls(service).filter(x => x === `宁波@${dates[0]}`)).toHaveLength(2);
+  expect(calls(service).filter(x => x.startsWith('广州@'))).toHaveLength(2);
+  const parent = service.completeCrawlerLog.mock.calls.find(([id]: [number]) => id === 1);
+  expect(parent[2].details.coverageReport).toMatchObject({ version: 1, expected: 4, success: 4, empty: 0, failed: 0, unqueried: 0, complete: true });
+  const child = service.completeCrawlerLog.mock.calls.find(([, , result]: [number, boolean, any]) => result.details?.originResults?.some((x: any) => x.origin === '宁波' && x.attempts === 2));
+  expect(child).toBeDefined();
+});
+
+it('persists empty and unqueried states separately when stopped during a day', async () => {
+  const { service } = fixture();
+  service.flightService.getEnabledOriginAirports.mockResolvedValue(['广州', '宁波', '南阳', '柳州']);
+  service.crawlSinglePageWithBrowser.mockImplementation(async () => { service.stopRequested = true; return []; });
+  await refresh(service);
+  const parent = service.completeCrawlerLog.mock.calls.find(([id]: [number]) => id === 1);
+  expect(parent[2].details.coverageReport.empty).toBeGreaterThan(0);
+  expect(parent[2].details.coverageReport.unqueried).toBeGreaterThan(0);
+  expect(parent[1]).toBe(false);
+});
+
+it('keeps the admission lock until stopped workers exit instead of allowing a second refresh', async () => {
+  const { service } = fixture();
+  service.isCrawlerRunning = true;
+  service.runningTaskId = 99;
+  const chain: any = { update: () => chain, set: () => chain, where: () => chain, execute: async () => ({ affected: 1 }) };
+  service.crawlerLogRepository.createQueryBuilder = () => chain;
+  await service.forceStop();
+  expect(service.stopRequested).toBe(true);
+  expect(service.isCrawlerRunning).toBe(true);
+  expect(service.runningTaskId).toBe(99);
+  const result = await service.initializeRefreshFlightsByDateRange({ startDate: dates[0], endDate: dates[1] });
+  expect(result.success).toBe(false);
+  expect(service.crawlSinglePageWithBrowser).not.toHaveBeenCalled();
+});
+
+it('atomically reserves the refresh lock before asynchronous log creation', async () => {
+  const { service } = fixture();
+  const results = await Promise.all([refresh(service), refresh(service)]);
+  expect(results.filter(result => result.success)).toHaveLength(1);
+  expect(results.filter(result => !result.success)).toHaveLength(1);
+  expect(new Set(calls(service)).size).toBe(calls(service).length);
+});
+
+it('rejects impossible calendar dates instead of silently normalizing the requested window', async () => {
+  const { service } = fixture();
+  await expect(service.initializeRefreshFlightsByDateRange({ startDate: '2099-02-31', endDate: '2099-03-15', planOnly: true })).rejects.toThrow();
+  expect(service.flightService.getEnabledOriginAirports).not.toHaveBeenCalled();
 });
