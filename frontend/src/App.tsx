@@ -20,6 +20,7 @@ const TripLab = lazy(() => import('./pages/TripLab'));
 const Account = lazy(() => import('./pages/Account'));
 const CliAuthorize = lazy(() => import('./pages/CliAuthorize'));
 const Analytics = lazy(() => import('./pages/Analytics'));
+const DatabaseBudget = lazy(() => import('./pages/DatabaseBudget'));
 
 // Wait for the shared verified session before checking the server-issued role.
 function AdminRoute({ children }: { children: React.ReactNode }) {
@@ -57,6 +58,7 @@ function App() {
           <Route path="trip-agent" element={<SignedInRoute><></></SignedInRoute>} />
           <Route path="ai-settings" element={<AdminRoute><AiSettings /></AdminRoute>} />
           <Route path="analytics" element={<AdminRoute><Analytics /></AdminRoute>} />
+          <Route path="database-budget" element={<AdminRoute><DatabaseBudget /></AdminRoute>} />
           <Route path="user-management" element={<AdminRoute><UserManagement /></AdminRoute>} />
           <Route path="data-management" element={<AdminRoute><DataManagement /></AdminRoute>} />
           <Route path="flight-management" element={<AdminRoute><FlightManagement /></AdminRoute>} />

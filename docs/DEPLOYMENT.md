@@ -48,7 +48,27 @@ Render 构建入口为 [render-build.sh](../render-build.sh)，它在构建时�
 
 `npm test` 包含真实 PostgreSQL 恢复/竞态测试与真实 Nest/浏览器账号流程；供应商网络使用本地 fixture。真实 GitHub 正向授权与邮箱归属找回仍须指定测试身份单独验收，fixture 与线上负向测试不能替代它。
 
-## 自动清理默认关闭，启用后先预演再授权删除
+## 数据库容量监控与 checkpoint 清理默认按生产日程运行
+
+管理员页面 `/#/database-budget` 显示本 PostgreSQL 数据库的大小、占用最大的表、每日采样和有限历史的线性增长预测；共享连接用途合并显示。它不是 Neon 项目/分支总量或账单，CU-hours 与出网显示不可用，应另查平台 Usage。预算阈值是应用配置，不是服务商额度或阻止写入的硬闸门；不能据此保证免费运营永不超限。
+
+生产模式默认开启，启动完成 60 秒后补跑一次，之后每天北京时间 14:15 先执行窄范围清理，再采样；开发/测试默认关闭。构造服务和启动不会立即连接或删除，页面只手动刷新，成功采样缓存五分钟，每库每日保留一条、最多 35 天。维护依赖后端进程存活，不是外部保活服务；休眠期间的日程不会执行，启动补跑和手动预览可补充检查。只保存字节数和时间，不保存连接串、用户资料或对话。原有 `DATA_RETENTION_*` 通用任务保持独立且默认关闭。
+
+| 配置 | 默认值 | 约束 |
+|---|---|---|
+| `DATABASE_BUDGET_ENABLED` | 生产 `true`，其他 `false` | 监控与日程总开关 |
+| `CHECKPOINT_PRUNING_ENABLED` | 生产 `true`，其他 `false` | 窄范围清理开关；关闭后仍可监控 |
+| `DATABASE_BUDGET_MB` | `768` | 应用存储预算，单位 MiB |
+| `DATABASE_BUDGET_WARNING_MB` / `DATABASE_BUDGET_CRITICAL_MB` | `400` / `640` | 严格满足警告 < 严重 < 预算 |
+| `CHECKPOINT_MIN_AGE_HOURS` | `24` | 只考虑超过此年龄的版本 |
+| `CHECKPOINT_KEEP_LATEST` | `2` | 每个线程/namespace 至少保留最新两份，即使已不活跃 |
+| `CHECKPOINT_MAX_THREADS` / `CHECKPOINT_MAX_DELETE` | `50` / `1000` | 每轮上限，不可超出；辅助 blob/write 各最多 10000 条 |
+
+清理只涉及 `trip_chat.checkpoints`、`checkpoint_blobs`、`checkpoint_writes`：用全局及账号数据库锁跳过活跃写入，保留所有存活版本引用的 blob，以及存活版本及其父 checkpoint 的写记录。完整业务历史、已保存行程、个人偏好、金额账本、账号和 stream 去重墓碑都不删除。异常/过大元数据或需要父级/祖先链的子图、delta checkpoint 跳过，不猜测恢复依赖；不运行全库 VACUUM，不保证删除后物理文件立即缩小。
+
+手动清理需要真实管理员、同源写请求、预览后再次确认；服务端在持锁删除前重验身份。预览不锁定后续数据，执行数量可能变化；超时或断网后先刷新核对，再重新预览，不自动重试删除。定时维护和手动清理均有 30 秒总期限及数据库语句/锁超时，失败不显示为零用量或健康。
+
+## 通用历史清理默认关闭，启用后先预演再授权删除
 
 独立维护任务每小时北京时间第 23 分钟执行，不依赖爬虫开关，不在启动时立即清理。默认不连接 PostgreSQL 或操作 SQLite；配置只通过已授权的后端进程环境设置，不把生产连接复制到本地。
 
@@ -56,7 +76,7 @@ Render 构建入口为 [render-build.sh](../render-build.sh)，它在构建时�
 |---|---|---|
 | `DATA_RETENTION_ENABLED` | `false` | `true` 才运行维护任务 |
 | `DATA_RETENTION_DRY_RUN` | `true` | 只统计待清理数量；删除还需显式设为 `false` |
-| `DATA_RETENTION_CONVERSATION_DAYS` | `30` | checkpoint 保留天数；整段超过期限未写入的会话才整体删除 |
+| `DATA_RETENTION_CONVERSATION_DAYS` | `30` | 旧 checkpoint 保留天数；全部版本过期时可清空 checkpoint，不删除完整业务历史 |
 | `DATA_RETENTION_USAGE_DAYS` | `90` | 日次数保留天数，按北京时间日界计算 |
 | `DATA_RETENTION_LOG_DAYS` | `30` | 爬虫日志保留天数，跳过 `running` |
 | `DATA_RETENTION_SQLITE_WARN_MB` | `64` | SQLite 主文件与 WAL/SHM 合计告警阈值，单位 MiB |
