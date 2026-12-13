@@ -16,5 +16,5 @@ export function sendPageview(event: Pageview): Promise<unknown> {
 }
 
 export function getAnalyticsSummary(startDate: string, endDate: string, signal: AbortSignal): Promise<AnalyticsSummary> {
-  return adminApi.get('/analytics/summary', { params: { startDate, endDate }, signal, timeout: 15000 });
+  return adminApi.get('/analytics/summary', { params: { startDate, endDate }, signal, timeout: 20000 });
 }

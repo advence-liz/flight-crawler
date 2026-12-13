@@ -7,6 +7,16 @@ export interface Pageview { eventId: string; visitorId: string; path: string; re
 const SHANGHAI_DAY = `(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date`;
 const RETENTION_START = `((${SHANGHAI_DAY} - INTERVAL '89 days') AT TIME ZONE 'Asia/Shanghai')`;
 const DAY_MS = 86_400_000;
+const OPERATION_TIMEOUT_MS = 12000;
+const unavailable = () => new ServiceUnavailableException({ statusCode: 503, code: 'ANALYTICS_UNAVAILABLE', message: '访问统计暂时不可用，请稍后重试' });
+const timeoutError = () => Object.assign(new Error('Analytics operation deadline exceeded'), { code: 'ETIMEDOUT' });
+function storageCode(error: unknown): string {
+  const failure = error as { code?: unknown; message?: unknown };
+  if (typeof failure?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(failure.code)) return failure.code;
+  if (typeof failure?.message === 'string' && /Query read timeout|timeout exceeded when trying to connect|Connection terminated unexpectedly|Connection terminated due to connection timeout/.test(failure.message)) return 'ETIMEDOUT';
+  return 'UNKNOWN';
+}
+const isTransient = (error: unknown) => /^(?:08[A-Z0-9]{3}|57P0[123]|57014|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE)$/.test(storageCode(error));
 
 export function analyticsRange(start?: string, end?: string, now = new Date()) {
   const today = new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
@@ -34,6 +44,9 @@ export class AnalyticsService implements OnModuleDestroy {
 
   private async initialize(pool: Pool) {
     const client = await pool.connect();
+    const onError = () => {}; // A checked-out client must never emit an unhandled socket error.
+    client.on?.('error', onError);
+    let complete = false;
     try {
       await client.query(`BEGIN;
         SELECT pg_advisory_xact_lock(1050902, 1);
@@ -47,37 +60,76 @@ export class AnalyticsService implements OnModuleDestroy {
           PRIMARY KEY (scope, bucket)
         );
         COMMIT;`);
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally { client.release(); }
+      complete = true;
+    } finally {
+      client.release(!complete);
+      client.removeListener?.('error', onError);
+    }
   }
 
   private async transaction<T>(work: (client: PoolClient) => Promise<T>, readOnly = false): Promise<T> {
+    if (!this.enabled()) throw new ServiceUnavailableException({ statusCode: 503, code: 'ANALYTICS_DISABLED', message: '访问统计未启用' });
     const connectionString = process.env.FLIGHT_MCP_QUOTA_DATABASE_URL?.trim();
-    if (!this.enabled() || !connectionString || this.pending >= 4) throw new ServiceUnavailableException('访问统计暂不可用');
+    if (!connectionString || this.pending >= 4) throw unavailable();
     this.pending++;
-    let client: PoolClient | undefined;
+    const deadline = Date.now() + OPERATION_TIMEOUT_MS;
     try {
       if (!this.pool) {
-        this.pool = new Pool({ connectionString, max: 2, connectionTimeoutMillis: 2000, statement_timeout: 2000, query_timeout: 3000 });
-        this.pool.on('error', () => this.logger.warn('Analytics storage idle connection failed'));
+        this.pool = new Pool({ connectionString, max: 2, connectionTimeoutMillis: 8000, statement_timeout: 2000, query_timeout: 3000 });
+        this.pool.on('error', error => this.logger.warn(`Analytics storage failure phase=idle code=${storageCode(error)}`));
       }
-      this.ready ??= this.initialize(this.pool).catch((error: unknown) => { this.ready = undefined; throw error; });
-      await this.ready;
-      client = await this.pool.connect();
-      await client.query(readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
-      // Limits apply server-side too, including time spent idle between statements.
-      await client.query("SET LOCAL idle_in_transaction_session_timeout = '5000ms'");
-      const result = await work(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      if (client) await client.query('ROLLBACK').catch(() => {});
-      if (error instanceof HttpException) throw error;
-      this.logger.warn('Analytics storage operation failed');
-      throw new ServiceUnavailableException('访问统计暂不可用');
-    } finally { client?.release(); this.pending--; }
+      for (let attempt = 0; attempt < (readOnly ? 2 : 1); attempt++) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw unavailable();
+        let client: PoolClient | undefined;
+        let released = false;
+        let expired = false;
+        let complete = false;
+        let phase = 'initialize';
+        const release = (destroy: boolean) => { if (client && !released) { released = true; client.release(destroy); } };
+        let rejectFailure!: (error: unknown) => void;
+        const failure = new Promise<never>((_, reject) => { rejectFailure = reject; });
+        const onError = (error: Error) => rejectFailure(error);
+        const timer = setTimeout(() => { expired = true; release(true); rejectFailure(timeoutError()); }, remaining);
+        try {
+          const operation = (async () => {
+            this.ready ??= this.initialize(this.pool!).catch((error: unknown) => { this.ready = undefined; throw error; });
+            await this.ready;
+            if (expired) throw timeoutError();
+            phase = 'connect';
+            client = await this.pool!.connect();
+            client.on?.('error', onError);
+            if (expired) { release(true); throw timeoutError(); }
+            phase = 'begin';
+            await client.query(readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
+            await client.query("SET LOCAL idle_in_transaction_session_timeout = '5000ms'");
+            phase = 'work';
+            let result: T;
+            try { result = await work(client); }
+            catch (error) {
+              // Business rejection has a healthy connection; other failures discard it without another RPC.
+              if (error instanceof HttpException) await client.query('ROLLBACK').catch(() => {});
+              throw error;
+            }
+            phase = 'commit';
+            await client.query('COMMIT');
+            return result;
+          })();
+          const result = await Promise.race([operation, failure]);
+          complete = true;
+          return result;
+        } catch (error) {
+          if (error instanceof HttpException) throw error;
+          this.logger.warn(`Analytics storage failure phase=${phase} code=${storageCode(error)} attempt=${attempt + 1}`);
+          if (!readOnly || attempt === 1 || !isTransient(error) || Date.now() >= deadline) throw unavailable();
+        } finally {
+          clearTimeout(timer);
+          release(!complete);
+          client?.removeListener?.('error', onError);
+        }
+      }
+      throw unavailable();
+    } finally { this.pending--; }
   }
 
   async record(event: Pageview) {
@@ -105,21 +157,31 @@ export class AnalyticsService implements OnModuleDestroy {
       const params = [range.startDate, range.endDate];
       const where = `occurred_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Shanghai')
         AND occurred_at < (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')`;
-      const totals = await client.query(`SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor_id) AS uv FROM analytics_pageviews WHERE ${where}`, params);
-      const daily = await client.query(`WITH days AS (
+      // One materialized range and one RPC: avoid four scans/round trips during intermittent storage latency.
+      const { rows } = await client.query(`WITH filtered AS MATERIALIZED (
+          SELECT visitor_id, path, referrer, occurred_at FROM analytics_pageviews WHERE ${where}
+        ), days AS (
           SELECT generate_series($1::date::timestamp, $2::date::timestamp, INTERVAL '1 day')::date AS day
-        ), counts AS (
-          SELECT (occurred_at AT TIME ZONE 'Asia/Shanghai')::date AS day, COUNT(*) AS pv, COUNT(DISTINCT visitor_id) AS uv
-          FROM analytics_pageviews WHERE ${where} GROUP BY 1
-        ) SELECT to_char(days.day, 'YYYY-MM-DD') AS date, COALESCE(pv, 0) AS pv, COALESCE(uv, 0) AS uv
-        FROM days LEFT JOIN counts USING (day) ORDER BY days.day`, params);
-      const pages = await client.query(`SELECT path, COUNT(*) AS pv, COUNT(DISTINCT visitor_id) AS uv
-        FROM analytics_pageviews WHERE ${where} GROUP BY path ORDER BY pv DESC, path LIMIT 50`, params);
-      const sources = await client.query(`SELECT referrer, COUNT(*) AS pv, COUNT(DISTINCT visitor_id) AS uv
-        FROM analytics_pageviews WHERE ${where} GROUP BY referrer ORDER BY pv DESC, referrer LIMIT 50`, params);
-      const counts = <T extends { pv: unknown; uv: unknown }>(row: T) => ({ ...row, pv: Number(row.pv), uv: Number(row.uv) });
-      return { ...range, timezone: 'Asia/Shanghai', ...counts(totals.rows[0]),
-        daily: daily.rows.map(counts), pages: pages.rows.map(counts), sources: sources.rows.map(counts) };
+        ), daily_counts AS (
+          SELECT (occurred_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
+            COUNT(*)::integer AS pv, COUNT(DISTINCT visitor_id)::integer AS uv FROM filtered GROUP BY 1
+        ), daily AS (
+          SELECT to_char(days.day, 'YYYY-MM-DD') AS date, COALESCE(pv, 0) AS pv, COALESCE(uv, 0) AS uv
+          FROM days LEFT JOIN daily_counts USING (day)
+        ), pages AS (
+          SELECT path, COUNT(*)::integer AS pv, COUNT(DISTINCT visitor_id)::integer AS uv
+          FROM filtered GROUP BY path ORDER BY pv DESC, path LIMIT 50
+        ), sources AS (
+          SELECT referrer, COUNT(*)::integer AS pv, COUNT(DISTINCT visitor_id)::integer AS uv
+          FROM filtered GROUP BY referrer ORDER BY pv DESC, referrer LIMIT 50
+        ) SELECT COUNT(*)::integer AS pv, COUNT(DISTINCT visitor_id)::integer AS uv,
+          (SELECT COALESCE(json_agg(daily ORDER BY date), '[]'::json) FROM daily) AS daily,
+          (SELECT COALESCE(json_agg(pages ORDER BY pv DESC, path), '[]'::json) FROM pages) AS pages,
+          (SELECT COALESCE(json_agg(sources ORDER BY pv DESC, referrer), '[]'::json) FROM sources) AS sources
+        FROM filtered`, params);
+      const row = rows[0];
+      return { ...range, timezone: 'Asia/Shanghai', pv: Number(row.pv), uv: Number(row.uv),
+        daily: row.daily, pages: row.pages, sources: row.sources };
     }, true);
   }
 
