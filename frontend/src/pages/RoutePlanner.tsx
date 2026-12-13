@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
+  Alert,
   Card,
   Form,
   DatePicker,
@@ -347,6 +348,8 @@ interface TripTabProps {
  */
 function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) {
   const [form] = Form.useForm();
+  const updatedAt = dataFreshness ? Date.parse(dataFreshness) : NaN;
+  const staleFlightData = Number.isFinite(updatedAt) && Date.now() - updatedAt > 24 * 60 * 60 * 1000;
   const [loading, setLoading] = useState(false);
   // explore：to=null，展示可往返目的地；plan：展示具体方案
   const [exploreResults, setExploreResults] = useState<ExploreDestination[]>([]);
@@ -881,6 +884,11 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
 
   return (
     <div>
+      {staleFlightData && (
+        <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+          message="航班数据已超过 24 小时未更新"
+          description="当前结果可能不完整，未找到结果不代表没有航班；实际航班和余票请以海航 App 为准。" />
+      )}
       <Card style={{ marginBottom: 16 }}>
         {isMobile && formCollapsed && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

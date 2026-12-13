@@ -14,7 +14,7 @@ name: daily-crawl
   workflow_dispatch:
     inputs:
       skip_crawl:
-        description: '跳过真实爬取，仅用仓库自带的 db 验证「发布到 data 分支 + 触发 Render 重新构建」链路'
+        description: '非发布调试：跳过爬取时明确失败，不发布旧快照、不触发部署'
         type: boolean
         default: false
       days:
@@ -36,14 +36,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
+      TZ: UTC # 航班时刻沿用 UTC 墙钟编码；业务日期由命令显式按北京时间计算。
       RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
       # 页面固定等待的缩放系数，默认 1（不缩放）。
       # 实测 0.8 在某些航线上会静默返回 0 条（页面没渲染完就点查询），
-      # 而爬取是"先删后写"，0 条会把当天数据清空——风险大于收益，保持 1。
+      # 空集必须有成功查询证据；保持页面等待比例，避免页面尚未渲染就判空。
       # 真要提速得改成事件驱动等待（等接口响应而不是睡固定时长），那是独立改造。
       CRAWL_WAIT_SCALE: '1'
     steps:
       - uses: actions/checkout@v4
+
+      - name: 拒绝跳过爬取的生产发布
+        if: ${{ github.event.inputs.skip_crawl == 'true' }}
+        run: |
+          echo "::error::skip_crawl 是非发布调试模式；没有本轮覆盖证据，不发布、不部署"
+          exit 1
+
+      # 独立 checkout 沿用 Actions 的 GITHUB_TOKEN 认证，不把凭证放进 URL。
+      # 运输失败或 data 分支缺失即失败；绝不回退到 main 的旧机场种子。
+      - name: 读取上一轮已发布快照
+        uses: actions/checkout@v4
+        with:
+          ref: data
+          path: .crawl-data
+          persist-credentials: true
 
       - uses: actions/setup-node@v4
         with:
@@ -89,6 +105,20 @@ jobs:
           echo "::error::npm ci 连续两次失败/超时"
           exit 1
 
+      - name: 校验并恢复持久化机场种子（在启动与发现之前）
+        working-directory: backend
+        timeout-minutes: 1
+        run: |
+          SOURCE="$GITHUB_WORKSPACE/.crawl-data/backend/data/flight-crawler.db"
+          node scripts/check-crawl-coverage.cjs "$SOURCE" --seed
+          mkdir -p data
+          for suffix in -wal -shm -journal; do
+            test ! -e "data/flight-crawler.db$suffix" || { echo "::error::目标库存在 sidecar"; exit 1; }
+          done
+          cp "$SOURCE" data/flight-crawler.db
+          cmp "$SOURCE" data/flight-crawler.db
+          node scripts/check-crawl-coverage.cjs data/flight-crawler.db --seed
+
       - name: 准备运行环境
         if: ${{ github.event.inputs.skip_crawl != 'true' }}
         working-directory: backend
@@ -119,66 +149,47 @@ jobs:
           install -d -m 700 "$RUNNER_TEMP/flight-ci"
           CRAWLER_CI_SOCKET="$RUNNER_TEMP/flight-ci/crawler.sock" nohup node dist/main.js > "$GITHUB_WORKSPACE/server.log" 2>&1 &
           echo $! > "$GITHUB_WORKSPACE/server.pid"
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             sleep 1
-            curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" -sf http://localhost/api/health >/dev/null 2>&1 && { echo "后端已就绪"; exit 0; }
+            curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" --connect-timeout 2 --max-time 3 -sf http://localhost/api/health >/dev/null 2>&1 && { echo "后端已就绪"; exit 0; }
           done
           echo "::error::后端启动超时"; cat "$GITHUB_WORKSPACE/server.log"; exit 1
 
-      - name: 发现机场（保持机场列表最新，异步任务，需轮询到完成再继续）
+      # 不再重复爬种子城市：已恢复持久化机场，刷新本身会发现新目的地并补查新机场。
+      # 这样单个种子请求失败不会先阻断完整刷新；发布仍必须通过全矩阵审计。
+      - name: 爬取并立即独立审计（仅 origin 内部两次尝试，不重跑整轮）
+        id: refresh
         if: ${{ github.event.inputs.skip_crawl != 'true' }}
+        env:
+          DAYS_INPUT: ${{ github.event.inputs.days || '30' }}
         run: |
-          RESP=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" -sf -X POST http://localhost/api/crawler/initialize/discover \
-            -H "Content-Type: application/json" -d '{"days":1}')
-          echo "$RESP"
-          TASK_ID=$(node -e "console.log(JSON.parse(process.argv[1]).taskId)" "$RESP")
-          if [ -z "$TASK_ID" ] || [ "$TASK_ID" = "undefined" ]; then
-            echo "::error::发现机场未拿到 taskId"; exit 1
-          fi
-          for i in $(seq 1 60); do   # discover 历史耗时 <3 分钟，最长等 15 分钟
+          [[ "$DAYS_INPUT" =~ ^([1-9]|[12][0-9]|30)$ ]] || { echo "::error::days 必须为 1-30"; exit 1; }
+          # 数据中的日期是业务墙钟日期；Node/SQLite 时间解析仍保持 UTC。
+          START=$(TZ=Asia/Shanghai date -d '+1 day' +%F)
+          END=$(TZ=Asia/Shanghai date -d "+${DAYS_INPUT} days" +%F)
+          RUN_START=$(node -e 'console.log(new Date().toISOString())')
+          echo "run_start=$RUN_START" >> "$GITHUB_OUTPUT"
+          # POST 不自动重试：响应丢失可能已经创建任务，宁可保留旧生产快照。
+          RESP=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" --connect-timeout 5 --max-time 60 -sf -X POST http://localhost/api/crawler/initialize/refresh \
+            -H "Content-Type: application/json" \
+            -d "{\"startDate\":\"$START\",\"endDate\":\"$END\"}")
+          TASK_ID=$(node -e 'const id=JSON.parse(process.argv[1]).taskId; if(!Number.isSafeInteger(id)||id<=0) process.exit(1); console.log(id)' "$RESP")
+          echo "task_id=$TASK_ID" >> "$GITHUB_OUTPUT"
+          POLL_DEADLINE=$((SECONDS + 16200))
+          for i in $(seq 1 1080); do
+            test "$SECONDS" -lt "$POLL_DEADLINE" || break
             sleep 15
-            LOG=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" -sf "http://localhost/api/crawler/logs/$TASK_ID")
-            STATUS=$(node -e "console.log(JSON.parse(process.argv[1]).status)" "$LOG")
-            echo "[discover $i] status=$STATUS"
-            if [ "$STATUS" = "success" ]; then break; fi
-            if [ "$STATUS" = "failed" ]; then echo "::error::发现机场任务失败"; echo "$LOG"; exit 1; fi
-            if [ "$i" = "60" ]; then echo "::error::发现机场轮询超时"; exit 1; fi
-          done
-
-      - name: 爬取（失败自动重试一次）
-        if: ${{ github.event.inputs.skip_crawl != 'true' }}
-        run: |
-          # 手动触发用输入值；定时任务统一刷未来 30 天
-          DAYS="${{ github.event.inputs.days || '30' }}"
-          START=$(date -u +%F)
-          END=$(date -u -d "+${DAYS} days" +%F)
-
-          for attempt in 1 2; do
-            echo "▶ 第 $attempt 次爬取（窗口 $START ~ $END）"
-            RESP=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" -sf -X POST http://localhost/api/crawler/initialize/refresh \
-              -H "Content-Type: application/json" \
-              -d "{\"startDate\":\"$START\",\"endDate\":\"$END\"}") || { echo "::warning::触发失败"; sleep 30; continue; }
-            TASK_ID=$(node -e "console.log(JSON.parse(process.argv[1]).taskId)" "$RESP" 2>/dev/null)
-            if [ -z "$TASK_ID" ] || [ "$TASK_ID" = "undefined" ]; then
-              echo "::warning::未拿到 taskId"; sleep 30; continue
+            # 仅重试幂等 GET 的运输错误；轮询总量仍有界。
+            LOG=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" --connect-timeout 5 --max-time 20 --retry 2 --retry-delay 2 -sf "http://localhost/api/crawler/logs/$TASK_ID" || true)
+            STATUS=$(node -e 'try { console.log(JSON.parse(process.argv[1]).status) } catch { console.log("transport-error") }' "$LOG")
+            if [ $((i % 20)) -eq 0 ]; then echo "[$i] parent=$TASK_ID status=$STATUS"; fi
+            if [ "$STATUS" = success ] || [ "$STATUS" = failed ]; then
+              node backend/scripts/check-crawl-coverage.cjs backend/data/flight-crawler.db "$TASK_ID" --run-start "$RUN_START"
+              test "$STATUS" = success
+              exit 0
             fi
-
-            # 轮询到结束（最长 1080*15s = 4.5 小时）
-            OK=0
-            for i in $(seq 1 1080); do
-              sleep 15
-              LOG=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" -sf "http://localhost/api/crawler/logs/$TASK_ID" || true)
-              STATUS=$(node -e "console.log(JSON.parse(process.argv[1]).status)" "$LOG" 2>/dev/null)
-              if [ $((i % 20)) -eq 0 ]; then echo "[$attempt][$i] status=$STATUS"; fi
-              if [ "$STATUS" = "success" ]; then echo "$LOG"; OK=1; break; fi
-              if [ "$STATUS" = "failed" ]; then echo "::warning::爬取任务失败"; echo "$LOG"; break; fi
-            done
-            if [ "$OK" = "1" ]; then exit 0; fi
-            echo "::warning::第 $attempt 次爬取未成功"
-            sleep 30
           done
-
-          echo "::error::连续两次爬取都失败，本轮放弃（不发布，线上数据保持不变）"
+          echo "::error::本轮爬取超时；不重跑、不发布，线上快照保持不变"
           exit 1
 
       - name: 清理查询缓存 + 旧执行日志（控制 db 体积）
@@ -192,29 +203,28 @@ jobs:
 
       - name: 停止后端
         if: ${{ github.event.inputs.skip_crawl != 'true' && always() }}
-        run: kill "$(cat server.pid)" 2>/dev/null || true
+        run: |
+          test -f server.pid || exit 0
+          PID=$(cat server.pid)
+          kill "$PID" 2>/dev/null || true
+          for _ in $(seq 1 30); do
+            kill -0 "$PID" 2>/dev/null || exit 0
+            sleep 1
+          done
+          echo "::error::后端仍在运行；禁止清理或发布非关闭快照"
+          exit 1
 
-      - name: 清理越界/过期航班并 VACUUM 压缩体积
+      - name: 关闭快照并清理过期航班（完整证据已在清理前审计）
+        if: ${{ github.event.inputs.skip_crawl != 'true' }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq sqlite3
           DB=backend/data/flight-crawler.db
-          echo "清理前：$(du -h "$DB" | cut -f1)"
-          sqlite3 "$DB" "DELETE FROM flights WHERE departureTime < datetime('now');"
-          sqlite3 "$DB" "DELETE FROM flights WHERE departureTime > datetime('now', '+31 days');"
-          sqlite3 "$DB" "VACUUM;"
-          echo "清理后：$(du -h "$DB" | cut -f1)"
-
-      - name: 发布前数据量校验（防止异常爬取把线上数据冲掉）
-        run: |
-          DB=backend/data/flight-crawler.db
-          NEW=$(sqlite3 "$DB" "SELECT COUNT(*) FROM flights;" 2>/dev/null || echo 0)
-          OLD=$(curl -sf -m 30 https://flight-crawler.onrender.com/api/flights/data-freshness \
-                | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).total||0)}catch{console.log(0)}})")
-          echo "本次 $NEW 条 / 线上 $OLD 条"
-          if [ "${OLD:-0}" -gt 0 ] && [ "$NEW" -lt $(( OLD * 5 / 10 )) ]; then
-            echo "::error::新数据只有 $NEW 条，不足线上 $OLD 条的一半，疑似爬取异常，已中止发布"
-            exit 1
-          fi
+          # 北京业务日期严格晚于今日；不使用 UTC 的 datetime('now') 截断墙钟日期。
+          FIRST_FUTURE=$(TZ=Asia/Shanghai date -d '+1 day' +%F)
+          sqlite3 "$DB" "PRAGMA busy_timeout=5000; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE; DELETE FROM flights WHERE departureTime < '$FIRST_FUTURE'; VACUUM;"
+          for suffix in -wal -shm -journal; do
+            test ! -e "$DB$suffix" || { echo "::error::后端未关闭或快照未 checkpoint"; exit 1; }
+          done
 
       - name: 从本轮 SQLite 生成公开首页快照
         if: ${{ github.event.inputs.skip_crawl != 'true' }}
@@ -228,16 +238,20 @@ jobs:
             echo "::warning::首页快照未生成，本轮仍发布航班库，首页回退实时查询"
           fi
 
-      - name: 发布 db 和首页快照到 data 分支
+      - name: 最终覆盖门禁并发布 db 和首页快照到 data 分支
+        if: ${{ github.event.inputs.skip_crawl != 'true' }}
+        env:
+          TASK_ID: ${{ steps.refresh.outputs.task_id }}
+          RUN_START: ${{ steps.refresh.outputs.run_start }}
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
           DB_PATH="$GITHUB_WORKSPACE/backend/data/flight-crawler.db"
-          TMP_DIR=$(mktemp -d)
-          git clone --depth=1 --branch=data "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$TMP_DIR"
-          mkdir -p "$TMP_DIR/backend/data"
-          cp "$DB_PATH" "$TMP_DIR/backend/data/flight-crawler.db"
-          cd "$TMP_DIR"
+          # 紧邻实际复制：再次验证完整父子证据、当前 run、未来日期、清理后 fresh flights。
+          node backend/scripts/check-crawl-coverage.cjs "$DB_PATH" "$TASK_ID" --run-start "$RUN_START" --closed --future-only
+          TARGET="$GITHUB_WORKSPACE/.crawl-data"
+          cp "$DB_PATH" "$TARGET/backend/data/flight-crawler.db"
+          cd "$TARGET"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           if [ -s "$RUNNER_TEMP/default-destinations.v1.json" ]; then
             cp "$RUNNER_TEMP/default-destinations.v1.json" default-destinations.v1.json
             git add -f default-destinations.v1.json
@@ -246,12 +260,10 @@ jobs:
           fi
           git add -f backend/data/flight-crawler.db
           git commit --allow-empty -m "data: 自动更新航班数据库 $(date -u '+%Y-%m-%d %H:%M UTC')"
-          git push origin data
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          git push origin HEAD:data
 
       - name: 触发 Render 重新构建部署
-        if: ${{ env.RENDER_API_KEY != '' }}
+        if: ${{ env.RENDER_API_KEY != '' && github.event.inputs.skip_crawl != 'true' }}
         run: |
           curl -sf -X POST "https://api.render.com/v1/services/srv-d6t91fua2pns738l8iqg/deploys" \
             -H "Authorization: Bearer ${RENDER_API_KEY}" \
@@ -267,3 +279,16 @@ jobs:
             -H "Content-Type: application/json" \
             -d '{"clearCache":"do_not_clear"}' >/dev/null
           echo "已触发 Render 前端重新部署"
+
+      - name: 失败诊断（仅 GitHub，不接第三方通知）
+        if: ${{ failure() }}
+        env:
+          TASK_ID: ${{ steps.refresh.outputs.task_id }}
+          RUN_START: ${{ steps.refresh.outputs.run_start }}
+        run: |
+          {
+            echo '### Crawl / freshness alarm'
+            echo '本轮失败，禁止发布未验证的航班快照。查看上方 seed / coverage gate 与失败步骤。'
+            echo "Refresh parent: ${TASK_ID:-not-created}; run-start: ${RUN_START:-not-started}"
+            echo '机场恢复、运输失败、覆盖缺失、过期证据或调试跳过均 fail closed；不自动重复整轮网络抓取。'
+          } >> "$GITHUB_STEP_SUMMARY"
