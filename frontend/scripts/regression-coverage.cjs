@@ -12,6 +12,7 @@ const browserSuites = Object.freeze([
   ['trip-costs-ui', 'smoke-trip-costs.cjs'],
   ['user-management', 'smoke-user-management.cjs'],
   ['database-budget', 'smoke-database-budget.cjs'],
+  ['history-retention', 'smoke-history-retention.cjs'],
 ]);
 
 function assertDisposableDatabase(input) {

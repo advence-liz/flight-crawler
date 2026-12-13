@@ -24,8 +24,9 @@ test('collapsed privacy explanation distinguishes model context, saved preferenc
   assert.doesNotMatch(details, /<details[^>]*\bopen\b/);
   for (const text of [
     '短期上下文最多保留最近 5 轮对话',
-    '长回复在模型上下文中可能被截断，历史中的完整回复仍保留',
-    '更早对话会滚动摘要，摘要有信息损失，完整历史仍保留',
+    '长回复在模型上下文中可能被截断，保留期限内的完整回复仍保留',
+    '更早对话会滚动摘要，摘要有信息损失',
+    '完整聊天记录保留 90 天，超期清理且暂不提供恢复',
     '跨会话旅行偏好需明确说“记住”或“忘记”',
     '“忘记”只移除未来默认使用的偏好，不会删除已有对话、历史或摘要中的副本',
     '新对话不会清除已保存的长期偏好',

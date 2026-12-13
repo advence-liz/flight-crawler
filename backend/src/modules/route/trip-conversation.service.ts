@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, NotFoundException, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, GoneException, HttpException, Injectable, NotFoundException, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { Annotation, END, InMemoryStore, MemorySaver, START, StateGraph, type BaseCheckpointSaver, type BaseStore } from '@langchain/langgraph';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import { PostgresStore } from '@langchain/langgraph-checkpoint-postgres/store';
@@ -53,7 +53,7 @@ export class TripConversationService implements OnModuleDestroy {
 
   constructor(private readonly agent: TripAgentService, @Optional() private readonly budget?: TripAiBudget) {}
 
-  private createGraph(saver: BaseCheckpointSaver, store: BaseStore) {
+  private createGraph(saver: BaseCheckpointSaver, store: BaseStore, archive: TripConversationHistory) {
     const personal = new TripPersonalMemory(store);
     return new StateGraph(state)
       .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, historyCount = 0, summary = '', summaryThrough }, config: RunnableConfig) => {
@@ -63,12 +63,14 @@ export class TripConversationService implements OnModuleDestroy {
         ]);
         const older = turns.slice(0, Math.max(0, turns.length - MAX_TURNS + 1));
         const recent = turns.slice(-MAX_TURNS + 1);
+        const thread = config.configurable!.thread_id as string;
         if (older.length) {
+          const sequence = await archive.sequenceForMessage(thread, traceSession, older.at(-1)!.message.id);
+          if (!sequence) throw new ServiceUnavailableException('摘要源历史暂不可用，请稍后重试');
           summary = await compactSummary(summary, text(older), (prior, batch, signal) =>
             this.agent.summarize(prior, batch, { sessionId: traceSession, turn: traceTurn }, signal));
-          summaryThrough = { sequence: historyCount - recent.length, messageId: older.at(-1)!.message.id };
+          summaryThrough = { sequence, messageId: older.at(-1)!.message.id };
         }
-        const thread = config.configurable!.thread_id as string;
         const personalMemory = await personal.read(thread);
         const emit = this.events.getStore();
         const request = { messages: modelContext([...text(recent), { role: 'user', content: incoming.text }], summary), previous,
@@ -90,7 +92,8 @@ export class TripConversationService implements OnModuleDestroy {
     if (!url && process.env.NODE_ENV === 'test') {
       const saver = new MemorySaver();
       const store = new InMemoryStore();
-      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store), archive: new TripConversationHistory(), journal: new TripStreamJournal() };
+      const archive = new TripConversationHistory();
+      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store, archive), archive, journal: new TripStreamJournal() };
     }
     if (!url) throw new ServiceUnavailableException('会话存储尚未配置');
     if (!this.pool) {
@@ -106,7 +109,7 @@ export class TripConversationService implements OnModuleDestroy {
       const archive = new TripConversationHistory(this.pool);
       const journal = new TripStreamJournal(this.pool);
       await this.withDbLock(SCHEMA_LOCK, async () => { await saver.setup(); await store.setup(); await archive.setup(); await journal.setup(); }, true);
-      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store), archive, journal };
+      return { saver, store, personal: new TripPersonalMemory(store), graph: this.createGraph(saver, store, archive), archive, journal };
     } catch (error) {
       await store.stop();
       throw error;
@@ -173,9 +176,8 @@ export class TripConversationService implements OnModuleDestroy {
     const anchor = memory.summaryThrough;
     if (!anchor) return true;
     if (!memory.traceSession || !memory.summary || !Number.isSafeInteger(anchor.sequence) || anchor.sequence <= 0
-      || anchor.sequence !== (memory.historyCount ?? 0) - (memory.turns?.length ?? 0)) return false;
-    const source = await context.archive.page(thread, memory.traceSession, anchor.sequence + 1, 1);
-    return source.turns.length === 1 && source.turns[0].message.id === anchor.messageId;
+      || anchor.sequence > (memory.historyCount ?? 0) || !memory.turns?.length) return false;
+    return context.archive.matchesSummaryAnchor(thread, memory.traceSession, anchor, memory.turns[0].message.id);
   }
 
   private async load(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string) {
@@ -249,6 +251,7 @@ export class TripConversationService implements OnModuleDestroy {
   async resume(accountId: string, sessionId: unknown) {
     return this.withSession(accountId, sessionId, async (context, thread, session) => {
       const header = (await context.archive.header(thread, session))!;
+      if (header.historyCount > 0 && header.first > header.historyCount) throw new GoneException('这段聊天记录已超过 90 天保留期限，请新建对话；不会重新生成旧回答。');
       if (header.archived) throw new ConflictException('请先恢复已归档的会话');
       const recent = await context.archive.page(thread, session, undefined, MAX_TURNS);
       const memory = { turns: recent.turns, traceSession: session, traceTurn: header.traceTurn, historyCount: header.historyCount,

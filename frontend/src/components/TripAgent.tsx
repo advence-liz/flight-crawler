@@ -241,7 +241,7 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     if (busy || sending.current || item.id === selectedId.current || !canLeavePlan()) return;
     rememberDraft(); setWorking(true); setActionError(''); setHistoryError(''); setMobileSessions(false);
     try {
-      const page = await exclusive(() => item.archived ? getTripConversation(controller.current.signal, { sessionId: item.id })
+      const page = await exclusive(() => item.archived || item.expired ? getTripConversation(controller.current.signal, { sessionId: item.id })
         : resumeTripConversation(item.id, controller.current.signal));
       if (!mounted.current) return;
       applyPage(page);
@@ -472,10 +472,11 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
         {actionError && <Alert type="error" closable onClose={() => setActionError('')} message={actionError} />}
         {notice && <p className={styles.notice} role="status">{notice}</p>}
         {archived && <Alert type="info" message="历史会话只读，恢复会话后可继续规划。" />}
+        {session?.expired && <Alert type="info" message="这段聊天记录已超过 90 天保留期限，原文已清理且暂不提供恢复。请新建对话；已保存行程仍可查看。" />}
         {!tripAgentEnabled && <Alert type="info" message="行程助手当前暂停，仍可查看历史和管理行程草稿。" />}
-        <Sender value={draft} onChange={value => setDraft(value.slice(0, 500))} onSubmit={value => void send(value)} disabled={busy || !!historyError || archived || !tripAgentEnabled} placeholder="说说你想怎么飞" autoSize={{ minRows: 2, maxRows: 5 }} />
+        <Sender value={draft} onChange={value => setDraft(value.slice(0, 500))} onSubmit={value => void send(value)} disabled={busy || !!historyError || archived || session?.expired || !tripAgentEnabled} placeholder="说说你想怎么飞" autoSize={{ minRows: 2, maxRows: 5 }} />
         <small>消息发送给 DeepSeek；请勿填写敏感信息。</small>
-        <details className={styles.privacyDetails}><summary>上下文与隐私说明</summary><p>短期上下文最多保留最近 5 轮对话；长回复在模型上下文中可能被截断，历史中的完整回复仍保留。更早对话会滚动摘要，摘要有信息损失，完整历史仍保留。</p><p>跨会话旅行偏好需明确说“记住”或“忘记”。“忘记”只移除未来默认使用的偏好，不会删除已有对话、历史或摘要中的副本；新对话不会清除已保存的长期偏好。</p><p>观测开启时脱敏信息发送至 Langfuse Japan，自动脱敏可能遗漏，请勿填写敏感信息。</p></details>
+        <details className={styles.privacyDetails}><summary>上下文与隐私说明</summary><p>短期上下文最多保留最近 5 轮对话；长回复在模型上下文中可能被截断，保留期限内的完整回复仍保留。更早对话会滚动摘要，摘要有信息损失。完整聊天记录保留 90 天，超期清理且暂不提供恢复；必要的去重标记与已保存行程独立保留。</p><p>跨会话旅行偏好需明确说“记住”或“忘记”。“忘记”只移除未来默认使用的偏好，不会删除已有对话、历史或摘要中的副本；新对话不会清除已保存的长期偏好。</p><p>观测开启时脱敏信息发送至 Langfuse Japan，自动脱敏可能遗漏，请勿填写敏感信息。</p></details>
       </div>
     </main>
     {!mobile && <div className={styles.desktopPlan}>{planPanel}</div>}
