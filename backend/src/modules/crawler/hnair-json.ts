@@ -29,10 +29,16 @@ export function scheduleStrategy(value = process.env.CRAWLER_STRATEGY): 'dom' | 
   throw new Error('invalid_schedule_strategy');
 }
 
-function matches(request: any, expected: ScheduleQuery): boolean {
+export function isScheduleRequest(request: any): boolean {
   try {
     const url = new URL(request.url());
-    if (url.origin !== 'https://app.hnair.com' || url.pathname !== '/trip/flyPlus/rightsSearch' || request.method() !== 'POST') return false;
+    return url.origin === 'https://app.hnair.com' && url.pathname === '/trip/flyPlus/rightsSearch' && request.method() === 'POST';
+  } catch { return false; }
+}
+
+export function matchesScheduleRequest(request: any, expected: ScheduleQuery): boolean {
+  try {
+    if (!isScheduleRequest(request)) return false;
     const data = JSON.parse(request.postData()).data;
     return data.orig === expected.orig && data.fltDate === expected.fltDate && Array.isArray(data.rightsType)
       && JSON.stringify([...data.rightsType].sort()) === JSON.stringify([...expected.rightsType].sort());
@@ -96,7 +102,7 @@ export function readSchedule(
     const aborted = () => finish(new Error('aborted'));
     const listeners = {
       request(request: any) {
-        if (!matches(request, expected)) return;
+        if (!matchesScheduleRequest(request, expected)) return;
         if (activeRequest) { finish(new Error('ambiguous_query')); return; }
         activeRequest = request;
       },
@@ -133,6 +139,22 @@ export function parseAirportCode(status: number, body: any, origin: string): str
 }
 
 export type AirportAlias = { code: string; label: string };
+export type AirportSelection = { code: string; aliases: AirportAlias[] };
+
+export function waitForAirportSelection(page: any, origin: string, signal?: AbortSignal, timeoutMs = 15000): Promise<AirportSelection> {
+  return page.waitForResponse((response: any) => {
+    const url = new URL(response.url());
+    return url.origin === 'https://app.hnair.com' && url.pathname === '/mapp/webservice/v2/common/airport/getAirportCityList' && response.request().method() !== 'OPTIONS';
+  }, { timeout: timeoutMs, signal }).then(async (response: any) => {
+    const body = await response.json();
+    const code = parseAirportCode(response.status(), body, origin);
+    const aliases: AirportAlias[] = body.data.sortObj.airportList
+      .filter((airport: any) => typeof airport?.displayName === 'string' && airport.displayName.trim()
+        && typeof airport.code === 'string' && /^[A-Z]{3}$/.test(airport.code))
+      .map((airport: any) => ({ code: airport.code, label: airport.displayName }));
+    return { code, aliases };
+  });
+}
 
 /** Standalone function: also executed in Chrome. Prefer the longest exact airport label, not a city substring. */
 export function airportOptionIndex(aliases: AirportAlias[], code: string, click = false, options?: string[][]): number {
@@ -186,18 +208,8 @@ export async function querySchedulePage(page: any, origin: string, date: string,
   signal.throwIfAborted();
   page.setDefaultTimeout(10000);
   await page.setViewport({ width: 390, height: 844 });
-  const airportCode = page.waitForResponse((response: any) => {
-    const url = new URL(response.url());
-    return url.origin === 'https://app.hnair.com' && url.pathname === '/mapp/webservice/v2/common/airport/getAirportCityList' && response.request().method() !== 'OPTIONS';
-  }, { timeout: 15000, signal }).then(async (response: any) => {
-    const body = await response.json();
-    const code = parseAirportCode(response.status(), body, origin);
-    const aliases: AirportAlias[] = body.data.sortObj.airportList
-      .filter((airport: any) => typeof airport?.displayName === 'string' && airport.displayName.trim()
-        && typeof airport.code === 'string' && /^[A-Z]{3}$/.test(airport.code))
-      .map((airport: any) => ({ code: airport.code, label: airport.displayName }));
-    return { code, aliases };
-  }).then((selection: { code: string; aliases: AirportAlias[] }) => ({ ...selection, error: undefined }), (error: unknown) => ({ code: undefined, aliases: [], error }));
+  const airportCode = waitForAirportSelection(page, origin, signal)
+    .then((selection: AirportSelection) => ({ ...selection, error: undefined }), (error: unknown) => ({ code: undefined, aliases: [], error }));
   await page.goto('https://m.hnair.com/hnams/plusMember/ableAirlineQuery', { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForSelector('.dep-box');
   await page.click('.dep-box');

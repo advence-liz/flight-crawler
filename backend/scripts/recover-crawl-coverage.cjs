@@ -30,7 +30,7 @@ function parseArgs(args) {
 /** A single lazy browser, no application bootstrap/auth/PG/models. Abort closes its pages/process. */
 function makeSource(CrawlerService) {
   const crawler = Object.create(CrawlerService.prototype);
-  Object.assign(crawler, { waitScale: 1, stopRequested: false, browser: null,
+  Object.assign(crawler, { waitScale: 1, stopRequested: false, browser: null, activeJsonQueries: new Set(),
     screenshotDir: resolve(__dirname, '../.local/recovery-unused-screenshots'),
     logger: { log() {}, warn() {}, error() {}, debug() {} } });
   let launching, browser, stopped = false, stopping;
@@ -52,6 +52,7 @@ function makeSource(CrawlerService) {
   }
   const stop = () => stopping ??= (async () => {
     stopped = true; crawler.stopRequested = true;
+    for (const controller of crawler.activeJsonQueries) controller.abort();
     if (launching) { try { await launching; } catch { /* Failed launch has no browser. */ } }
     if (!browser) return;
     const child = browser.process();
