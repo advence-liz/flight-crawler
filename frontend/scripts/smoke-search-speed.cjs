@@ -20,6 +20,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
     let noRoute = false;
     let holdPlan = false;
     let holdMetadata = false;
+    let staleData = false;
     let heldPlan;
     const requests = [];
     page.on('request', request => {
@@ -28,6 +29,8 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
       calls.push({ path: url.pathname, params: url.searchParams, body: request.postData() });
       const json = (body, status = 200) => void request.respond({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
       switch (url.pathname) {
+        case '/api/flights/data-freshness':
+          return json({ crawledAt: new Date(Date.now() - (staleData ? 2 * 86400000 : 0)).toISOString(), total: 100 });
         case '/api/flights/cities':
           if (holdMetadata) { requests.push(request); return; }
           return json({ origins: ['上海'], destinations: ['北京'], cityList: ['上海', '北京'], minDate: '2026-12-01', maxDate: '2026-12-31' });
@@ -93,6 +96,23 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
     await waitText('找到 1 个单程方案');
     assert.deepEqual(plans(), ['2026-12-01', '2026-12-08']);
     assert.equal(calls.filter(c => c.path === '/api/routes/date-window').length, 1);
+    staleData = true;
+    noRoute = false;
+    holdMetadata = false;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitText('航班数据已超过 24 小时未更新');
+    await waitText('未找到结果不代表没有航班');
+    await waitText('HU7701');
+    await page.setViewport({ width: 390, height: 844 });
+    await waitText('航班数据已超过 24 小时未更新');
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, { timeout: 2500 });
+    await page.setViewport({ width: 1280, height: 900 });
+    staleData = false;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitText('HU7701');
+    await waitText('航班数据更新于');
+    assert.ok(!(await page.evaluate(() => document.body.innerText.includes('航班数据已超过 24 小时未更新'))));
+    console.log('PASS freshness: stale data is explicitly warned without blocking results; fresh data does not show the warning');
     console.log('PASS: direct results do not wait for transfer; one-way fallback; explicit planner dates skip metadata; empty route aligns and retries once');
   } finally {
     await browser?.close();

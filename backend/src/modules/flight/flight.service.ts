@@ -20,6 +20,34 @@ const DESTINATIONS_CACHE_TTL_MS = DISABLED ? 0 : 24 * 60 * 60 * 1000;
 @Injectable()
 export class FlightService {
   private readonly logger = new Logger(FlightService.name);
+  private flightWrites: Promise<void> = Promise.resolve();
+
+  /** SQLite has one transaction connection: serialize writes, roll back the whole replacement on error. */
+  replaceFlightsByOriginAndDate(origin: string, date: string, flights: Partial<Flight>[]): Promise<{ deleted: number; saved: number }> {
+    const work = this.flightWrites.then(() => this.flightRepository.manager.transaction(async manager => {
+      const scoped = new FlightService(manager.getRepository(Flight), manager.getRepository(Airport), manager.getRepository(QueryCache));
+      const replacement = flights.map(flight => ({ ...flight }));
+      await scoped.discoverAirportsFromFlights(replacement);
+      if (replacement.some(flight => flight.origin !== origin || !flight.flightNo || flight.flightNo === 'UNKNOWN'
+        || !flight.destination || ['未知', '待解析', origin].includes(flight.destination)
+        || !(flight.departureTime instanceof Date) || !Number.isFinite(flight.departureTime.getTime())
+        || flight.departureTime.toISOString().slice(0, 10) !== date || !(flight.arrivalTime instanceof Date)
+        || !Number.isFinite(flight.arrivalTime.getTime()) || flight.arrivalTime < flight.departureTime
+        || !(flight.crawledAt instanceof Date) || !Number.isFinite(flight.crawledAt.getTime()))) {
+        throw Object.assign(new Error('Replacement flights do not match the requested origin/date or required flight fields'), { code: 'CRAWL_VALIDATION_FAILURE' });
+      }
+      const expected = new Set(replacement.map(flight => JSON.stringify([flight.flightNo, flight.origin, flight.destination,
+        flight.departureTime!.toISOString(), flight.cardType ?? '全部']))).size;
+      const deleted = await scoped.deleteFlightsByOriginAndDate(origin, date);
+      await scoped.saveFlights(replacement);
+      const saved = await manager.getRepository(Flight).createQueryBuilder('flight')
+        .where('flight.origin = :origin', { origin }).andWhere('DATE(flight.departureTime) = :date', { date }).getCount();
+      if (saved !== expected) throw new Error('Replacement stored incomplete flight rows');
+      return { deleted, saved };
+    }));
+    this.flightWrites = work.then(() => undefined, () => undefined);
+    return work;
+  }
 
   constructor(
     @InjectRepository(Flight)
