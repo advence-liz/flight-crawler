@@ -20,8 +20,8 @@ async function request<T>(path: string, method = 'GET', data?: object, timeout =
   if (!response.ok) throw new SiteRequestError(response.status, typeof result.message === 'string' ? result.message : '请求失败');
   return result as T;
 }
-export const getLoginOptions = () => request<LoginOptions>('/account/status');
-export const getSiteAccount = () => request<SiteAccount>('/account');
+export const getLoginOptions = (signal?: AbortSignal) => request<LoginOptions>('/account/status', 'GET', undefined, 15_000, signal);
+export const getSiteAccount = (signal?: AbortSignal) => request<SiteAccount>('/account', 'GET', undefined, 15_000, signal);
 export type PasswordRecoveryResult = { ok: boolean; recoveryCodes: string[] };
 export const signUpPassword = (email: string, password: string, name: string) => request<PasswordRecoveryResult>('/auth/sign-up/email', 'POST', { email, password, name });
 export const signInPassword = (email: string, password: string) => request<{ ok: boolean }>('/auth/sign-in/email', 'POST', { email, password });

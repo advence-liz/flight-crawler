@@ -7,28 +7,32 @@ type Session = { status: 'checking' | 'guest' | 'blocked' | 'unavailable' } | { 
 export function useSiteSession() {
   const [session, setSession] = useState<Session>({ status: 'checking' });
   const [options, setOptions] = useState<LoginOptions | null>();
-  const revisions = useRef({ account: 0, options: 0 });
+  const inFlight = useRef<{ controller: AbortController; promise: Promise<void> } | null>(null);
   const invalidate = useCallback(() => {
-    revisions.current.account++;
-    revisions.current.options++;
+    inFlight.current?.controller.abort();
+    inFlight.current = null;
   }, []);
-  const refresh = useCallback(async () => {
-    const accountRequest = ++revisions.current.account;
-    const optionRequest = ++revisions.current.options;
+  const refresh = useCallback(() => {
+    // Share only unfinished reads; every later refresh still revalidates the real session.
+    if (inFlight.current) return inFlight.current.promise;
+    const controller = new AbortController();
+    const current = () => inFlight.current?.controller === controller && !controller.signal.aborted;
     setSession({ status: 'checking' });
     setOptions(undefined);
-    await Promise.all([
-      getLoginOptions().then(value => {
-        if (optionRequest === revisions.current.options) setOptions(value?.github !== undefined ? value : null);
-      }).catch(() => { if (optionRequest === revisions.current.options) setOptions(null); }),
-      getSiteAccount().then(account => {
-        if (accountRequest === revisions.current.account) setSession(account?.email ? { status: 'member', account } : { status: 'unavailable' });
+    const promise = Promise.all([
+      getLoginOptions(controller.signal).then(value => {
+        if (current()) setOptions(value?.github !== undefined ? value : null);
+      }).catch(() => { if (current()) setOptions(null); }),
+      getSiteAccount(controller.signal).then(account => {
+        if (current()) setSession(account?.email ? { status: 'member', account } : { status: 'unavailable' });
       }).catch(error => {
-        if (accountRequest !== revisions.current.account) return;
+        if (!current()) return;
         const code = error instanceof SiteRequestError ? error.status : undefined;
         setSession({ status: code === 401 ? 'guest' : code === 403 ? 'blocked' : 'unavailable' });
       }),
-    ]);
+    ]).then(() => { if (current()) inFlight.current = null; });
+    inFlight.current = { controller, promise };
+    return promise;
   }, []);
   useEffect(() => {
     void refresh();
@@ -38,7 +42,8 @@ export function useSiteSession() {
   const setHasToken = (hasToken: boolean) => setSession(current => current.status === 'member'
     ? { ...current, account: { ...current.account, hasToken } } : current);
   const clearSession = () => {
-    revisions.current.account++;
+    invalidate();
+    setOptions(current => current === undefined ? null : current);
     setSession({ status: 'guest' });
   };
   return { session, options, refresh, setHasToken, clearSession };

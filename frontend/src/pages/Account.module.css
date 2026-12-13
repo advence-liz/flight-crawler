@@ -68,6 +68,11 @@
 .signInHeader p { margin-top: 6px; }
 .compact > .error { margin-inline: 24px; }
 .loading { display: flex; align-items: center; gap: 9px; color: var(--muted); }
+.page .methodHeading { margin-bottom: 14px; font-size: 16px; }
+.page .recommended { color: var(--link); font-weight: 600; }
+.alternative { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.alternative > div:not([hidden]) { margin-top: 14px; }
+.alternative [hidden] { display: none; }
 .providers { display: grid; gap: 8px; }
 .signInBody p { font-size: 13px; }
 .signupHelp { font-size: 13px; }
