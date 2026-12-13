@@ -8,6 +8,8 @@ const puppeteer = (() => { try { return require('puppeteer'); } catch { return n
 import * as fs from 'fs';
 import * as path from 'path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { querySchedulePage, scheduleStrategy, ScheduleError, airportOptionIndex, waitForAirportSelection, isScheduleRequest, matchesScheduleRequest, parseSchedule, AirportSelection } from './hnair-json';
+import { JsonQueryGate } from './json-query-gate';
 import { FlightService } from '../flight/flight.service';
 import { RouteService } from '../route/route.service';
 import { Flight } from '../flight/entities/flight.entity';
@@ -22,6 +24,8 @@ import {
 export class CrawlerService implements OnApplicationBootstrap {
   private readonly logger = new Logger(CrawlerService.name);
   private browser: any | null = null;
+  private readonly activeJsonQueries = new Set<AbortController>();
+  private jsonQueryGate?: JsonQueryGate;
   private readonly screenshotDir = path.join(process.cwd(), 'debug-screenshots');
   private isCrawlerRunning = false; // 并发锁：防止多个爬虫同时运行
   private runningTaskId: number | null = null; // 当前运行的任务 ID
@@ -53,6 +57,7 @@ export class CrawlerService implements OnApplicationBootstrap {
    * 默认关闭，CRAWLER_AUTO_CRAWL=true 时才开启
    */
   onApplicationBootstrap() {
+    scheduleStrategy();
     const enabled = process.env.CRAWLER_AUTO_CRAWL === 'true';
     if (!enabled) {
       try {
@@ -230,10 +235,96 @@ export class CrawlerService implements OnApplicationBootstrap {
     externalBrowser?: any,
     enableScreenshot = false,
   ): Promise<Partial<Flight>[]> {
+    if (scheduleStrategy() === 'json') {
+      return this.crawlJsonFlightsByDate(origin, date, Array.isArray(cardTypes) ? cardTypes : [cardTypes], externalBrowser);
+    }
+    return this.crawlDomFlightsByDate(origin, date, cardTypes, externalBrowser, enableScreenshot);
+  }
+
+  private async crawlJsonFlightsByDate(origin: string, date: string, cardTypes: string[], externalBrowser?: any): Promise<Partial<Flight>[]> {
+    const browser = externalBrowser || this.browser;
+    const controller = new AbortController();
+    this.activeJsonQueries.add(controller);
+    let timedOut = false;
+    const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 45000);
+    let context: any;
+    let closing: Promise<void> | undefined;
+    let disconnected = false;
+    const closeContext = (): Promise<void> | undefined => {
+      if (context && !closing) closing = context.close().catch(() => {});
+      return closing;
+    };
+    const disconnect = () => { disconnected = true; controller.abort(); };
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(new Error('aborted'));
+      controller.signal.addEventListener('abort', abort, { once: true });
+    });
+    void cancelled.catch(() => {}); // Cancellation may happen while this query is queued.
+    browser.on('disconnected', disconnect);
+    if (!browser.connected) disconnect();
+    const operation = async () => {
+      controller.signal.throwIfAborted();
+      context = await browser.createBrowserContext();
+      if (controller.signal.aborted) {
+        void closeContext();
+        controller.signal.throwIfAborted();
+      }
+      const page = await context.newPage();
+      if (controller.signal.aborted) {
+        void page.close().catch(() => {});
+        controller.signal.throwIfAborted();
+      }
+      return querySchedulePage(page, origin, date, cardTypes, controller.signal);
+    };
+    try {
+      this.jsonQueryGate ??= new JsonQueryGate();
+      return await this.jsonQueryGate.run(() => Promise.race([operation(), cancelled]), controller.signal);
+    } catch (error) {
+      if (error instanceof ScheduleError && error.code === 'schedule_upstream_rejected') {
+        this.stopRequested = true;
+        for (const active of this.activeJsonQueries) if (active !== controller) active.abort();
+      }
+      const knownCode = error instanceof ScheduleError ? error.code
+        : error instanceof Error && error.name === 'TimeoutError' ? 'schedule_query_timeout'
+        : error instanceof Error && ['schedule_batch_rejected', 'schedule_queue_full'].includes(error.message) ? error.message : 'schedule_query_failed';
+      throw new ScheduleError(disconnected || !browser.connected ? 'schedule_browser_disconnected'
+        : timedOut ? 'schedule_query_timeout' : controller.signal.aborted ? 'schedule_query_aborted' : knownCode,
+        disconnected || !browser.connected ? 'schedule_browser_disconnected' : timedOut ? 'schedule_query_timeout'
+          : controller.signal.aborted ? 'schedule_query_aborted' : knownCode);
+    } finally {
+      clearTimeout(deadline);
+      browser.off('disconnected', disconnect);
+      controller.signal.removeEventListener('abort', abort);
+      closeContext();
+      if (closing) {
+        let cleanupDeadline: ReturnType<typeof setTimeout>;
+        try {
+          await Promise.race([closing, new Promise<void>(resolve => { cleanupDeadline = setTimeout(resolve, 1000); })]);
+        } finally {
+          clearTimeout(cleanupDeadline!);
+        }
+      }
+      this.activeJsonQueries.delete(controller);
+    }
+  }
+
+  private async crawlDomFlightsByDate(
+    origin: string,
+    date: string,
+    cardTypes: string | string[],
+    externalBrowser?: any,
+    enableScreenshot = false,
+  ): Promise<Partial<Flight>[]> {
     // 统一处理为数组
     const cardTypeArray = Array.isArray(cardTypes) ? cardTypes : [cardTypes];
     const browserToUse = externalBrowser || this.browser!;
-    const page = await browserToUse.newPage();
+    // The official page caches airport metadata across pages in a shared context.
+    // Fresh anonymous storage ensures each query observes its own verified metadata response.
+    const context = await browserToUse.createBrowserContext();
+    let page: any;
+    try { page = await context.newPage(); }
+    catch (error) { await context.close().catch(() => {}); throw error; }
     const flights: Partial<Flight>[] = [];
     const apiResponses: any[] = [];
     const pendingQueries = new Set<any>();
@@ -242,13 +333,30 @@ export class CrawlerService implements OnApplicationBootstrap {
     let queryResponses = 0;
     let apiRows = 0;
     let domRows = 0;
+    let scheduleRows = 0;
+    let scheduleResponses = 0;
+    let seenScheduleRequest: any;
+    let expectedAirportCode: string | undefined;
+    const expectedRights = cardTypeArray.map(card => card.replace('权益卡航班', ''));
+    const airportSelectionResponse = waitForAirportSelection(page, origin, undefined, 45000)
+      .then(selection => { expectedAirportCode = selection.code; return { selection, error: undefined }; },
+        (error: unknown) => ({ selection: undefined, error }));
     let timedOut = false;
     const deadline = setTimeout(() => {
       timedOut = true;
       void page.close().catch(() => {});
     }, 90000);
     const relevantQuery = (request: any) => isSourceQueryRequest(request.url(), request.resourceType());
-    page.on('request', (request: any) => { if (queryActive && relevantQuery(request)) pendingQueries.add(request); });
+    page.on('request', (request: any) => {
+      if (!queryActive) return;
+      if (isScheduleRequest(request)) {
+        if (seenScheduleRequest || !expectedAirportCode || !matchesScheduleRequest(request, {
+          orig: expectedAirportCode, fltDate: date.replace(/-/g, ''), rightsType: expectedRights,
+        })) queryFailed = true;
+        seenScheduleRequest = request;
+        pendingQueries.add(request);
+      } else if (relevantQuery(request)) pendingQueries.add(request);
+    });
     page.on('requestfailed', (request: any) => {
       if (pendingQueries.delete(request)) queryFailed = true;
     });
@@ -277,7 +385,14 @@ export class CrawlerService implements OnApplicationBootstrap {
         if (!pendingQueries.has(request)) return;
         try {
           if (response.status() < 200 || response.status() >= 300) { queryFailed = true; return; }
-          if ((response.headers()['content-type'] || '').includes('application/json')) {
+          if (isScheduleRequest(request)) {
+            const data = await response.json();
+            // Validate source identity/completeness only; flights still come from DOM extraction.
+            scheduleRows = parseSchedule(response.status(), data, {
+              orig: expectedAirportCode!, fltDate: date.replace(/-/g, ''), rightsType: expectedRights,
+            }).length;
+            scheduleResponses++;
+          } else if ((response.headers()['content-type'] || '').includes('application/json')) {
             const data = await response.json();
             if (data?.success === false || data?.error) queryFailed = true;
             apiResponses.push({ url: response.url(), data });
@@ -382,7 +497,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
       // 选择出发地
       this.logger.log(`🛫 开始选择出发地: ${origin}`);
-      const originSelected = await this.selectOrigin(page, origin);
+      const originSelected = await this.selectOrigin(page, origin, airportSelectionResponse);
       if (!originSelected) {
         this.logger.warn(`⚠️ 出发地选择失败，跳过: ${origin}`);
         if (enableScreenshot) await this.safeScreenshot(page, path.join(this.screenshotDir, `${timestamp}-${origin}-${date}-${cardTypeShort}-origin-fail.png`), '出发地选择失败截图');
@@ -473,7 +588,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       if (apiResponses.length > 0) {
         this.logger.log(`📡 分析 ${apiResponses.length} 个 API 响应`);
 
-        for (const { url, data } of apiResponses) {
+        for (const { data } of apiResponses) {
           // 尝试多种可能的数据结构
           const possibleFlights =
             data?.data?.flights ||
@@ -521,7 +636,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
                       // 格式2: 仅时间 "08:00" 或 "08:00:00"
                       if (/^\d{2}:\d{2}(:\d{2})?$/.test(timeValue)) {
-                        return new Date(`${fallbackDate} ${timeValue}`);
+                        return new Date(`${fallbackDate}T${timeValue.length === 5 ? `${timeValue}:00` : timeValue}.000Z`);
                       }
 
                       // 格式3: 尝试直接解析
@@ -607,7 +722,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
                   // 收集所有子元素信息
                   const allElements = item.querySelectorAll('*');
-                  allElements.forEach((el: any, i: number) => {
+                  allElements.forEach((el: any) => {
                     if (el.textContent && el.textContent.trim().length < 50) {
                       debug.children.push({
                         tag: el.tagName,
@@ -662,42 +777,6 @@ export class CrawlerService implements OnApplicationBootstrap {
                 const originAirportFromDom = originFromDom;
                 const destinationFromDom = destFromDom;
 
-                // 尝试从父级元素或前置标题中查找权益卡类型
-                let contextCardType = null;
-
-                // 方法1: 查找父级元素中的权益卡标识
-                let parent = item.parentElement;
-                let depth = 0;
-                while (parent && depth < 5) {
-                  const parentText = parent.textContent || '';
-                  if (parentText.includes('2666权益卡') || parentText.includes('2666')) {
-                    contextCardType = '2666权益卡航班';
-                    break;
-                  } else if (parentText.includes('666权益卡') || parentText.includes('666')) {
-                    contextCardType = '666权益卡航班';
-                    break;
-                  }
-                  parent = parent.parentElement;
-                  depth++;
-                }
-
-                // 方法2: 查找前面的兄弟元素（可能是分组标题）
-                if (!contextCardType) {
-                  let sibling = item.previousElementSibling;
-                  let siblingDepth = 0;
-                  while (sibling && siblingDepth < 3) {
-                    const siblingText = sibling.textContent || '';
-                    if (siblingText.includes('2666权益卡') || siblingText.includes('2666')) {
-                      contextCardType = '2666权益卡航班';
-                      break;
-                    } else if (siblingText.includes('666权益卡') || siblingText.includes('666')) {
-                      contextCardType = '666权益卡航班';
-                      break;
-                    }
-                    sibling = sibling.previousElementSibling;
-                    siblingDepth++;
-                  }
-                }
                 // Airline designators include numeric-leading 8L / 9H / 3U, not just HU / JD / PN.
                 // Read the observed flight-number field first so adjacent card digits cannot extend a 3-digit number.
                 const flightNumberText = item.querySelector('.flight-no')?.textContent || text;
@@ -802,29 +881,13 @@ export class CrawlerService implements OnApplicationBootstrap {
                   }
                 }
 
-                // 提取权益卡类型
-                // 优先级：元素自身文本 > 上下文（父级或兄弟元素）
-                let cardType = null;
-
-                // 方法1: 从元素自身文本提取
-                // 页面格式分析：
-                // - "6662666" 表示同时适用两种权益卡
-                // - 单独的 "666" 或 "2666" 表示只适用一种
-
-                // 检查是否包含 "6662666" 这种连续模式
-                if (text.includes('6662666')) {
-                  // 同时适用两种权益卡
-                  cardType = '666权益卡航班,2666权益卡航班';
-                } else if (text.includes('2666权益卡') || text.includes('2666')) {
-                  cardType = '2666权益卡航班';
-                } else if (text.includes('666权益卡') || text.includes('666')) {
-                  cardType = '666权益卡航班';
+                // Read badge tokens, never concatenated flight numbers, siblings or parent text.
+                const cardTokens = [...item.querySelectorAll('.rights .tag')].map(tag => tag.textContent?.trim() || '');
+                if (!cardTokens.length || cardTokens.some(token => !['666', '2666'].includes(token))) {
+                  throw new Error('Missing or invalid flight card badges');
                 }
-
-                // 方法2: 使用上下文中的权益卡类型
-                if (!cardType && contextCardType) {
-                  cardType = contextCardType;
-                }
+                const cardType = ['666', '2666'].filter(token => cardTokens.includes(token))
+                  .map(token => `${token}权益卡航班`).join(',');
 
                 if (flightNo) {
                   results.push({
@@ -877,12 +940,11 @@ export class CrawlerService implements OnApplicationBootstrap {
               // 解析时间：将 "HH:MM" 格式与日期组合
               const parseDatetime = (dateStr: string, timeStr: string | null, isDeparture: boolean, depTime?: Date): Date => {
                 if (timeStr && /^\d{2}:\d{2}$/.test(timeStr)) {
-                  // 组合日期和时间：YYYY-MM-DD HH:MM
-                  const datetime = new Date(`${dateStr} ${timeStr}`);
+                  const datetime = new Date(`${dateStr}T${timeStr}:00.000Z`);
 
                   // 如果是到达时间，且到达时间早于起飞时间，说明是第二天到达
                   if (!isDeparture && depTime && datetime < depTime) {
-                    datetime.setDate(datetime.getDate() + 1);
+                    datetime.setUTCDate(datetime.getUTCDate() + 1);
                   }
 
                   return datetime;
@@ -915,9 +977,9 @@ export class CrawlerService implements OnApplicationBootstrap {
         }
       }
 
-      const sourceRows = Math.max(apiRows, domRows, pageState.flightCardCount ?? 0);
+      const sourceRows = Math.max(apiRows, domRows, scheduleRows, pageState.flightCardCount ?? 0);
       this.logger.debug(`查询校验: ${JSON.stringify({ count: flights.length, explicitEmpty: pageState.hasNoDataText, queryFailed, queryResponses, timedOut, apiRows, domRows, sourceRows })}`);
-      assertConfirmedExtraction(flights.length, pageState.hasNoDataText, queryFailed || queryResponses === 0 || timedOut, sourceRows);
+      assertConfirmedExtraction(flights.length, pageState.hasNoDataText, queryFailed || scheduleResponses !== 1 || queryResponses === 0 || timedOut, sourceRows);
       // 最终截图 - 显示提取数据的状态
       if (enableScreenshot) await this.safeScreenshot(page, path.join(this.screenshotDir, `${timestamp}-${origin}-${date}-${cardTypeShort}-final.png`), '最终状态截图');
 
@@ -928,6 +990,7 @@ export class CrawlerService implements OnApplicationBootstrap {
     } finally {
       clearTimeout(deadline);
       await page.close().catch(() => {});
+      await context.close().catch(() => {});
     }
 
     return flights;
@@ -984,157 +1047,28 @@ export class CrawlerService implements OnApplicationBootstrap {
   }
 
   /**
-   * 选择出发地（多种策略）
+   * 按已验证 IATA 选择出发机场；不使用城市名子串兜底
    */
-  private async selectOrigin(page: any, origin: string): Promise<boolean> {
-    this.logger.log(`🛫 尝试选择出发地: ${origin}`);
-
+  private async selectOrigin(
+    page: any,
+    origin: string,
+    selectionPromise: Promise<{ selection?: AirportSelection; error?: unknown }>,
+  ): Promise<boolean> {
     try {
-      // 策略 1: 直接点击 .dep-box（针对海南航空页面）
-      this.logger.log(`[策略1] 尝试点击 .dep-box`);
-      const strategy1 = await page.evaluate(() => {
-        const depBox = document.querySelector('.dep-box');
-        console.log(`[策略1] 找到 .dep-box: ${depBox ? '是' : '否'}`);
-
-        if (depBox) {
-          console.log(`[策略1] 点击 .dep-box`);
-          (depBox as HTMLElement).click();
-          return true;
-        }
-
-        return false;
-      });
-
-      if (strategy1) {
-        this.logger.log('✅ [策略1] 点击 .dep-box 成功');
-        await this.pause(1000);
-
-        // 输入城市名称
-        this.logger.log(`⌨️ 输入城市: ${origin}`);
-        await page.keyboard.type(origin, { delay: 100 });
-        await this.pause(1500);
-
-        // 选择城市
-        const citySelected = await this.selectCityFromDropdown(page, origin);
-        if (citySelected) {
-          return true;
-        }
-      }
-
-      // 策略 2: 查找出发地输入框（通过 placeholder）
-      this.logger.log(`[策略2] 尝试通过 placeholder 查找输入框`);
-      const strategy2 = await page.evaluate((cityName: string) => {
-        console.log(`[策略2] 查找出发地输入框`);
-        const inputs = document.querySelectorAll('input[type="text"], input:not([type])');
-        console.log(`[策略2] 找到 ${inputs.length} 个输入框`);
-
-        for (const input of inputs) {
-          const inputEl = input as HTMLInputElement;
-          const placeholder = inputEl.placeholder || '';
-          const value = inputEl.value || '';
-
-          if (placeholder.includes('出发') || placeholder.includes('起点') || value.includes('请选择')) {
-            console.log(`[策略2] 找到出发地输入框: ${placeholder}`);
-            inputEl.focus();
-            inputEl.click();
-            return true;
-          }
-        }
-        return false;
-      }, origin);
-
-      if (strategy2) {
-        this.logger.log('✅ [策略2] 找到出发地输入框');
-        await this.pause(1000);
-
-        // 清空输入框
-        await page.keyboard.down('Control');
-        await page.keyboard.press('A');
-        await page.keyboard.up('Control');
-        await page.keyboard.press('Backspace');
-
-        // 输入城市名称
-        await page.keyboard.type(origin, { delay: 100 });
-        this.logger.log(`⌨️ 输入城市: ${origin}`);
-        await this.pause(1500);
-
-        // 查找并点击匹配的城市选项
-        const citySelected = await this.selectCityFromDropdown(page, origin);
-        if (citySelected) {
-          return true;
-        }
-      }
-
-      // 策略 3: 查找包含"出发地"文本的可点击元素
-      this.logger.log(`[策略3] 尝试通过文本查找`);
-      const strategy3 = await page.evaluate((cityName: string) => {
-        console.log(`[策略3] 查找包含"出发地"的元素`);
-        const allElements = Array.from(document.querySelectorAll('div, span, button, a'));
-        console.log(`[策略3] 找到 ${allElements.length} 个元素`);
-
-        for (const el of allElements) {
-          const text = el.textContent || '';
-          // 匹配"出发地"、"出发城市"等
-          if ((text.includes('出发地') || text.includes('出发城市')) && text.length < 20) {
-            console.log(`[策略3] 找到出发地选择器: ${text}`);
-            (el as HTMLElement).click();
-            return true;
-          }
-        }
-        return false;
-      }, origin);
-
-      if (strategy3) {
-        this.logger.log('✅ [策略3] 点击出发地选择器');
-        await this.pause(1000);
-
-        // 输入城市名称
-        await page.keyboard.type(origin, { delay: 100 });
-        this.logger.log(`⌨️ 输入城市: ${origin}`);
-        await this.pause(1500);
-
-        // 选择城市
-        const citySelected = await this.selectCityFromDropdown(page, origin);
-        if (citySelected) {
-          return true;
-        }
-      }
-
-      // 策略 4: 查找 select 下拉框
-      this.logger.log(`[策略4] 尝试通过 select 下拉框`);
-      const strategy4 = await page.evaluate((cityName: string) => {
-        console.log(`[策略4] 查找 select 下拉框`);
-        const selects = document.querySelectorAll('select');
-        console.log(`[策略4] 找到 ${selects.length} 个 select`);
-
-        for (const select of selects) {
-          const selectEl = select as HTMLSelectElement;
-          const options = Array.from(selectEl.options);
-
-          // 查找匹配的城市选项
-          for (const option of options) {
-            if (option.text.includes(cityName)) {
-              console.log(`[策略4] 在下拉框中找到城市: ${option.text}`);
-              selectEl.value = option.value;
-              selectEl.dispatchEvent(new Event('change', { bubbles: true }));
-              return true;
-            }
-          }
-        }
-        return false;
-      }, origin);
-
-      if (strategy4) {
-        this.logger.log(`✅ [策略4] 通过 select 下拉框选择成功: ${origin}`);
-        await this.pause(1000);
-        return true;
-      }
-
-      this.logger.error(`❌ 所有 4 种策略都失败，未找到出发地选择器`);
-      return false;
-
-    } catch (error) {
-      this.logger.error(`❌ 选择出发地异常: ${error.message}`);
+      if (this.stopRequested) return false;
+      await page.click('.dep-box');
+      const outcome = await selectionPromise;
+      if (outcome.error || !outcome.selection || this.stopRequested) return false;
+      const selection = outcome.selection;
+      await page.waitForFunction(airportOptionIndex, { timeout: 10000 }, selection.aliases, selection.code);
+      if (this.stopRequested) return false;
+      const selected = await page.evaluate(airportOptionIndex, selection.aliases, selection.code, true);
+      if (!selected) return false;
+      await page.waitForSelector('.am-modal-wrap.hna-airport-modal', { hidden: true });
+      this.logger.log(`✅ 出发机场已按 IATA 匹配: ${origin} / ${selection.code}`);
+      return true;
+    } catch {
+      this.logger.warn('出发机场匹配失败；拒绝模糊回退');
       return false;
     }
   }
@@ -1722,6 +1656,11 @@ export class CrawlerService implements OnApplicationBootstrap {
     const wasRunning = this.isCrawlerRunning;
     const taskId = this.runningTaskId;
     this.stopRequested = true;
+    for (const controller of this.activeJsonQueries) controller.abort();
+
+    // The owning worker releases the lock only after all queries have drained.
+
+    // 关闭旧版单浏览器（如果有）
     if (this.browser) {
       await this.browser.close().catch(() => {});
       this.browser = null;
@@ -1882,19 +1821,24 @@ export class CrawlerService implements OnApplicationBootstrap {
       return { success: false, airportCount: 0, flightCount: 0 };
     }
 
-    const log = await this.createCrawlerLog(CrawlerTaskType.DISCOVER_AIRPORTS, days);
-    // 立即写入 dateRange，执行中即可显示
-    await this.updateCrawlerLog(log.id, {
-      details: JSON.stringify({ dateRange: dates, seedAirports }),
-    });
-    this.stopRequested = false;
     this.isCrawlerRunning = true;
-    this.runningTaskId = log.id;
+    this.stopRequested = false;
+    this.jsonQueryGate = new JsonQueryGate();
+    let log: CrawlerLog;
+    try {
+      log = await this.createCrawlerLog(CrawlerTaskType.DISCOVER_AIRPORTS, days);
+      this.runningTaskId = log.id;
+      await this.updateCrawlerLog(log.id, { details: JSON.stringify({ dateRange: dates, seedAirports }) });
+    } catch (error) {
+      this.isCrawlerRunning = false;
+      this.runningTaskId = null;
+      throw error;
+    }
 
     // 异步模式：立即返回 taskId，后台执行
     this.logger.log(`⏳ 异步模式：立即返回任务 ID ${log.id}，后台执行中...`);
     setImmediate(() => {
-      this.executeDiscoverAirportsBackground(log.id, days, seedAirports, dates, executionPlan).catch(error => {
+      this.executeDiscoverAirportsBackground(log.id, days, seedAirports, dates).catch(error => {
         this.logger.error('发现机场后台执行异常', error);
       });
     });
@@ -1910,7 +1854,6 @@ export class CrawlerService implements OnApplicationBootstrap {
     days: number,
     seedAirports: string[],
     dates: string[],
-    executionPlan: any,
   ): Promise<void> {
     // 独立浏览器实例（不使用 this.browser，避免与其他任务冲突）
     let browser: any | null = null;
@@ -1934,14 +1877,14 @@ export class CrawlerService implements OnApplicationBootstrap {
       this.logger.log('🌐 共享浏览器已启动');
 
       // 信号量：最多 DISCOVER_AIRPORTS_PAGE_CONCURRENCY 个 page 同时运行
-      const MAX_CONCURRENT = CrawlerService.DISCOVER_AIRPORTS_PAGE_CONCURRENCY;
+      const MAX_CONCURRENT = scheduleStrategy() === 'json' ? 1 : CrawlerService.DISCOVER_AIRPORTS_PAGE_CONCURRENCY;
       let running = 0;
       let taskIndex = 0;
       const allFlights: Partial<Flight>[] = [];
       const taskResults: Record<string, number> = {};
       const failedTasks: string[] = [];
 
-      await new Promise<void>((resolve, reject) => {
+      await new Promise<void>((resolve) => {
         const runNext = () => {
           // 收到停止信号：等当前运行完成后退出
           if (this.stopRequested && running === 0) {
@@ -1963,12 +1906,7 @@ export class CrawlerService implements OnApplicationBootstrap {
               .then(async flights => {
                 const key = `${airport}@${date}`;
                 taskResults[key] = flights.length;
-                // 按机场+日期粒度删旧存新，只替换本次真正爬取成功的部分，
-                // 避免个别机场/日期失败时把整个日期区间的数据一并清空（数据洞）
-                await this.flightService.deleteFlightsByOriginAndDate(airport, date);
-                if (flights.length > 0) {
-                  await this.flightService.saveFlights(flights);
-                }
+                await this.flightService.replaceFlightsByOriginAndDate(airport, date, flights, { deduplicate: scheduleStrategy() === 'dom' });
                 allFlights.push(...flights);
                 this.logger.log(`  ✅ ${airport} / ${date}: ${flights.length} 条`);
               })
@@ -2003,7 +1941,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       this.logger.log(`📋 机场列表: ${airports.join(', ')}`);
       this.logger.log(`📊 本次爬取航班数: ${allFlights.length} 条`);
 
-      await this.completeCrawlerLog(logId, failedTasks.length === 0, {
+      await this.completeCrawlerLog(logId, !this.stopRequested && taskIndex === tasks.length && failedTasks.length === 0, {
         airportCount: airports.length,
         flightCount: allFlights.length,
         details: {
@@ -2188,6 +2126,7 @@ export class CrawlerService implements OnApplicationBootstrap {
     // 在第一个异步写入之前预留运行锁；否则并发请求都会通过上面的检查。
     this.isCrawlerRunning = true;
     this.stopRequested = false;
+    this.jsonQueryGate = new JsonQueryGate();
     let mainLog: CrawlerLog;
     try {
       mainLog = await this.createCrawlerLog(CrawlerTaskType.REFRESH_FLIGHTS, dates.length);
@@ -2300,7 +2239,10 @@ export class CrawlerService implements OnApplicationBootstrap {
     let airports = [...new Set(initialAirports)];
     let compensationSucceeded = true;
 
-    const deadline = setTimeout(() => { this.stopRequested = true; }, 90 * 60 * 1000);
+    const deadline = setTimeout(() => {
+      this.stopRequested = true;
+      for (const controller of this.activeJsonQueries ?? []) controller.abort();
+    }, (scheduleStrategy() === 'json' ? 240 : 90) * 60 * 1000);
     try {
     for (let round = 0; ; round++) {
       if (this.stopRequested || airports.length + covered.size > MAX_AIRPORTS) break;
@@ -2355,7 +2297,7 @@ export class CrawlerService implements OnApplicationBootstrap {
           }
         }
       };
-      const workers = await Promise.allSettled(Array.from({ length: Math.min(dates.length, CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY) }, worker));
+      const workers = await Promise.allSettled(Array.from({ length: Math.min(dates.length, scheduleStrategy() === 'json' ? 1 : CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY) }, worker));
       const failedWorker = workers.find((result): result is PromiseRejectedResult => result.status === 'rejected');
       if (failedWorker) throw failedWorker.reason;
       for (let i = nextDate; i < dates.length; i++) {
@@ -2402,18 +2344,35 @@ export class CrawlerService implements OnApplicationBootstrap {
       launching ??= puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'], protocolTimeout: 60000 });
       try { browser = await launching; return browser; } finally { launching = undefined; }
     };
+    let restartCount = 0;
+    let restarting: Promise<void> | undefined;
+    const restart = async (failedBrowser: any) => {
+      if (browser !== failedBrowser || this.stopRequested) return;
+      if (restarting) return restarting;
+      if (restartCount >= 2) return;
+      restartCount++;
+      restarting = (async () => {
+        browser = undefined;
+        await Promise.race([failedBrowser.close().catch(() => {}), delay(1000)]);
+        if (!this.stopRequested) await getBrowser();
+      })().finally(() => { restarting = undefined; });
+      await restarting;
+    };
     let next = 0;
     const worker = async () => {
       while (!this.stopRequested && next < originResults.length) {
         const row = originResults[next++];
         for (let attempt = 1; attempt <= 2 && !this.stopRequested; attempt++) {
           row.attempts = attempt;
+          let taskBrowser: any;
           try {
-            const flights = await this.crawlSinglePageWithBrowser(await getBrowser(), row.origin, date);
-            const { deleted, saved } = await this.flightService.replaceFlightsByOriginAndDate(row.origin, date, flights);
+            taskBrowser = await getBrowser();
+            const flights = await this.crawlSinglePageWithBrowser(taskBrowser, row.origin, date);
+            const { deleted, saved } = await this.flightService.replaceFlightsByOriginAndDate(row.origin, date, flights, { deduplicate: scheduleStrategy() === 'dom' });
             totalDeleted += deleted;
             row.count = saved;
             row.status = flights.length ? 'success' : 'empty';
+            delete row.errorCode;
             await this.updateCrawlerLog(logId, { details: JSON.stringify(details()) });
             break;
           } catch (error) {
@@ -2422,14 +2381,21 @@ export class CrawlerService implements OnApplicationBootstrap {
             this.logger.warn(`⚠️ ${row.origin}@${date} 第 ${attempt}/2 次失败，替换已回滚；不会当作空集`);
             await this.updateCrawlerLog(logId, { details: JSON.stringify(details()) });
             const errorCode = (error as { code?: unknown })?.code;
-            const code = typeof errorCode === 'string' ? errorCode : undefined;
+            const code = typeof errorCode === 'string' ? errorCode
+              : error instanceof Error && error.message.startsWith('schedule_') ? error.message : undefined;
+            row.errorCode = code || 'crawl_failed';
+            if (code === 'schedule_upstream_rejected' || code === 'schedule_batch_rejected') this.stopRequested = true;
+            if (code === 'schedule_browser_disconnected' && taskBrowser && attempt < 2 && !this.stopRequested) await restart(taskBrowser);
+            if (code === 'schedule_query_failed') break;
             if (code === 'CRAWL_VALIDATION_FAILURE' || code?.startsWith('SQLITE_CONSTRAINT')) break;
+            if (scheduleStrategy() === 'json' && !['schedule_network_failure', 'schedule_http_transient', 'schedule_query_timeout', 'schedule_browser_disconnected'].includes(code ?? '')) break;
+            if (attempt < 2 && !this.stopRequested) await delay(2000);
           }
         }
       }
     };
     try {
-      const workers = await Promise.allSettled(Array.from({ length: Math.min(originResults.length, CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY) }, worker));
+      const workers = await Promise.allSettled(Array.from({ length: Math.min(originResults.length, scheduleStrategy() === 'json' ? 1 : CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY) }, worker));
       const rejected = workers.find((result): result is PromiseRejectedResult => result.status === 'rejected');
       if (rejected) throw rejected.reason;
       const fullySucceeded = !this.stopRequested && originResults.every(row => row.status === 'success' || row.status === 'empty');
@@ -2755,6 +2721,18 @@ export class CrawlerService implements OnApplicationBootstrap {
    * 手动触发爬虫（用于测试）- 执行完整的两阶段初始化
    * 默认爬取未来 7 天的航班数据
    */
+  private async waitForDiscovery(taskId: number): Promise<boolean> {
+    const deadline = Date.now() + 300000;
+    while (!this.stopRequested && Date.now() < deadline) {
+      const log = await this.crawlerLogRepository.findOne({ where: { id: taskId } });
+      if (!log || log.status === CrawlerTaskStatus.FAILED) return false;
+      if (log.status === CrawlerTaskStatus.SUCCESS && (!this.isCrawlerRunning || this.runningTaskId !== taskId)) return true;
+      await delay(250);
+    }
+    await this.forceStop();
+    return false;
+  }
+
   async triggerCrawl(): Promise<{ success: boolean; count: number }> {
     try {
       // 先检查是否已有机场数据
@@ -2768,6 +2746,7 @@ export class CrawlerService implements OnApplicationBootstrap {
         if (!phase1.success) {
           return { success: false, count: 0 };
         }
+        if (!phase1.taskId || !await this.waitForDiscovery(phase1.taskId)) return { success: false, count: 0 };
       }
 
       // 阶段2：发现航班数据（默认未来 7 天）

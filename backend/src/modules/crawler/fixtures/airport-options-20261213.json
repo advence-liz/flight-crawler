@@ -1,0 +1,5454 @@
+{
+  "capturedAt": "2026-12-13T13:22:16.046Z",
+  "origins": [
+    "万州",
+    "三亚",
+    "上海浦东",
+    "上海虹桥",
+    "上饶",
+    "东营",
+    "临沂",
+    "丹东",
+    "丽水",
+    "丽江",
+    "乌兰浩特",
+    "乌海",
+    "乌鲁木齐",
+    "九江",
+    "二连浩特",
+    "于田",
+    "伊犁伊宁",
+    "保山",
+    "信阳",
+    "兰州",
+    "北京大兴",
+    "北京首都",
+    "北海",
+    "南京",
+    "南宁",
+    "南昌",
+    "南通",
+    "南阳",
+    "厦门",
+    "合肥",
+    "呼伦贝尔",
+    "呼和浩特",
+    "和田",
+    "哈密",
+    "哈尔滨",
+    "唐山",
+    "喀什",
+    "嘉峪关",
+    "图木舒克",
+    "大理",
+    "大连",
+    "天水",
+    "天津",
+    "太原",
+    "宁波",
+    "宁蒗",
+    "安庆",
+    "宜昌",
+    "广州",
+    "库车",
+    "张家口",
+    "徐州",
+    "惠州",
+    "成都天府",
+    "拉萨",
+    "揭阳",
+    "攀枝花",
+    "文山砚山机场",
+    "昆明",
+    "昌都",
+    "景德镇",
+    "杭州",
+    "林芝米林",
+    "柳州",
+    "桂林",
+    "榆林",
+    "武汉",
+    "沈阳",
+    "沧源",
+    "泉州",
+    "泸州",
+    "洛阳",
+    "济南",
+    "济宁",
+    "海口",
+    "淮安",
+    "深圳",
+    "温州",
+    "湛江",
+    "满洲里",
+    "潍坊",
+    "澜沧",
+    "烟台",
+    "玉树",
+    "珠海",
+    "盐城",
+    "石家庄",
+    "福州",
+    "腾冲",
+    "舟山",
+    "芒市",
+    "菏泽",
+    "蚌埠",
+    "西双版纳",
+    "西宁",
+    "西安",
+    "贵阳",
+    "赤峰",
+    "达州",
+    "连云港",
+    "迪庆",
+    "通辽",
+    "邢台",
+    "邯郸",
+    "郑州",
+    "重庆江北",
+    "银川",
+    "长春",
+    "长沙",
+    "阜阳",
+    "阿克苏",
+    "阿勒泰",
+    "阿尔山",
+    "霍林郭勒",
+    "青岛",
+    "鸡西"
+  ],
+  "aliases": [
+    {
+      "code": "PEK",
+      "label": "北京首都"
+    },
+    {
+      "code": "HAK",
+      "label": "海口"
+    },
+    {
+      "code": "SZX",
+      "label": "深圳"
+    },
+    {
+      "code": "CAN",
+      "label": "广州"
+    },
+    {
+      "code": "XIY",
+      "label": "西安"
+    },
+    {
+      "code": "SYX",
+      "label": "三亚"
+    },
+    {
+      "code": "CSX",
+      "label": "长沙"
+    },
+    {
+      "code": "HGH",
+      "label": "杭州"
+    },
+    {
+      "code": "URC",
+      "label": "乌鲁木齐"
+    },
+    {
+      "code": "PVG",
+      "label": "上海浦东"
+    },
+    {
+      "code": "SHA",
+      "label": "上海"
+    },
+    {
+      "code": "SHA",
+      "label": "上海虹桥"
+    },
+    {
+      "code": "CTU",
+      "label": "成都双流"
+    },
+    {
+      "code": "NKG",
+      "label": "南京"
+    },
+    {
+      "code": "CGO",
+      "label": "郑州"
+    },
+    {
+      "code": "DLC",
+      "label": "大连周水子"
+    },
+    {
+      "code": "TYN",
+      "label": "太原"
+    },
+    {
+      "code": "XMN",
+      "label": "厦门"
+    },
+    {
+      "code": "HRB",
+      "label": "哈尔滨"
+    },
+    {
+      "code": "LHW",
+      "label": "兰州"
+    },
+    {
+      "code": "WUH",
+      "label": "武汉"
+    },
+    {
+      "code": "NGB",
+      "label": "宁波"
+    },
+    {
+      "code": "KWE",
+      "label": "贵阳"
+    },
+    {
+      "code": "ZUH",
+      "label": "珠海"
+    },
+    {
+      "code": "WEF",
+      "label": "潍坊"
+    },
+    {
+      "code": "KMG",
+      "label": "昆明"
+    },
+    {
+      "code": "SHE",
+      "label": "沈阳"
+    },
+    {
+      "code": "HET",
+      "label": "呼和浩特"
+    },
+    {
+      "code": "KHN",
+      "label": "南昌"
+    },
+    {
+      "code": "HFE",
+      "label": "合肥"
+    },
+    {
+      "code": "TNA",
+      "label": "济南"
+    },
+    {
+      "code": "TSN",
+      "label": "天津"
+    },
+    {
+      "code": "SJW",
+      "label": "石家庄"
+    },
+    {
+      "code": "WNZ",
+      "label": "温州"
+    },
+    {
+      "code": "NNG",
+      "label": "南宁"
+    },
+    {
+      "code": "XUZ",
+      "label": "徐州"
+    },
+    {
+      "code": "CGQ",
+      "label": "长春"
+    },
+    {
+      "code": "FOC",
+      "label": "福州"
+    },
+    {
+      "code": "XNN",
+      "label": "西宁"
+    },
+    {
+      "code": "KWL",
+      "label": "桂林"
+    },
+    {
+      "code": "INC",
+      "label": "银川"
+    },
+    {
+      "code": "YIH",
+      "label": "宜昌"
+    },
+    {
+      "code": "AQG",
+      "label": "安庆"
+    },
+    {
+      "code": "ENY",
+      "label": "延安"
+    },
+    {
+      "code": "WUA",
+      "label": "乌海"
+    },
+    {
+      "code": "JMU",
+      "label": "佳木斯"
+    },
+    {
+      "code": "KHG",
+      "label": "喀什"
+    },
+    {
+      "code": "YYZ",
+      "label": "多伦多"
+    },
+    {
+      "code": "BOS",
+      "label": "波士顿"
+    },
+    {
+      "code": "BAV",
+      "label": "包头"
+    },
+    {
+      "code": "DOY",
+      "label": "东营"
+    },
+    {
+      "code": "HLD",
+      "label": "呼伦贝尔"
+    },
+    {
+      "code": "JNZ",
+      "label": "锦州"
+    },
+    {
+      "code": "SQJ",
+      "label": "三明"
+    },
+    {
+      "code": "MIG",
+      "label": "绵阳"
+    },
+    {
+      "code": "UYN",
+      "label": "榆林"
+    },
+    {
+      "code": "TVS",
+      "label": "唐山"
+    },
+    {
+      "code": "HKT",
+      "label": "普吉岛"
+    },
+    {
+      "code": "TPE",
+      "label": "台北桃园"
+    },
+    {
+      "code": "MEL",
+      "label": "墨尔本"
+    },
+    {
+      "code": "SEA",
+      "label": "西雅图"
+    },
+    {
+      "code": "MAN",
+      "label": "曼彻斯特"
+    },
+    {
+      "code": "SYD",
+      "label": "悉尼"
+    },
+    {
+      "code": "DAT",
+      "label": "大同"
+    },
+    {
+      "code": "AKL",
+      "label": "奥克兰(新西兰)"
+    },
+    {
+      "code": "HNY",
+      "label": "衡阳"
+    },
+    {
+      "code": "LAX",
+      "label": "洛杉矶"
+    },
+    {
+      "code": "ZQZ",
+      "label": "张家口"
+    },
+    {
+      "code": "NZH",
+      "label": "满洲里"
+    },
+    {
+      "code": "AKU",
+      "label": "阿克苏"
+    },
+    {
+      "code": "SJC",
+      "label": "圣何塞（美国）"
+    },
+    {
+      "code": "LED",
+      "label": "圣彼得堡"
+    },
+    {
+      "code": "MDG",
+      "label": "牡丹江"
+    },
+    {
+      "code": "IQN",
+      "label": "庆阳"
+    },
+    {
+      "code": "NRT",
+      "label": "东京成田"
+    },
+    {
+      "code": "HND",
+      "label": "东京羽田"
+    },
+    {
+      "code": "TYO",
+      "label": "东京"
+    },
+    {
+      "code": "JJN",
+      "label": "泉州"
+    },
+    {
+      "code": "WDS",
+      "label": "十堰"
+    },
+    {
+      "code": "YYC",
+      "label": "卡尔加里"
+    },
+    {
+      "code": "AEB",
+      "label": "百色"
+    },
+    {
+      "code": "BRU",
+      "label": "布鲁塞尔"
+    },
+    {
+      "code": "YNT",
+      "label": "烟台"
+    },
+    {
+      "code": "CTS",
+      "label": "新千岁机场"
+    },
+    {
+      "code": "LAS",
+      "label": "拉斯维加斯"
+    },
+    {
+      "code": "CDG",
+      "label": "巴黎戴高乐"
+    },
+    {
+      "code": "PAR",
+      "label": "巴黎"
+    },
+    {
+      "code": "ORD",
+      "label": "芝加哥"
+    },
+    {
+      "code": "ORY",
+      "label": "巴黎奥利"
+    },
+    {
+      "code": "YKH",
+      "label": "营口"
+    },
+    {
+      "code": "MFM",
+      "label": "澳门(中国)"
+    },
+    {
+      "code": "PRG",
+      "label": "布拉格"
+    },
+    {
+      "code": "FCO",
+      "label": "罗马"
+    },
+    {
+      "code": "BKK",
+      "label": "曼谷"
+    },
+    {
+      "code": "TEN",
+      "label": "铜仁"
+    },
+    {
+      "code": "BPE",
+      "label": "秦皇岛"
+    },
+    {
+      "code": "TLV",
+      "label": "特拉维夫"
+    },
+    {
+      "code": "IKT",
+      "label": "伊尔库茨克"
+    },
+    {
+      "code": "BAR",
+      "label": "琼海"
+    },
+    {
+      "code": "JNG",
+      "label": "济宁"
+    },
+    {
+      "code": "CXR",
+      "label": "芽庄"
+    },
+    {
+      "code": "DAD",
+      "label": "岘港"
+    },
+    {
+      "code": "CNX",
+      "label": "清迈"
+    },
+    {
+      "code": "KRL",
+      "label": "库尔勒"
+    },
+    {
+      "code": "HAN",
+      "label": "河内"
+    },
+    {
+      "code": "SAI",
+      "label": "暹粒"
+    },
+    {
+      "code": "ALA",
+      "label": "阿拉木图"
+    },
+    {
+      "code": "FUG",
+      "label": "阜阳"
+    },
+    {
+      "code": "VTE",
+      "label": "万象"
+    },
+    {
+      "code": "LHR",
+      "label": "伦敦希思罗"
+    },
+    {
+      "code": "YVR",
+      "label": "温哥华"
+    },
+    {
+      "code": "SFO",
+      "label": "旧金山"
+    },
+    {
+      "code": "MAD",
+      "label": "马德里"
+    },
+    {
+      "code": "BNE",
+      "label": "布里斯班"
+    },
+    {
+      "code": "DEN",
+      "label": "丹佛"
+    },
+    {
+      "code": "JFK",
+      "label": "纽约肯尼迪"
+    },
+    {
+      "code": "NYC",
+      "label": "纽约"
+    },
+    {
+      "code": "EWR",
+      "label": "纽约纽瓦克"
+    },
+    {
+      "code": "LGA",
+      "label": "纽约拉瓜迪亚"
+    },
+    {
+      "code": "LPQ",
+      "label": "琅勃拉邦"
+    },
+    {
+      "code": "HTN",
+      "label": "和田"
+    },
+    {
+      "code": "LZO",
+      "label": "泸州"
+    },
+    {
+      "code": "MSP",
+      "label": "明尼阿波利斯"
+    },
+    {
+      "code": "SLC",
+      "label": "盐湖城"
+    },
+    {
+      "code": "PDX",
+      "label": "波特兰"
+    },
+    {
+      "code": "CGN",
+      "label": "科隆"
+    },
+    {
+      "code": "LIN",
+      "label": "米兰利纳特"
+    },
+    {
+      "code": "MIL",
+      "label": "米兰"
+    },
+    {
+      "code": "YOW",
+      "label": "渥太华"
+    },
+    {
+      "code": "MXP",
+      "label": "米兰马尔彭萨"
+    },
+    {
+      "code": "BCN",
+      "label": "巴塞罗那"
+    },
+    {
+      "code": "CPH",
+      "label": "哥本哈根"
+    },
+    {
+      "code": "HAM",
+      "label": "汉堡"
+    },
+    {
+      "code": "MRS",
+      "label": "马赛"
+    },
+    {
+      "code": "VIE",
+      "label": "维也纳"
+    },
+    {
+      "code": "ATH",
+      "label": "雅典"
+    },
+    {
+      "code": "BJL",
+      "label": "班珠尔"
+    },
+    {
+      "code": "SWA",
+      "label": "揭阳"
+    },
+    {
+      "code": "DAL",
+      "label": "达拉斯"
+    },
+    {
+      "code": "DFW",
+      "label": "达拉斯"
+    },
+    {
+      "code": "DFW",
+      "label": "达拉斯"
+    },
+    {
+      "code": "DUS",
+      "label": "杜塞尔多夫"
+    },
+    {
+      "code": "IAD",
+      "label": "华盛顿杜勒斯"
+    },
+    {
+      "code": "WAS",
+      "label": "华盛顿"
+    },
+    {
+      "code": "DCA",
+      "label": "华盛顿"
+    },
+    {
+      "code": "KCA",
+      "label": "库车"
+    },
+    {
+      "code": "GVA",
+      "label": "日内瓦"
+    },
+    {
+      "code": "SAN",
+      "label": "圣地亚哥（美国）"
+    },
+    {
+      "code": "TLS",
+      "label": "图卢兹"
+    },
+    {
+      "code": "YWG",
+      "label": "温尼伯"
+    },
+    {
+      "code": "CKG",
+      "label": "重庆江北"
+    },
+    {
+      "code": "NBS",
+      "label": "白山"
+    },
+    {
+      "code": "YXX",
+      "label": "阿伯茨福德国际机场"
+    },
+    {
+      "code": "ABZ",
+      "label": "阿伯丁"
+    },
+    {
+      "code": "AHJ",
+      "label": "阿坝"
+    },
+    {
+      "code": "ABA",
+      "label": "阿巴坎"
+    },
+    {
+      "code": "ABJ",
+      "label": "阿比让"
+    },
+    {
+      "code": "ABV",
+      "label": "阿布贾"
+    },
+    {
+      "code": "AUH",
+      "label": "阿布扎比"
+    },
+    {
+      "code": "EDI",
+      "label": "爱丁堡"
+    },
+    {
+      "code": "EDI",
+      "label": "爱丁堡"
+    },
+    {
+      "code": "ZXE",
+      "label": "爱丁堡"
+    },
+    {
+      "code": "ONT",
+      "label": "安大略"
+    },
+    {
+      "code": "ADL",
+      "label": "阿德莱德"
+    },
+    {
+      "code": "YEG",
+      "label": "埃德蒙顿"
+    },
+    {
+      "code": "YEA",
+      "label": "埃德蒙顿"
+    },
+    {
+      "code": "ODS",
+      "label": "敖德萨"
+    },
+    {
+      "code": "ABX",
+      "label": "奥尔伯里"
+    },
+    {
+      "code": "AHO",
+      "label": "阿尔盖罗"
+    },
+    {
+      "code": "HOG",
+      "label": "弗兰克帕里斯机场"
+    },
+    {
+      "code": "ALG",
+      "label": "阿尔及尔"
+    },
+    {
+      "code": "LEI",
+      "label": "阿尔梅里亚机场"
+    },
+    {
+      "code": "AGA",
+      "label": "阿加迪尔"
+    },
+    {
+      "code": "YIE",
+      "label": "阿尔山"
+    },
+    {
+      "code": "NAT",
+      "label": "纳塔尔"
+    },
+    {
+      "code": "OHD",
+      "label": "奥赫里德机场"
+    },
+    {
+      "code": "AMD",
+      "label": "艾哈迈达巴德"
+    },
+    {
+      "code": "OUD",
+      "label": "乌季达"
+    },
+    {
+      "code": "AKA",
+      "label": "安康"
+    },
+    {
+      "code": "ESB",
+      "label": "埃森博阿国际机场"
+    },
+    {
+      "code": "ACC",
+      "label": "科托卡"
+    },
+    {
+      "code": "ANC",
+      "label": "安克雷奇"
+    },
+    {
+      "code": "AOI",
+      "label": "安科纳"
+    },
+    {
+      "code": "KXN",
+      "label": "奥克森霍姆"
+    },
+    {
+      "code": "EXT",
+      "label": "埃克塞特"
+    },
+    {
+      "code": "AUA",
+      "label": "阿鲁巴"
+    },
+    {
+      "code": "MCO",
+      "label": "奥兰多"
+    },
+    {
+      "code": "ACF",
+      "label": "阿拉尔"
+    },
+    {
+      "code": "OUL",
+      "label": "奥卢"
+    },
+    {
+      "code": "NGQ",
+      "label": "阿里"
+    },
+    {
+      "code": "ALC",
+      "label": "阿利坎特"
+    },
+    {
+      "code": "BVC",
+      "label": "博阿维斯塔"
+    },
+    {
+      "code": "RHT",
+      "label": "阿拉善右旗"
+    },
+    {
+      "code": "AXF",
+      "label": "阿拉善左旗"
+    },
+    {
+      "code": "VDA",
+      "label": "埃拉特"
+    },
+    {
+      "code": "AAT",
+      "label": "阿勒泰"
+    },
+    {
+      "code": "EMD",
+      "label": "埃默拉尔德"
+    },
+    {
+      "code": "AMS",
+      "label": "阿姆斯特丹"
+    },
+    {
+      "code": "ZYA",
+      "label": "阿姆斯特丹中央火车站"
+    },
+    {
+      "code": "AMM",
+      "label": "安曼"
+    },
+    {
+      "code": "AAQ",
+      "label": "阿纳帕"
+    },
+    {
+      "code": "APW",
+      "label": "法莱奥洛国际机场"
+    },
+    {
+      "code": "OSS",
+      "label": "奥什"
+    },
+    {
+      "code": "AVA",
+      "label": "安顺"
+    },
+    {
+      "code": "AOG",
+      "label": "鞍山"
+    },
+    {
+      "code": "OSL",
+      "label": "奥斯陆"
+    },
+    {
+      "code": "ASM",
+      "label": "阿斯马拉"
+    },
+    {
+      "code": "AUS",
+      "label": "奥斯汀"
+    },
+    {
+      "code": "ASF",
+      "label": "阿斯特拉罕"
+    },
+    {
+      "code": "OVD",
+      "label": "阿斯图里亚斯"
+    },
+    {
+      "code": "TSE",
+      "label": "阿斯塔纳国际机场"
+    },
+    {
+      "code": "ASW",
+      "label": "阿斯旺"
+    },
+    {
+      "code": "OXB",
+      "label": "比绍"
+    },
+    {
+      "code": "AYT",
+      "label": "安塔利亚机场"
+    },
+    {
+      "code": "ZWE",
+      "label": "安特卫普中央火车站"
+    },
+    {
+      "code": "AAN",
+      "label": "艾因国际机场"
+    },
+    {
+      "code": "HQQ",
+      "label": "安阳红旗渠机场"
+    },
+    {
+      "code": "BAH",
+      "label": "巴林"
+    },
+    {
+      "code": "BFY",
+      "label": "蚌埠"
+    },
+    {
+      "code": "PEN",
+      "label": "槟城"
+    },
+    {
+      "code": "DBC",
+      "label": "白城"
+    },
+    {
+      "code": "PDG",
+      "label": "米南加保国际机场"
+    },
+    {
+      "code": "TGD",
+      "label": "波德戈里察"
+    },
+    {
+      "code": "PES",
+      "label": "彼得罗扎沃茨克"
+    },
+    {
+      "code": "BUD",
+      "label": "布达佩斯"
+    },
+    {
+      "code": "XXQ",
+      "label": "布达佩斯"
+    },
+    {
+      "code": "BWK",
+      "label": "尔机场"
+    },
+    {
+      "code": "BIO",
+      "label": "毕尔巴鄂"
+    },
+    {
+      "code": "BOD",
+      "label": "波尔多"
+    },
+    {
+      "code": "KGI",
+      "label": "卡尔古利"
+    },
+    {
+      "code": "BWI",
+      "label": "巴尔的摩"
+    },
+    {
+      "code": "VLI",
+      "label": "维拉港"
+    },
+    {
+      "code": "BFS",
+      "label": "贝尔法斯特"
+    },
+    {
+      "code": "BHD",
+      "label": "贝尔法斯特"
+    },
+    {
+      "code": "BFS",
+      "label": "贝尔法斯特"
+    },
+    {
+      "code": "BEG",
+      "label": "贝尔格莱德"
+    },
+    {
+      "code": "BEY",
+      "label": "贝鲁特"
+    },
+    {
+      "code": "BOJ",
+      "label": "布尔加斯国际机场"
+    },
+    {
+      "code": "PEE",
+      "label": "彼尔姆"
+    },
+    {
+      "code": "BOH",
+      "label": "伯恩茅斯"
+    },
+    {
+      "code": "BAX",
+      "label": "巴尔瑙尔"
+    },
+    {
+      "code": "ZDN",
+      "label": "布尔诺"
+    },
+    {
+      "code": "EGC",
+      "label": "贝尔热拉克"
+    },
+    {
+      "code": "OPO",
+      "label": "波尔图"
+    },
+    {
+      "code": "BUF",
+      "label": "布法罗"
+    },
+    {
+      "code": "BHY",
+      "label": "北海"
+    },
+    {
+      "code": "BHK",
+      "label": "布哈拉"
+    },
+    {
+      "code": "BFJ",
+      "label": "毕节"
+    },
+    {
+      "code": "BJS",
+      "label": "北京"
+    },
+    {
+      "code": "PKX",
+      "label": "北京大兴"
+    },
+    {
+      "code": "BLR",
+      "label": "班加罗尔"
+    },
+    {
+      "code": "OTP",
+      "label": "布加勒斯特"
+    },
+    {
+      "code": "BAK",
+      "label": "巴库"
+    },
+    {
+      "code": "BER",
+      "label": "柏林"
+    },
+    {
+      "code": "BPL",
+      "label": "博乐"
+    },
+    {
+      "code": "QPP",
+      "label": "柏林"
+    },
+    {
+      "code": "BRI",
+      "label": "巴里"
+    },
+    {
+      "code": "BPN",
+      "label": "塞平甘机场"
+    },
+    {
+      "code": "BER",
+      "label": "柏林"
+    },
+    {
+      "code": "BTK",
+      "label": "布拉茨克"
+    },
+    {
+      "code": "YBR",
+      "label": "布兰登市机场"
+    },
+    {
+      "code": "BLL",
+      "label": "比隆"
+    },
+    {
+      "code": "DPS",
+      "label": "巴厘岛"
+    },
+    {
+      "code": "QRZ",
+      "label": "布雷达火车站"
+    },
+    {
+      "code": "VRA",
+      "label": "胡安瓜尔博特戈梅兹机场"
+    },
+    {
+      "code": "BDS",
+      "label": "布林迪西"
+    },
+    {
+      "code": "XGZ",
+      "label": "布雷根茨"
+    },
+    {
+      "code": "PRG",
+      "label": "布拉格"
+    },
+    {
+      "code": "XYG",
+      "label": "布拉格"
+    },
+    {
+      "code": "LIG",
+      "label": "利摩日"
+    },
+    {
+      "code": "BRE",
+      "label": "不莱梅"
+    },
+    {
+      "code": "BRE",
+      "label": "不莱梅"
+    },
+    {
+      "code": "DHC",
+      "label": "不莱梅中央火车站"
+    },
+    {
+      "code": "PMO",
+      "label": "巴勒莫"
+    },
+    {
+      "code": "BME",
+      "label": "布鲁姆"
+    },
+    {
+      "code": "BNK",
+      "label": "巴利纳机场"
+    },
+    {
+      "code": "BLQ",
+      "label": "博洛尼亚"
+    },
+    {
+      "code": "BGI",
+      "label": "格兰特利亚当斯国际机场"
+    },
+    {
+      "code": "BRU",
+      "label": "布鲁塞尔"
+    },
+    {
+      "code": "ZYR",
+      "label": "布鲁塞尔南站"
+    },
+    {
+      "code": "BRS",
+      "label": "布里斯托尔"
+    },
+    {
+      "code": "BHX",
+      "label": "伯明翰"
+    },
+    {
+      "code": "PTY",
+      "label": "巴拿马城"
+    },
+    {
+      "code": "BNX",
+      "label": "巴尼亚卢卡"
+    },
+    {
+      "code": "BJM",
+      "label": "布琼布拉"
+    },
+    {
+      "code": "PER",
+      "label": "珀斯"
+    },
+    {
+      "code": "PEZ",
+      "label": "奔萨"
+    },
+    {
+      "code": "PSA",
+      "label": "比萨"
+    },
+    {
+      "code": "BIA",
+      "label": "巴斯蒂亚机场"
+    },
+    {
+      "code": "BSL",
+      "label": "巴塞尔"
+    },
+    {
+      "code": "BSD",
+      "label": "保山"
+    },
+    {
+      "code": "FRU",
+      "label": "比什凯克"
+    },
+    {
+      "code": "BUS",
+      "label": "巴统"
+    },
+    {
+      "code": "BSB",
+      "label": "巴西利亚"
+    },
+    {
+      "code": "PVR",
+      "label": "巴亚尔塔港"
+    },
+    {
+      "code": "RLK",
+      "label": "巴彦淖尔"
+    },
+    {
+      "code": "BOI",
+      "label": "博伊西"
+    },
+    {
+      "code": "BZX",
+      "label": "巴中"
+    },
+    {
+      "code": "BZJ",
+      "label": "亳州"
+    },
+    {
+      "code": "BZN",
+      "label": "博兹曼"
+    },
+    {
+      "code": "BPX",
+      "label": "昌都"
+    },
+    {
+      "code": "CGD",
+      "label": "常德"
+    },
+    {
+      "code": "CDE",
+      "label": "承德"
+    },
+    {
+      "code": "CIF",
+      "label": "赤峰"
+    },
+    {
+      "code": "CIH",
+      "label": "长治"
+    },
+    {
+      "code": "CEK",
+      "label": "车里雅宾斯克"
+    },
+    {
+      "code": "CKG",
+      "label": "重庆"
+    },
+    {
+      "code": "NGS",
+      "label": "长崎机场"
+    },
+    {
+      "code": "CQW",
+      "label": "武隆仙女山"
+    },
+    {
+      "code": "OKA",
+      "label": "冲绳"
+    },
+    {
+      "code": "HTA",
+      "label": "赤塔"
+    },
+    {
+      "code": "CWJ",
+      "label": "沧源"
+    },
+    {
+      "code": "CHG",
+      "label": "朝阳机场"
+    },
+    {
+      "code": "HCZ",
+      "label": "郴州"
+    },
+    {
+      "code": "CZX",
+      "label": "常州"
+    },
+    {
+      "code": "JUH",
+      "label": "池州"
+    },
+    {
+      "code": "OIT",
+      "label": "大分"
+    },
+    {
+      "code": "DLA",
+      "label": "杜阿拉"
+    },
+    {
+      "code": "DQA",
+      "label": "大庆"
+    },
+    {
+      "code": "DAR",
+      "label": "达累斯萨拉姆"
+    },
+    {
+      "code": "DXB",
+      "label": "迪拜"
+    },
+    {
+      "code": "KIX",
+      "label": "大阪关西"
+    },
+    {
+      "code": "OSA",
+      "label": "大阪"
+    },
+    {
+      "code": "DUB",
+      "label": "都柏林"
+    },
+    {
+      "code": "DBV",
+      "label": "杜布罗夫尼克"
+    },
+    {
+      "code": "TBS",
+      "label": "第比利斯国际机场"
+    },
+    {
+      "code": "ITM",
+      "label": "大阪伊丹"
+    },
+    {
+      "code": "KTI",
+      "label": "金边"
+    },
+    {
+      "code": "YQU",
+      "label": "大草原城机场"
+    },
+    {
+      "code": "DCY",
+      "label": "稻城"
+    },
+    {
+      "code": "DRW",
+      "label": "达尔文"
+    },
+    {
+      "code": "DNH",
+      "label": "敦煌"
+    },
+    {
+      "code": "TWU",
+      "label": "斗湖"
+    },
+    {
+      "code": "ROV",
+      "label": "顿河畔罗斯托夫"
+    },
+    {
+      "code": "TNG",
+      "label": "丹吉尔机场"
+    },
+    {
+      "code": "DAC",
+      "label": "达卡"
+    },
+    {
+      "code": "DSS",
+      "label": "达喀尔"
+    },
+    {
+      "code": "DKR",
+      "label": "达喀尔"
+    },
+    {
+      "code": "DKR",
+      "label": "达喀尔"
+    },
+    {
+      "code": "TRN",
+      "label": "都灵"
+    },
+    {
+      "code": "DLU",
+      "label": "大理"
+    },
+    {
+      "code": "DEL",
+      "label": "德里"
+    },
+    {
+      "code": "CNI",
+      "label": "大连长海"
+    },
+    {
+      "code": "DLC",
+      "label": "大连"
+    },
+    {
+      "code": "HXD",
+      "label": "海西"
+    },
+    {
+      "code": "TIA",
+      "label": "里那斯国际机场"
+    },
+    {
+      "code": "XIR",
+      "label": "德累斯顿火车站"
+    },
+    {
+      "code": "DRS",
+      "label": "德累斯顿"
+    },
+    {
+      "code": "TRS",
+      "label": "的里雅斯特"
+    },
+    {
+      "code": "DMM",
+      "label": "达曼"
+    },
+    {
+      "code": "DOH",
+      "label": "多哈"
+    },
+    {
+      "code": "TAE",
+      "label": "大邱"
+    },
+    {
+      "code": "DIG",
+      "label": "迪庆"
+    },
+    {
+      "code": "DYU",
+      "label": "杜尚别国际机场"
+    },
+    {
+      "code": "QDU",
+      "label": "杜塞尔多夫中央火车站"
+    },
+    {
+      "code": "DTW",
+      "label": "底特律"
+    },
+    {
+      "code": "DTM",
+      "label": "多特蒙德"
+    },
+    {
+      "code": "DTZ",
+      "label": "多特蒙德中央火车站"
+    },
+    {
+      "code": "DVO",
+      "label": "达沃国际机场"
+    },
+    {
+      "code": "TIV",
+      "label": "蒂瓦特"
+    },
+    {
+      "code": "DZH",
+      "label": "达州"
+    },
+    {
+      "code": "EBB",
+      "label": "Entebbe"
+    },
+    {
+      "code": "DSN",
+      "label": "鄂尔多斯"
+    },
+    {
+      "code": "YDF",
+      "label": "鹿湖地区机场"
+    },
+    {
+      "code": "ERL",
+      "label": "二连浩特"
+    },
+    {
+      "code": "OMS",
+      "label": "鄂木斯克"
+    },
+    {
+      "code": "ENH",
+      "label": "恩施"
+    },
+    {
+      "code": "OSR",
+      "label": "俄斯特拉发"
+    },
+    {
+      "code": "XJV",
+      "label": "俄斯特拉发"
+    },
+    {
+      "code": "EHU",
+      "label": "鄂州"
+    },
+    {
+      "code": "FUE",
+      "label": "富埃特文图拉岛"
+    },
+    {
+      "code": "PHL",
+      "label": "费城"
+    },
+    {
+      "code": "FAI",
+      "label": "费尔班克斯"
+    },
+    {
+      "code": "VOG",
+      "label": "伏尔加格勒"
+    },
+    {
+      "code": "FUK",
+      "label": "福冈"
+    },
+    {
+      "code": "PQC",
+      "label": "富国岛"
+    },
+    {
+      "code": "PHX",
+      "label": "凤凰城"
+    },
+    {
+      "code": "AZA",
+      "label": "凤凰城"
+    },
+    {
+      "code": "PHX",
+      "label": "凤凰城"
+    },
+    {
+      "code": "FAO",
+      "label": "法鲁"
+    },
+    {
+      "code": "FPO",
+      "label": "格兰德巴哈马国际机场"
+    },
+    {
+      "code": "WRO",
+      "label": "弗罗莰瓦夫机场"
+    },
+    {
+      "code": "FNA",
+      "label": "弗里敦"
+    },
+    {
+      "code": "YFC",
+      "label": "弗雷德里克顿机场"
+    },
+    {
+      "code": "OGZ",
+      "label": "弗拉基高加索"
+    },
+    {
+      "code": "FRA",
+      "label": "法兰克福"
+    },
+    {
+      "code": "ZRB",
+      "label": "法兰克福中央火车站"
+    },
+    {
+      "code": "FLR",
+      "label": "佛罗伦萨"
+    },
+    {
+      "code": "VKO",
+      "label": "莫斯科伏努科沃"
+    },
+    {
+      "code": "MOW",
+      "label": "莫斯科"
+    },
+    {
+      "code": "TOY",
+      "label": "富山"
+    },
+    {
+      "code": "PUS",
+      "label": "釜山"
+    },
+    {
+      "code": "FUO",
+      "label": "佛山"
+    },
+    {
+      "code": "FYN",
+      "label": "富蕴"
+    },
+    {
+      "code": "FYJ",
+      "label": "抚远"
+    },
+    {
+      "code": "YQX",
+      "label": "甘德国际机场"
+    },
+    {
+      "code": "HIJ",
+      "label": "广岛"
+    },
+    {
+      "code": "GOT",
+      "label": "哥德堡"
+    },
+    {
+      "code": "BKI",
+      "label": "亚庇"
+    },
+    {
+      "code": "GDL",
+      "label": "瓜达拉哈拉"
+    },
+    {
+      "code": "GOQ",
+      "label": "格尔木"
+    },
+    {
+      "code": "RGK",
+      "label": "戈尔诺-阿尔泰斯克"
+    },
+    {
+      "code": "REC",
+      "label": "累西腓"
+    },
+    {
+      "code": "KCH",
+      "label": "古晋"
+    },
+    {
+      "code": "GRZ",
+      "label": "格拉茨"
+    },
+    {
+      "code": "GRZ",
+      "label": "格拉茨机场"
+    },
+    {
+      "code": "GGZ",
+      "label": "格拉茨"
+    },
+    {
+      "code": "GLT",
+      "label": "格拉德斯通"
+    },
+    {
+      "code": "GDZ",
+      "label": "格连吉克"
+    },
+    {
+      "code": "GMQ",
+      "label": "果洛"
+    },
+    {
+      "code": "GRX",
+      "label": "格拉纳达"
+    },
+    {
+      "code": "GLA",
+      "label": "格拉斯哥"
+    },
+    {
+      "code": "GLA",
+      "label": "格拉斯哥"
+    },
+    {
+      "code": "GLQ",
+      "label": "格拉斯哥皇后街火车站"
+    },
+    {
+      "code": "ZGG",
+      "label": "格拉斯哥中央火车站"
+    },
+    {
+      "code": "GXH",
+      "label": "甘南"
+    },
+    {
+      "code": "CHQ",
+      "label": "扬尼斯·达斯卡洛伊安尼斯国际机场"
+    },
+    {
+      "code": "LGW",
+      "label": "伦敦盖特维克"
+    },
+    {
+      "code": "LON",
+      "label": "伦敦"
+    },
+    {
+      "code": "GYU",
+      "label": "固原"
+    },
+    {
+      "code": "KHH",
+      "label": "高雄(中国)"
+    },
+    {
+      "code": "GYS",
+      "label": "广元"
+    },
+    {
+      "code": "KOW",
+      "label": "赣州黄金"
+    },
+    {
+      "code": "GZG",
+      "label": "甘孜"
+    },
+    {
+      "code": "KOW",
+      "label": "赣州"
+    },
+    {
+      "code": "JRJ",
+      "label": "赣州瑞金"
+    },
+    {
+      "code": "HDY",
+      "label": "合艾国际机场"
+    },
+    {
+      "code": "HIA",
+      "label": "淮安"
+    },
+    {
+      "code": "ZMB",
+      "label": "汉堡中央火车站"
+    },
+    {
+      "code": "MIR",
+      "label": "莫纳斯提尔"
+    },
+    {
+      "code": "KHV",
+      "label": "哈巴罗夫斯克"
+    },
+    {
+      "code": "HBA",
+      "label": "霍巴特"
+    },
+    {
+      "code": "HCJ",
+      "label": "河池"
+    },
+    {
+      "code": "HDG",
+      "label": "邯郸"
+    },
+    {
+      "code": "HYD",
+      "label": "海德拉巴"
+    },
+    {
+      "code": "PHE",
+      "label": "黑德兰港"
+    },
+    {
+      "code": "HEL",
+      "label": "赫尔辛基"
+    },
+    {
+      "code": "HPH",
+      "label": "海防"
+    },
+    {
+      "code": "HKD",
+      "label": "函馆"
+    },
+    {
+      "code": "HJJ",
+      "label": "怀化"
+    },
+    {
+      "code": "HEK",
+      "label": "黑河"
+    },
+    {
+      "code": "ZQN",
+      "label": "皇后镇机场"
+    },
+    {
+      "code": "HJB",
+      "label": "和静"
+    },
+    {
+      "code": "OOL",
+      "label": "黄金海岸"
+    },
+    {
+      "code": "YHZ",
+      "label": "哈利法克斯"
+    },
+    {
+      "code": "HUO",
+      "label": "霍林郭勒"
+    },
+    {
+      "code": "HUN",
+      "label": "花莲"
+    },
+    {
+      "code": "XRY",
+      "label": "赫雷斯"
+    },
+    {
+      "code": "HMI",
+      "label": "哈密"
+    },
+    {
+      "code": "HTI",
+      "label": "汉密尔顿"
+    },
+    {
+      "code": "HAJ",
+      "label": "汉诺威"
+    },
+    {
+      "code": "HAJ",
+      "label": "汉诺威"
+    },
+    {
+      "code": "ZVR",
+      "label": "汉诺威中央火车站"
+    },
+    {
+      "code": "WAW",
+      "label": "华沙"
+    },
+    {
+      "code": "TXN",
+      "label": "黄山"
+    },
+    {
+      "code": "VVO",
+      "label": "符拉迪沃斯托克"
+    },
+    {
+      "code": "YXY",
+      "label": "埃里克尼尔森国际机场"
+    },
+    {
+      "code": "HAV",
+      "label": "哈瓦那"
+    },
+    {
+      "code": "HVB",
+      "label": "赫维湾"
+    },
+    {
+      "code": "ZYH",
+      "label": "海牙中央火车站"
+    },
+    {
+      "code": "HZA",
+      "label": "菏泽"
+    },
+    {
+      "code": "HUZ",
+      "label": "惠州"
+    },
+    {
+      "code": "HZG",
+      "label": "汉中"
+    },
+    {
+      "code": "SGN",
+      "label": "胡志明市"
+    },
+    {
+      "code": "JIC",
+      "label": "金昌"
+    },
+    {
+      "code": "JED",
+      "label": "吉达"
+    },
+    {
+      "code": "TAO",
+      "label": "青岛"
+    },
+    {
+      "code": "CHC",
+      "label": "基督城"
+    },
+    {
+      "code": "CWL",
+      "label": "加的夫"
+    },
+    {
+      "code": "KTT",
+      "label": "基蒂莱"
+    },
+    {
+      "code": "KTM",
+      "label": "特里布万国际机场"
+    },
+    {
+      "code": "JDZ",
+      "label": "景德镇"
+    },
+    {
+      "code": "CCU",
+      "label": "加尔各答"
+    },
+    {
+      "code": "QGY",
+      "label": "杰尔"
+    },
+    {
+      "code": "DJE",
+      "label": "查尔巴"
+    },
+    {
+      "code": "KBP",
+      "label": "基辅"
+    },
+    {
+      "code": "IEV",
+      "label": "基辅"
+    },
+    {
+      "code": "IEV",
+      "label": "基辅"
+    },
+    {
+      "code": "FSZ",
+      "label": "静冈"
+    },
+    {
+      "code": "JGD",
+      "label": "大兴安岭鄂伦春机场"
+    },
+    {
+      "code": "JGS",
+      "label": "井冈山"
+    },
+    {
+      "code": "MAA",
+      "label": "金奈"
+    },
+    {
+      "code": "JIU",
+      "label": "九江"
+    },
+    {
+      "code": "KGL",
+      "label": "基加利"
+    },
+    {
+      "code": "YLW",
+      "label": "基洛纳"
+    },
+    {
+      "code": "KGD",
+      "label": "加里宁格勒"
+    },
+    {
+      "code": "KUL",
+      "label": "吉隆坡"
+    },
+    {
+      "code": "KBV",
+      "label": "甲米"
+    },
+    {
+      "code": "JNU",
+      "label": "朱诺"
+    },
+    {
+      "code": "JNB",
+      "label": "约翰内斯堡"
+    },
+    {
+      "code": "CBG",
+      "label": "剑桥机场"
+    },
+    {
+      "code": "KIN",
+      "label": "诺曼·曼利国际机场"
+    },
+    {
+      "code": "JSJ",
+      "label": "建三江"
+    },
+    {
+      "code": "FIH",
+      "label": "金沙萨"
+    },
+    {
+      "code": "JXA",
+      "label": "鸡西"
+    },
+    {
+      "code": "JGN",
+      "label": "嘉峪关"
+    },
+    {
+      "code": "CJU",
+      "label": "济州岛"
+    },
+    {
+      "code": "JZH",
+      "label": "黄龙机场"
+    },
+    {
+      "code": "KAN",
+      "label": "卡诺"
+    },
+    {
+      "code": "KUO",
+      "label": "库奥皮奥"
+    },
+    {
+      "code": "CAL",
+      "label": "坎贝尔镇"
+    },
+    {
+      "code": "YQB",
+      "label": "魁北克"
+    },
+    {
+      "code": "CNS",
+      "label": "凯恩斯"
+    },
+    {
+      "code": "CFU",
+      "label": "科孚岛"
+    },
+    {
+      "code": "EFL",
+      "label": "凯法利尼亚国际机场"
+    },
+    {
+      "code": "KEF",
+      "label": "雷克雅未克"
+    },
+    {
+      "code": "CFS",
+      "label": "科夫斯港"
+    },
+    {
+      "code": "CUN",
+      "label": "坎昆"
+    },
+    {
+      "code": "CGN",
+      "label": "科隆"
+    },
+    {
+      "code": "CAI",
+      "label": "开罗"
+    },
+    {
+      "code": "QKL",
+      "label": "科隆中央火车站"
+    },
+    {
+      "code": "KGV",
+      "label": "克拉根福"
+    },
+    {
+      "code": "KJH",
+      "label": "凯里"
+    },
+    {
+      "code": "KRK",
+      "label": "克拉科夫"
+    },
+    {
+      "code": "KRY",
+      "label": "克拉玛依"
+    },
+    {
+      "code": "CMB",
+      "label": "科伦坡"
+    },
+    {
+      "code": "YKA",
+      "label": "坎卢普斯机场"
+    },
+    {
+      "code": "KHI",
+      "label": "卡拉奇"
+    },
+    {
+      "code": "KTA",
+      "label": "卡拉萨"
+    },
+    {
+      "code": "KRR",
+      "label": "克拉斯诺达尔"
+    },
+    {
+      "code": "KJA",
+      "label": "克拉斯诺亚尔斯克"
+    },
+    {
+      "code": "FCA",
+      "label": "卡利斯佩尔"
+    },
+    {
+      "code": "TJU",
+      "label": "库利亚布"
+    },
+    {
+      "code": "CAG",
+      "label": "卡利亚里"
+    },
+    {
+      "code": "LBJ",
+      "label": "拉布汉巴焦"
+    },
+    {
+      "code": "YQQ",
+      "label": "科莫克斯机场"
+    },
+    {
+      "code": "KEJ",
+      "label": "克麦罗沃"
+    },
+    {
+      "code": "KOA",
+      "label": "科纳国际机场"
+    },
+    {
+      "code": "AYQ",
+      "label": "艾尔斯岩"
+    },
+    {
+      "code": "CKY",
+      "label": "科纳克里"
+    },
+    {
+      "code": "KJI",
+      "label": "喀纳斯"
+    },
+    {
+      "code": "CPT",
+      "label": "开普敦"
+    },
+    {
+      "code": "CBR",
+      "label": "堪培拉"
+    },
+    {
+      "code": "KTN",
+      "label": "凯奇坎"
+    },
+    {
+      "code": "KZN",
+      "label": "喀山"
+    },
+    {
+      "code": "KGS",
+      "label": "科斯"
+    },
+    {
+      "code": "CMN",
+      "label": "卡萨布兰卡"
+    },
+    {
+      "code": "CZM",
+      "label": "科苏梅尔国际机场"
+    },
+    {
+      "code": "KAO",
+      "label": "库萨莫"
+    },
+    {
+      "code": "MKC",
+      "label": "堪萨斯城"
+    },
+    {
+      "code": "MCI",
+      "label": "堪萨斯城国际机场"
+    },
+    {
+      "code": "MKC",
+      "label": "堪萨斯城"
+    },
+    {
+      "code": "UVF",
+      "label": "卡斯特里"
+    },
+    {
+      "code": "COO",
+      "label": "科托努"
+    },
+    {
+      "code": "CTA",
+      "label": "卡塔尼亚"
+    },
+    {
+      "code": "KUT",
+      "label": "库塔伊西"
+    },
+    {
+      "code": "COK",
+      "label": "库奇"
+    },
+    {
+      "code": "KWI",
+      "label": "科威特城"
+    },
+    {
+      "code": "KAJ",
+      "label": "卡亚尼"
+    },
+    {
+      "code": "CCJ",
+      "label": "科泽科德"
+    },
+    {
+      "code": "LYS",
+      "label": "里昂"
+    },
+    {
+      "code": "LAD",
+      "label": "罗安达"
+    },
+    {
+      "code": "LHE",
+      "label": "拉合尔"
+    },
+    {
+      "code": "LJU",
+      "label": "卢布尔雅那"
+    },
+    {
+      "code": "XIT",
+      "label": "莱比锡中央火车站"
+    },
+    {
+      "code": "JMJ",
+      "label": "澜沧"
+    },
+    {
+      "code": "LNJ",
+      "label": "临沧"
+    },
+    {
+      "code": "LZS",
+      "label": "林茨"
+    },
+    {
+      "code": "RHO",
+      "label": "迪阿格拉斯机场"
+    },
+    {
+      "code": "LTN",
+      "label": "伦敦卢顿"
+    },
+    {
+      "code": "RDM",
+      "label": "雷德蒙德"
+    },
+    {
+      "code": "RNS",
+      "label": "雷恩"
+    },
+    {
+      "code": "KOJ",
+      "label": "鹿儿岛"
+    },
+    {
+      "code": "LFQ",
+      "label": "临汾"
+    },
+    {
+      "code": "GDN",
+      "label": "格但斯克"
+    },
+    {
+      "code": "LIM",
+      "label": "利马"
+    },
+    {
+      "code": "RIX",
+      "label": "里加"
+    },
+    {
+      "code": "LJG",
+      "label": "丽江"
+    },
+    {
+      "code": "REG",
+      "label": "雷焦卡拉布里亚机场"
+    },
+    {
+      "code": "YQR",
+      "label": "里贾纳国际机场"
+    },
+    {
+      "code": "TER",
+      "label": "特尔塞拉岛"
+    },
+    {
+      "code": "LCG",
+      "label": "拉科鲁尼亚机场"
+    },
+    {
+      "code": "XQL",
+      "label": "兰卡斯特"
+    },
+    {
+      "code": "LGK",
+      "label": "兰卡威"
+    },
+    {
+      "code": "RDU",
+      "label": "罗利"
+    },
+    {
+      "code": "LRM",
+      "label": "拉罗马纳国际机场"
+    },
+    {
+      "code": "LTO",
+      "label": "洛雷托国际机场"
+    },
+    {
+      "code": "LFW",
+      "label": "洛美"
+    },
+    {
+      "code": "LOP",
+      "label": "龙目岛"
+    },
+    {
+      "code": "RMI",
+      "label": "里米尼"
+    },
+    {
+      "code": "SUF",
+      "label": "拉梅齐亚泰尔梅"
+    },
+    {
+      "code": "LNL",
+      "label": "陇南"
+    },
+    {
+      "code": "RNO",
+      "label": "里诺"
+    },
+    {
+      "code": "LCA",
+      "label": "拉纳卡"
+    },
+    {
+      "code": "LOS",
+      "label": "拉各斯"
+    },
+    {
+      "code": "LPK",
+      "label": "利佩茨克"
+    },
+    {
+      "code": "LMP",
+      "label": "兰佩杜萨岛机场"
+    },
+    {
+      "code": "LIA",
+      "label": "重庆梁平"
+    },
+    {
+      "code": "LPF",
+      "label": "六盘水"
+    },
+    {
+      "code": "LXA",
+      "label": "拉萨"
+    },
+    {
+      "code": "LLV",
+      "label": "吕梁"
+    },
+    {
+      "code": "LIJ",
+      "label": "丽水"
+    },
+    {
+      "code": "LSG",
+      "label": "乐山"
+    },
+    {
+      "code": "LIS",
+      "label": "里斯本"
+    },
+    {
+      "code": "LUX",
+      "label": "卢森堡"
+    },
+    {
+      "code": "ACE",
+      "label": "兰萨罗特岛机场"
+    },
+    {
+      "code": "RIC",
+      "label": "里士满"
+    },
+    {
+      "code": "LPA",
+      "label": "拉斯帕尔马斯"
+    },
+    {
+      "code": "LST",
+      "label": "朗塞斯顿"
+    },
+    {
+      "code": "LTJ",
+      "label": "巴音郭楞轮台机场"
+    },
+    {
+      "code": "RTM",
+      "label": "鹿特丹"
+    },
+    {
+      "code": "QRH",
+      "label": "鹿特丹中央火车站"
+    },
+    {
+      "code": "DDG",
+      "label": "丹东"
+    },
+    {
+      "code": "LCY",
+      "label": "伦敦城市"
+    },
+    {
+      "code": "LIR",
+      "label": "瓜纳卡斯特机场"
+    },
+    {
+      "code": "RVN",
+      "label": "罗瓦涅米"
+    },
+    {
+      "code": "LPL",
+      "label": "利物浦"
+    },
+    {
+      "code": "LPL",
+      "label": "利物浦"
+    },
+    {
+      "code": "LXC",
+      "label": "利物浦巴士站"
+    },
+    {
+      "code": "LXR",
+      "label": "卢克索"
+    },
+    {
+      "code": "LYA",
+      "label": "洛阳"
+    },
+    {
+      "code": "LYI",
+      "label": "临沂"
+    },
+    {
+      "code": "RUH",
+      "label": "利雅得"
+    },
+    {
+      "code": "LYG",
+      "label": "连云港"
+    },
+    {
+      "code": "RJK",
+      "label": "里耶卡机场"
+    },
+    {
+      "code": "GIG",
+      "label": "里约热内卢"
+    },
+    {
+      "code": "LZH",
+      "label": "柳州"
+    },
+    {
+      "code": "LZG",
+      "label": "阆中"
+    },
+    {
+      "code": "BRF",
+      "label": "利兹"
+    },
+    {
+      "code": "LZY",
+      "label": "林芝米林"
+    },
+    {
+      "code": "MIA",
+      "label": "迈阿密"
+    },
+    {
+      "code": "MAN",
+      "label": "曼彻斯特"
+    },
+    {
+      "code": "QQM",
+      "label": "皮卡迪利火车站"
+    },
+    {
+      "code": "MCT",
+      "label": "马斯喀特"
+    },
+    {
+      "code": "MFR",
+      "label": "梅德福"
+    },
+    {
+      "code": "TNR",
+      "label": "塔那那利佛"
+    },
+    {
+      "code": "MDL",
+      "label": "曼德勒"
+    },
+    {
+      "code": "FNC",
+      "label": "丰沙尔"
+    },
+    {
+      "code": "IOM",
+      "label": "马恩岛"
+    },
+    {
+      "code": "MQL",
+      "label": "米尔杜拉"
+    },
+    {
+      "code": "MMK",
+      "label": "摩尔曼斯克"
+    },
+    {
+      "code": "MJZ",
+      "label": "米尔内"
+    },
+    {
+      "code": "RSW",
+      "label": "西南佛罗里达国际机场"
+    },
+    {
+      "code": "MLA",
+      "label": "马耳他"
+    },
+    {
+      "code": "NGO",
+      "label": "名古屋"
+    },
+    {
+      "code": "OHE",
+      "label": "漠河"
+    },
+    {
+      "code": "MHG",
+      "label": "曼海姆"
+    },
+    {
+      "code": "MCX",
+      "label": "马哈奇卡拉"
+    },
+    {
+      "code": "THQ",
+      "label": "天水"
+    },
+    {
+      "code": "YQM",
+      "label": "大蒙克顿国际机场"
+    },
+    {
+      "code": "MKY",
+      "label": "麦凯"
+    },
+    {
+      "code": "PQQ",
+      "label": "麦夸里港"
+    },
+    {
+      "code": "YMM",
+      "label": "麦克默里堡国际机场"
+    },
+    {
+      "code": "JMK",
+      "label": "米克诺斯岛机场"
+    },
+    {
+      "code": "KNO",
+      "label": "瓜拉纳穆国际机场"
+    },
+    {
+      "code": "MLE",
+      "label": "马累"
+    },
+    {
+      "code": "MID",
+      "label": "曼努埃尔克雷森西奥雷洪国际机场"
+    },
+    {
+      "code": "MRV",
+      "label": "米拉尔耶沃德"
+    },
+    {
+      "code": "MHQ",
+      "label": "玛丽港"
+    },
+    {
+      "code": "AGP",
+      "label": "马拉加"
+    },
+    {
+      "code": "MYY",
+      "label": "米里"
+    },
+    {
+      "code": "MKZ",
+      "label": "马六甲"
+    },
+    {
+      "code": "MLN",
+      "label": "梅利利亚"
+    },
+    {
+      "code": "ROB",
+      "label": "蒙罗维亚"
+    },
+    {
+      "code": "BOM",
+      "label": "孟买"
+    },
+    {
+      "code": "MUC",
+      "label": "慕尼黑"
+    },
+    {
+      "code": "ZMU",
+      "label": "慕尼黑中央火车站"
+    },
+    {
+      "code": "MNL",
+      "label": "马尼拉"
+    },
+    {
+      "code": "RAK",
+      "label": "马拉喀什"
+    },
+    {
+      "code": "MPM",
+      "label": "马普托"
+    },
+    {
+      "code": "LUM",
+      "label": "芒市"
+    },
+    {
+      "code": "DME",
+      "label": "莫斯科多莫杰多沃"
+    },
+    {
+      "code": "MSQ",
+      "label": "明斯克"
+    },
+    {
+      "code": "SVO",
+      "label": "莫斯科谢列梅捷沃"
+    },
+    {
+      "code": "MSO",
+      "label": "米苏拉"
+    },
+    {
+      "code": "ZLO",
+      "label": "曼萨尼约机场"
+    },
+    {
+      "code": "MZT",
+      "label": "拉法尔布埃尔纳将军国际机场"
+    },
+    {
+      "code": "MCZ",
+      "label": "马塞约"
+    },
+    {
+      "code": "ISA",
+      "label": "芒特艾萨"
+    },
+    {
+      "code": "MYR",
+      "label": "默特尔比奇国际机场"
+    },
+    {
+      "code": "YUL",
+      "label": "蒙特利尔"
+    },
+    {
+      "code": "MTY",
+      "label": "蒙特雷"
+    },
+    {
+      "code": "MAH",
+      "label": "梅诺卡岛机场"
+    },
+    {
+      "code": "MXZ",
+      "label": "梅州"
+    },
+    {
+      "code": "MEX",
+      "label": "墨西哥城"
+    },
+    {
+      "code": "SOU",
+      "label": "南安普敦"
+    },
+    {
+      "code": "LPT",
+      "label": "南邦"
+    },
+    {
+      "code": "NYT",
+      "label": "内比都"
+    },
+    {
+      "code": "NAP",
+      "label": "那不勒斯"
+    },
+    {
+      "code": "NAO",
+      "label": "南充"
+    },
+    {
+      "code": "NAN",
+      "label": "楠迪国际机场"
+    },
+    {
+      "code": "EMA",
+      "label": "诺丁汉"
+    },
+    {
+      "code": "NDJ",
+      "label": "恩贾梅纳"
+    },
+    {
+      "code": "NYM",
+      "label": "纳德姆"
+    },
+    {
+      "code": "RAI",
+      "label": "普拉亚"
+    },
+    {
+      "code": "OXF",
+      "label": "牛津"
+    },
+    {
+      "code": "NQY",
+      "label": "纽基"
+    },
+    {
+      "code": "NTL",
+      "label": "威廉顿机场"
+    },
+    {
+      "code": "NCL",
+      "label": "纽卡斯尔"
+    },
+    {
+      "code": "NLH",
+      "label": "宁蒗"
+    },
+    {
+      "code": "NBO",
+      "label": "内罗毕"
+    },
+    {
+      "code": "NUE",
+      "label": "纽伦堡"
+    },
+    {
+      "code": "ZAQ",
+      "label": "纽伦堡中央火车站"
+    },
+    {
+      "code": "NWI",
+      "label": "诺里奇"
+    },
+    {
+      "code": "NSK",
+      "label": "诺里尔斯克"
+    },
+    {
+      "code": "NMA",
+      "label": "纳曼干"
+    },
+    {
+      "code": "YCD",
+      "label": "纳奈莫机场"
+    },
+    {
+      "code": "NCE",
+      "label": "尼斯"
+    },
+    {
+      "code": "NTE",
+      "label": "南特"
+    },
+    {
+      "code": "NTG",
+      "label": "南通"
+    },
+    {
+      "code": "ACK",
+      "label": "楠塔基特岛"
+    },
+    {
+      "code": "NUX",
+      "label": "诺维乌仍果"
+    },
+    {
+      "code": "NVI",
+      "label": "纳沃伊"
+    },
+    {
+      "code": "NNY",
+      "label": "南阳"
+    },
+    {
+      "code": "PAD",
+      "label": "帕德博恩"
+    },
+    {
+      "code": "YYF",
+      "label": "彭蒂克顿"
+    },
+    {
+      "code": "SYM",
+      "label": "普洱"
+    },
+    {
+      "code": "TMP",
+      "label": "坦佩雷"
+    },
+    {
+      "code": "PUW",
+      "label": "普尔曼"
+    },
+    {
+      "code": "PMI",
+      "label": "帕尔马马洛卡"
+    },
+    {
+      "code": "PUY",
+      "label": "普拉"
+    },
+    {
+      "code": "XPT",
+      "label": "普雷斯顿"
+    },
+    {
+      "code": "POP",
+      "label": "格雷戈里奥卢佩龙国际机场"
+    },
+    {
+      "code": "PVK",
+      "label": "阿克提奥国家机场"
+    },
+    {
+      "code": "PNA",
+      "label": "潘普洛纳机场"
+    },
+    {
+      "code": "PSC",
+      "label": "帕斯科"
+    },
+    {
+      "code": "PSR",
+      "label": "佩斯卡拉"
+    },
+    {
+      "code": "PUJ",
+      "label": "蓬塔卡纳"
+    },
+    {
+      "code": "PNL",
+      "label": "潘泰莱里亚岛机场"
+    },
+    {
+      "code": "FOR",
+      "label": "福塔莱萨"
+    },
+    {
+      "code": "KOK",
+      "label": "科科拉"
+    },
+    {
+      "code": "PIT",
+      "label": "匹兹堡"
+    },
+    {
+      "code": "PZI",
+      "label": "攀枝花"
+    },
+    {
+      "code": "HZH",
+      "label": "黔东南"
+    },
+    {
+      "code": "LLB",
+      "label": "荔波机场"
+    },
+    {
+      "code": "JBK",
+      "label": "奇台"
+    },
+    {
+      "code": "JIQ",
+      "label": "黔江"
+    },
+    {
+      "code": "CEI",
+      "label": "清莱"
+    },
+    {
+      "code": "TJM",
+      "label": "秋明"
+    },
+    {
+      "code": "CIT",
+      "label": "奇姆肯特"
+    },
+    {
+      "code": "NDG",
+      "label": "齐齐哈尔"
+    },
+    {
+      "code": "XIC",
+      "label": "西昌"
+    },
+    {
+      "code": "AXT",
+      "label": "秋田机场"
+    },
+    {
+      "code": "CJJ",
+      "label": "清州"
+    },
+    {
+      "code": "JUZ",
+      "label": "衢州"
+    },
+    {
+      "code": "YXS",
+      "label": "乔治王子城机场"
+    },
+    {
+      "code": "PDL",
+      "label": "蓬塔德尔加达"
+    },
+    {
+      "code": "ROK",
+      "label": "罗克汉普顿"
+    },
+    {
+      "code": "RKZ",
+      "label": "日喀则"
+    },
+    {
+      "code": "GOA",
+      "label": "热那亚"
+    },
+    {
+      "code": "RQA",
+      "label": "楼兰机场"
+    },
+    {
+      "code": "YIA",
+      "label": "日惹国际机场"
+    },
+    {
+      "code": "RIZ",
+      "label": "日照"
+    },
+    {
+      "code": "SSA",
+      "label": "萨尔瓦多"
+    },
+    {
+      "code": "SEZ",
+      "label": "马埃岛"
+    },
+    {
+      "code": "SNA",
+      "label": "圣安娜"
+    },
+    {
+      "code": "SAW",
+      "label": "伊斯坦布尔"
+    },
+    {
+      "code": "IST",
+      "label": "伊斯坦布尔"
+    },
+    {
+      "code": "GEG",
+      "label": "斯波坎"
+    },
+    {
+      "code": "SPN",
+      "label": "塞班"
+    },
+    {
+      "code": "SRG",
+      "label": "艾哈迈德亚尼国际机场"
+    },
+    {
+      "code": "SAO",
+      "label": "圣保罗"
+    },
+    {
+      "code": "VCP",
+      "label": "圣保罗国际"
+    },
+    {
+      "code": "GRU",
+      "label": "圣保罗瓜鲁尔霍斯"
+    },
+    {
+      "code": "QSZ",
+      "label": "莎车"
+    },
+    {
+      "code": "STI",
+      "label": "圣地亚哥（多米尼加共和国）"
+    },
+    {
+      "code": "AOR",
+      "label": "亚罗士打"
+    },
+    {
+      "code": "YQT",
+      "label": "桑德贝国际机场"
+    },
+    {
+      "code": "ARN",
+      "label": "斯德哥尔摩阿兰达"
+    },
+    {
+      "code": "STO",
+      "label": "斯德哥尔摩"
+    },
+    {
+      "code": "BMA",
+      "label": "斯德哥尔摩"
+    },
+    {
+      "code": "SDK",
+      "label": "山打根"
+    },
+    {
+      "code": "LSI",
+      "label": "设得兰群岛"
+    },
+    {
+      "code": "TMS",
+      "label": "圣多美"
+    },
+    {
+      "code": "SCL",
+      "label": "圣地亚哥"
+    },
+    {
+      "code": "SCQ",
+      "label": "圣地亚哥德孔波斯特拉"
+    },
+    {
+      "code": "SCN",
+      "label": "萨尔布吕肯"
+    },
+    {
+      "code": "QFZ",
+      "label": "萨尔布吕肯中央火车站"
+    },
+    {
+      "code": "SZG",
+      "label": "萨尔茨堡"
+    },
+    {
+      "code": "ZSB",
+      "label": "萨尔茨堡"
+    },
+    {
+      "code": "SID",
+      "label": "萨尔岛"
+    },
+    {
+      "code": "SLY",
+      "label": "沙尔哈德"
+    },
+    {
+      "code": "POA",
+      "label": "阿雷格里港"
+    },
+    {
+      "code": "GMP",
+      "label": "首尔金浦"
+    },
+    {
+      "code": "SEL",
+      "label": "首尔"
+    },
+    {
+      "code": "ICN",
+      "label": "首尔仁川"
+    },
+    {
+      "code": "KUA",
+      "label": "关丹"
+    },
+    {
+      "code": "HSF",
+      "label": "绥芬河"
+    },
+    {
+      "code": "SOF",
+      "label": "索非亚"
+    },
+    {
+      "code": "PXO",
+      "label": "圣港"
+    },
+    {
+      "code": "ZAG",
+      "label": "萨格勒布"
+    },
+    {
+      "code": "SJU",
+      "label": "圣胡安"
+    },
+    {
+      "code": "SQD",
+      "label": "上饶"
+    },
+    {
+      "code": "HSC",
+      "label": "韶关"
+    },
+    {
+      "code": "SJO",
+      "label": "胡安圣玛利亚国际机场"
+    },
+    {
+      "code": "SHF",
+      "label": "石河子"
+    },
+    {
+      "code": "SNU",
+      "label": "阿贝尔桑塔马里亚机场"
+    },
+    {
+      "code": "SMF",
+      "label": "萨克拉门托"
+    },
+    {
+      "code": "SKP",
+      "label": "斯科普里"
+    },
+    {
+      "code": "THS",
+      "label": "素可泰"
+    },
+    {
+      "code": "BWN",
+      "label": "斯里巴加湾市"
+    },
+    {
+      "code": "SJJ",
+      "label": "萨拉热窝"
+    },
+    {
+      "code": "ZRH",
+      "label": "苏黎世"
+    },
+    {
+      "code": "STL",
+      "label": "圣路易斯"
+    },
+    {
+      "code": "USM",
+      "label": "苏梅岛"
+    },
+    {
+      "code": "SKD",
+      "label": "撒马尔罕"
+    },
+    {
+      "code": "KUF",
+      "label": "萨马拉"
+    },
+    {
+      "code": "JHB",
+      "label": "新山"
+    },
+    {
+      "code": "HPG",
+      "label": "神农架"
+    },
+    {
+      "code": "LGZ",
+      "label": "山南"
+    },
+    {
+      "code": "YZR",
+      "label": "萨尼亚"
+    },
+    {
+      "code": "VXE",
+      "label": "圣维森特岛"
+    },
+    {
+      "code": "SPU",
+      "label": "斯普利特"
+    },
+    {
+      "code": "AER",
+      "label": "索契"
+    },
+    {
+      "code": "SHS",
+      "label": "荆州"
+    },
+    {
+      "code": "XYI",
+      "label": "三沙"
+    },
+    {
+      "code": "SUB",
+      "label": "朱安达国际机场"
+    },
+    {
+      "code": "YXE",
+      "label": "萨斯卡通"
+    },
+    {
+      "code": "SKG",
+      "label": "塞萨洛尼基"
+    },
+    {
+      "code": "EAS",
+      "label": "圣塞瓦斯蒂安"
+    },
+    {
+      "code": "STN",
+      "label": "伦敦斯坦德"
+    },
+    {
+      "code": "SDR",
+      "label": "桑坦德"
+    },
+    {
+      "code": "STW",
+      "label": "斯塔夫罗波尔"
+    },
+    {
+      "code": "STR",
+      "label": "斯图加特"
+    },
+    {
+      "code": "ZWS",
+      "label": "斯图加特中央火车站"
+    },
+    {
+      "code": "SXB",
+      "label": "斯特拉斯堡"
+    },
+    {
+      "code": "CEB",
+      "label": "宿务"
+    },
+    {
+      "code": "SVQ",
+      "label": "塞维利亚"
+    },
+    {
+      "code": "WGN",
+      "label": "邵阳"
+    },
+    {
+      "code": "YSQ",
+      "label": "松原查干湖"
+    },
+    {
+      "code": "YXJ",
+      "label": "圣约翰堡机场"
+    },
+    {
+      "code": "YYT",
+      "label": "圣约翰斯"
+    },
+    {
+      "code": "ANU",
+      "label": "维尔伯德国际机场"
+    },
+    {
+      "code": "TNH",
+      "label": "通化"
+    },
+    {
+      "code": "TDX",
+      "label": "桐艾府"
+    },
+    {
+      "code": "TSA",
+      "label": "台北松山"
+    },
+    {
+      "code": "TPE",
+      "label": "台北(中国)"
+    },
+    {
+      "code": "TCG",
+      "label": "塔城"
+    },
+    {
+      "code": "TCZ",
+      "label": "腾冲"
+    },
+    {
+      "code": "TKU",
+      "label": "图尔库"
+    },
+    {
+      "code": "KEM",
+      "label": "凯米"
+    },
+    {
+      "code": "CTU",
+      "label": "成都"
+    },
+    {
+      "code": "TFU",
+      "label": "成都天府"
+    },
+    {
+      "code": "TIJ",
+      "label": "蒂华纳"
+    },
+    {
+      "code": "CNF",
+      "label": "贝洛奥里藏特"
+    },
+    {
+      "code": "TLL",
+      "label": "塔林"
+    },
+    {
+      "code": "TGO",
+      "label": "通辽"
+    },
+    {
+      "code": "TZX",
+      "label": "特拉布宗"
+    },
+    {
+      "code": "TLQ",
+      "label": "吐鲁番"
+    },
+    {
+      "code": "TPS",
+      "label": "比尔吉机场"
+    },
+    {
+      "code": "YXT",
+      "label": "特勒斯"
+    },
+    {
+      "code": "TRV",
+      "label": "提鲁瓦南萨普拉姆"
+    },
+    {
+      "code": "TOF",
+      "label": "托木斯克"
+    },
+    {
+      "code": "TWC",
+      "label": "图木舒克"
+    },
+    {
+      "code": "TFN",
+      "label": "特内里费北部机场"
+    },
+    {
+      "code": "TCI",
+      "label": "特内里费岛"
+    },
+    {
+      "code": "TFS",
+      "label": "特内里费南部机场"
+    },
+    {
+      "code": "TUN",
+      "label": "迦太基国际机场"
+    },
+    {
+      "code": "TAS",
+      "label": "塔什干"
+    },
+    {
+      "code": "TSV",
+      "label": "汤斯维尔机场"
+    },
+    {
+      "code": "HNL",
+      "label": "檀香山"
+    },
+    {
+      "code": "RMQ",
+      "label": "台中(中国)"
+    },
+    {
+      "code": "HYN",
+      "label": "台州"
+    },
+    {
+      "code": "OAK",
+      "label": "奥克兰(美国)"
+    },
+    {
+      "code": "DTU",
+      "label": "五大连池"
+    },
+    {
+      "code": "YYJ",
+      "label": "维多利亚"
+    },
+    {
+      "code": "BEL",
+      "label": "贝伦"
+    },
+    {
+      "code": "VNO",
+      "label": "维尔纽斯"
+    },
+    {
+      "code": "UFA",
+      "label": "乌法"
+    },
+    {
+      "code": "VGO",
+      "label": "维戈机场"
+    },
+    {
+      "code": "WEH",
+      "label": "威海"
+    },
+    {
+      "code": "WHA",
+      "label": "芜湖"
+    },
+    {
+      "code": "UPG",
+      "label": "苏丹哈桑丁国际机场"
+    },
+    {
+      "code": "BDO",
+      "label": "万隆国际机场"
+    },
+    {
+      "code": "ULN",
+      "label": "乌兰巴托"
+    },
+    {
+      "code": "UCB",
+      "label": "乌兰察布"
+    },
+    {
+      "code": "UUD",
+      "label": "乌兰乌德"
+    },
+    {
+      "code": "OUA",
+      "label": "瓦加杜古"
+    },
+    {
+      "code": "HLH",
+      "label": "乌兰浩特"
+    },
+    {
+      "code": "VRN",
+      "label": "维罗纳"
+    },
+    {
+      "code": "VOZ",
+      "label": "沃罗涅什"
+    },
+    {
+      "code": "CUR",
+      "label": "哈托国际机场"
+    },
+    {
+      "code": "VLC",
+      "label": "瓦伦西亚"
+    },
+    {
+      "code": "VCE",
+      "label": "威尼斯"
+    },
+    {
+      "code": "VAA",
+      "label": "瓦萨"
+    },
+    {
+      "code": "WNH",
+      "label": "文山砚山机场"
+    },
+    {
+      "code": "HUX",
+      "label": "瓦图尔科国际机场"
+    },
+    {
+      "code": "UTP",
+      "label": "芭提雅"
+    },
+    {
+      "code": "PPP",
+      "label": "普罗瑟派恩"
+    },
+    {
+      "code": "WSK",
+      "label": "重庆巫山"
+    },
+    {
+      "code": "WUX",
+      "label": "无锡"
+    },
+    {
+      "code": "MDC",
+      "label": "萨姆拉图兰吉机场"
+    },
+    {
+      "code": "XWC",
+      "label": "维也纳"
+    },
+    {
+      "code": "WUZ",
+      "label": "梧州"
+    },
+    {
+      "code": "WXN",
+      "label": "万州"
+    },
+    {
+      "code": "MSY",
+      "label": "新奥尔良"
+    },
+    {
+      "code": "KMJ",
+      "label": "阿苏熊本机场"
+    },
+    {
+      "code": "AKJ",
+      "label": "旭川"
+    },
+    {
+      "code": "SIP",
+      "label": "辛菲罗波尔"
+    },
+    {
+      "code": "HKG",
+      "label": "香港(中国)"
+    },
+    {
+      "code": "KOS",
+      "label": "西哈努克城"
+    },
+    {
+      "code": "SIN",
+      "label": "新加坡"
+    },
+    {
+      "code": "NBC",
+      "label": "下卡姆斯克"
+    },
+    {
+      "code": "NOZ",
+      "label": "新库兹涅茨克"
+    },
+    {
+      "code": "JTR",
+      "label": "圣托里尼机场"
+    },
+    {
+      "code": "XIL",
+      "label": "锡林浩特"
+    },
+    {
+      "code": "YYG",
+      "label": "夏洛特敦"
+    },
+    {
+      "code": "CCS",
+      "label": "加拉加斯"
+    },
+    {
+      "code": "YQY",
+      "label": "贾·道格拉斯·麦柯迪悉尼机场"
+    },
+    {
+      "code": "GOJ",
+      "label": "下诺夫哥罗德"
+    },
+    {
+      "code": "KMQ",
+      "label": "小松"
+    },
+    {
+      "code": "JHG",
+      "label": "西双版纳"
+    },
+    {
+      "code": "HOU",
+      "label": "休斯顿"
+    },
+    {
+      "code": "IAH",
+      "label": "休斯顿"
+    },
+    {
+      "code": "HOU",
+      "label": "休斯顿"
+    },
+    {
+      "code": "XNT",
+      "label": "邢台"
+    },
+    {
+      "code": "SDJ",
+      "label": "仙台"
+    },
+    {
+      "code": "NJC",
+      "label": "下瓦尔托夫斯克"
+    },
+    {
+      "code": "UBN",
+      "label": "乌兰巴托"
+    },
+    {
+      "code": "DXJ",
+      "label": "湘西"
+    },
+    {
+      "code": "KIJ",
+      "label": "新泻"
+    },
+    {
+      "code": "OVB",
+      "label": "新西伯利亚"
+    },
+    {
+      "code": "XFN",
+      "label": "襄阳"
+    },
+    {
+      "code": "XAI",
+      "label": "信阳"
+    },
+    {
+      "code": "NLT",
+      "label": "新源"
+    },
+    {
+      "code": "ACX",
+      "label": "兴义"
+    },
+    {
+      "code": "WUT",
+      "label": "忻州"
+    },
+    {
+      "code": "YBP",
+      "label": "宜宾"
+    },
+    {
+      "code": "YIC",
+      "label": "宜春"
+    },
+    {
+      "code": "YNZ",
+      "label": "盐城"
+    },
+    {
+      "code": "LDS",
+      "label": "伊春"
+    },
+    {
+      "code": "YCU",
+      "label": "运城"
+    },
+    {
+      "code": "ADD",
+      "label": "亚的斯亚贝巴"
+    },
+    {
+      "code": "JOE",
+      "label": "约恩苏"
+    },
+    {
+      "code": "INV",
+      "label": "因弗内斯"
+    },
+    {
+      "code": "JYV",
+      "label": "于伐斯居拉"
+    },
+    {
+      "code": "RGN",
+      "label": "仰光"
+    },
+    {
+      "code": "MCY",
+      "label": "阳光海岸"
+    },
+    {
+      "code": "YNJ",
+      "label": "延吉"
+    },
+    {
+      "code": "EUG",
+      "label": "尤金"
+    },
+    {
+      "code": "CGK",
+      "label": "雅加达"
+    },
+    {
+      "code": "JKT",
+      "label": "雅加达"
+    },
+    {
+      "code": "HLP",
+      "label": "雅加达"
+    },
+    {
+      "code": "IAA",
+      "label": "伊加尔卡"
+    },
+    {
+      "code": "YKM",
+      "label": "亚基马"
+    },
+    {
+      "code": "YKS",
+      "label": "雅库茨克"
+    },
+    {
+      "code": "QQY",
+      "label": "约克火车站"
+    },
+    {
+      "code": "SVX",
+      "label": "叶卡捷琳堡"
+    },
+    {
+      "code": "YLX",
+      "label": "玉林"
+    },
+    {
+      "code": "HER",
+      "label": "伊拉克利翁"
+    },
+    {
+      "code": "YZF",
+      "label": "耶洛奈夫机场"
+    },
+    {
+      "code": "YIN",
+      "label": "伊犁伊宁"
+    },
+    {
+      "code": "UME",
+      "label": "于默奥"
+    },
+    {
+      "code": "YUM",
+      "label": "尤马"
+    },
+    {
+      "code": "YUS",
+      "label": "玉树"
+    },
+    {
+      "code": "INN",
+      "label": "因斯布鲁克"
+    },
+    {
+      "code": "INN",
+      "label": "因斯布鲁克机场"
+    },
+    {
+      "code": "IOB",
+      "label": "因斯布鲁克"
+    },
+    {
+      "code": "ISB",
+      "label": "贝娜齐尔·布托国际机场"
+    },
+    {
+      "code": "IST",
+      "label": "伊斯坦布尔"
+    },
+    {
+      "code": "YTW",
+      "label": "于田"
+    },
+    {
+      "code": "ZIH",
+      "label": "印坦巴国际机场"
+    },
+    {
+      "code": "ATL",
+      "label": "亚特兰大"
+    },
+    {
+      "code": "YIW",
+      "label": "义乌机场"
+    },
+    {
+      "code": "NSI",
+      "label": "雅温得"
+    },
+    {
+      "code": "IVL",
+      "label": "伊瓦洛"
+    },
+    {
+      "code": "IBZ",
+      "label": "伊维萨岛机场"
+    },
+    {
+      "code": "YYA",
+      "label": "岳阳"
+    },
+    {
+      "code": "YTY",
+      "label": "扬州"
+    },
+    {
+      "code": "LLF",
+      "label": "永州"
+    },
+    {
+      "code": "ADB",
+      "label": "阿德楠曼德列斯机场"
+    },
+    {
+      "code": "ZAD",
+      "label": "扎达尔"
+    },
+    {
+      "code": "ZHA",
+      "label": "湛江"
+    },
+    {
+      "code": "DYG",
+      "label": "张家界"
+    },
+    {
+      "code": "ZTH",
+      "label": "扎金索斯国际机场"
+    },
+    {
+      "code": "PSP",
+      "label": "棕榈泉国际机场"
+    },
+    {
+      "code": "NZL",
+      "label": "成吉思汗机场"
+    },
+    {
+      "code": "HSN",
+      "label": "舟山"
+    },
+    {
+      "code": "ZFL",
+      "label": "昭苏"
+    },
+    {
+      "code": "ZAT",
+      "label": "昭通"
+    },
+    {
+      "code": "ZHY",
+      "label": "中卫沙坡头"
+    },
+    {
+      "code": "JER",
+      "label": "泽西"
+    },
+    {
+      "code": "YZY",
+      "label": "张掖"
+    },
+    {
+      "code": "WMT",
+      "label": "遵义茅台"
+    },
+    {
+      "code": "ZYI",
+      "label": "遵义"
+    },
+    {
+      "code": "ZYI",
+      "label": "遵义新舟"
+    }
+  ],
+  "options": [
+    [
+      "北京首都",
+      "机场",
+      "北京首都机场"
+    ],
+    [
+      "海口",
+      "海口"
+    ],
+    [
+      "上海虹桥",
+      "机场",
+      "上海虹桥机场"
+    ],
+    [
+      "深圳",
+      "深圳"
+    ],
+    [
+      "广州",
+      "广州"
+    ],
+    [
+      "长沙",
+      "长沙"
+    ],
+    [
+      "三亚",
+      "三亚"
+    ],
+    [
+      "杭州",
+      "杭州"
+    ],
+    [
+      "成都天府",
+      "机场",
+      "成都天府机场"
+    ],
+    [
+      "西安",
+      "西安"
+    ],
+    [
+      "重庆江北",
+      "机场",
+      "重庆江北机场"
+    ],
+    [
+      "贵阳",
+      "贵阳"
+    ],
+    [
+      "武汉",
+      "武汉"
+    ],
+    [
+      "郑州",
+      "郑州"
+    ],
+    [
+      "南京",
+      "南京"
+    ],
+    [
+      "A"
+    ],
+    [
+      "B"
+    ],
+    [
+      "C"
+    ],
+    [
+      "D"
+    ],
+    [
+      "E"
+    ],
+    [
+      "F"
+    ],
+    [
+      "G"
+    ],
+    [
+      "H"
+    ],
+    [
+      "J"
+    ],
+    [
+      "K"
+    ],
+    [
+      "L"
+    ],
+    [
+      "M"
+    ],
+    [
+      "N"
+    ],
+    [
+      "P"
+    ],
+    [
+      "Q"
+    ],
+    [
+      "R"
+    ],
+    [
+      "S"
+    ],
+    [
+      "T"
+    ],
+    [
+      "W"
+    ],
+    [
+      "X"
+    ],
+    [
+      "Y"
+    ],
+    [
+      "Z"
+    ],
+    [
+      "阿坝",
+      "红原机场",
+      "阿坝红原机场"
+    ],
+    [
+      "阿尔山",
+      "伊尔施机场",
+      "阿尔山伊尔施机场"
+    ],
+    [
+      "阿克苏",
+      "红旗坡机场",
+      "阿克苏红旗坡机场"
+    ],
+    [
+      "阿拉尔",
+      "塔里木机场",
+      "阿拉尔塔里木机场"
+    ],
+    [
+      "阿拉善右旗",
+      "巴丹吉林机场",
+      "阿拉善右旗巴丹吉林机场"
+    ],
+    [
+      "阿拉善左旗",
+      "巴彦浩特机场",
+      "阿拉善左旗巴彦浩特机场"
+    ],
+    [
+      "阿勒泰",
+      "雪都机场",
+      "阿勒泰雪都机场"
+    ],
+    [
+      "阿里",
+      "昆莎机场",
+      "阿里昆莎机场"
+    ],
+    [
+      "安康",
+      "富强机场",
+      "安康富强机场"
+    ],
+    [
+      "安庆",
+      "天柱山机场",
+      "安庆天柱山机场"
+    ],
+    [
+      "鞍山",
+      "腾鳌机场",
+      "鞍山腾鳌机场"
+    ],
+    [
+      "安顺",
+      "黄果树机场",
+      "安顺黄果树机场"
+    ],
+    [
+      "安阳",
+      "红旗渠机场",
+      "安阳红旗渠机场"
+    ],
+    [
+      "巴彦淖尔",
+      "天吉泰机场",
+      "巴彦淖尔天吉泰机场"
+    ],
+    [
+      "巴中",
+      "恩阳机场",
+      "巴中恩阳机场"
+    ],
+    [
+      "白城",
+      "长安机场",
+      "白城长安机场"
+    ],
+    [
+      "百色",
+      "巴马机场",
+      "百色巴马机场"
+    ],
+    [
+      "白山",
+      "长白山机场",
+      "白山长白山机场"
+    ],
+    [
+      "保山",
+      "保山机场",
+      "保山保山机场"
+    ],
+    [
+      "包头",
+      "包头东河机场",
+      "包头包头东河机场"
+    ],
+    [
+      "北海",
+      "福成机场",
+      "北海福成机场"
+    ],
+    [
+      "北京大兴",
+      "机场",
+      "北京大兴机场"
+    ],
+    [
+      "北京首都",
+      "机场",
+      "北京首都机场"
+    ],
+    [
+      "蚌埠",
+      "滕湖机场",
+      "蚌埠滕湖机场"
+    ],
+    [
+      "毕节",
+      "飞雄机场",
+      "毕节飞雄机场"
+    ],
+    [
+      "博乐",
+      "阿拉山口机场",
+      "博乐阿拉山口机场"
+    ],
+    [
+      "亳州",
+      "亳州机场",
+      "亳州亳州机场"
+    ],
+    [
+      "布尔津",
+      "喀纳斯机场",
+      "布尔津喀纳斯机场"
+    ],
+    [
+      "沧源",
+      "佤山机场",
+      "沧源佤山机场"
+    ],
+    [
+      "长春",
+      "龙嘉国际机场",
+      "长春龙嘉国际机场"
+    ],
+    [
+      "常德",
+      "桃花源机场",
+      "常德桃花源机场"
+    ],
+    [
+      "昌都",
+      "邦达机场",
+      "昌都邦达机场"
+    ],
+    [
+      "长沙",
+      "黄花机场",
+      "长沙黄花机场"
+    ],
+    [
+      "长治",
+      "王村机场",
+      "长治王村机场"
+    ],
+    [
+      "常州",
+      "奔牛机场",
+      "常州奔牛机场"
+    ],
+    [
+      "朝阳",
+      "朝阳机场",
+      "朝阳朝阳机场"
+    ],
+    [
+      "郴州",
+      "北湖机场",
+      "郴州北湖机场"
+    ],
+    [
+      "承德",
+      "普宁机场",
+      "承德普宁机场"
+    ],
+    [
+      "成都双流",
+      "机场",
+      "成都双流机场"
+    ],
+    [
+      "成都天府",
+      "机场",
+      "成都天府机场"
+    ],
+    [
+      "赤峰",
+      "玉龙机场",
+      "赤峰玉龙机场"
+    ],
+    [
+      "池州",
+      "九华山机场",
+      "池州九华山机场"
+    ],
+    [
+      "重庆江北",
+      "机场",
+      "重庆江北机场"
+    ],
+    [
+      "重庆梁平",
+      "机场",
+      "重庆梁平机场"
+    ],
+    [
+      "重庆巫山",
+      "机场",
+      "重庆巫山机场"
+    ],
+    [
+      "大理",
+      "凤仪机场",
+      "大理凤仪机场"
+    ],
+    [
+      "大连长海",
+      "机场",
+      "大连长海机场"
+    ],
+    [
+      "大连周水子",
+      "机场",
+      "大连周水子机场"
+    ],
+    [
+      "大庆",
+      "萨尔图机场",
+      "大庆萨尔图机场"
+    ],
+    [
+      "大同",
+      "云冈机场",
+      "大同云冈机场"
+    ],
+    [
+      "达州",
+      "金垭机场",
+      "达州金垭机场"
+    ],
+    [
+      "丹东",
+      "浪头机场",
+      "丹东浪头机场"
+    ],
+    [
+      "稻城",
+      "亚丁机场",
+      "稻城亚丁机场"
+    ],
+    [
+      "迪庆",
+      "香格里拉机场",
+      "迪庆香格里拉机场"
+    ],
+    [
+      "东营",
+      "胜利机场",
+      "东营胜利机场"
+    ],
+    [
+      "敦煌",
+      "莫高国际机场",
+      "敦煌莫高国际机场"
+    ],
+    [
+      "鄂尔多斯",
+      "伊金霍洛机场",
+      "鄂尔多斯伊金霍洛机场"
+    ],
+    [
+      "鄂州",
+      "花湖机场",
+      "鄂州花湖机场"
+    ],
+    [
+      "恩施",
+      "许家坪机场",
+      "恩施许家坪机场"
+    ],
+    [
+      "二连浩特",
+      "赛乌苏国际机场",
+      "二连浩特赛乌苏国际机场"
+    ],
+    [
+      "佛山",
+      "沙堤机场",
+      "佛山沙堤机场"
+    ],
+    [
+      "阜阳",
+      "阜阳机场",
+      "阜阳阜阳机场"
+    ],
+    [
+      "抚远",
+      "东极机场",
+      "抚远东极机场"
+    ],
+    [
+      "富蕴",
+      "可可托海机场",
+      "富蕴可可托海机场"
+    ],
+    [
+      "福州",
+      "长乐国际机场",
+      "福州长乐国际机场"
+    ],
+    [
+      "甘南",
+      "夏河机场",
+      "甘南夏河机场"
+    ],
+    [
+      "赣州黄金",
+      "机场",
+      "赣州黄金机场"
+    ],
+    [
+      "赣州瑞金",
+      "机场",
+      "赣州瑞金机场"
+    ],
+    [
+      "甘孜",
+      "格萨尔机场",
+      "甘孜格萨尔机场"
+    ],
+    [
+      "格尔木",
+      "格尔木机场",
+      "格尔木格尔木机场"
+    ],
+    [
+      "固原",
+      "六盘山机场",
+      "固原六盘山机场"
+    ],
+    [
+      "广元",
+      "盘龙机场",
+      "广元盘龙机场"
+    ],
+    [
+      "广州",
+      "白云国际机场",
+      "广州白云国际机场"
+    ],
+    [
+      "桂林",
+      "两江国际机场",
+      "桂林两江国际机场"
+    ],
+    [
+      "贵阳",
+      "龙洞堡国际机场",
+      "贵阳龙洞堡国际机场"
+    ],
+    [
+      "果洛",
+      "玛沁机场",
+      "果洛玛沁机场"
+    ],
+    [
+      "哈尔滨",
+      "太平国际机场",
+      "哈尔滨太平国际机场"
+    ],
+    [
+      "哈密",
+      "哈密机场",
+      "哈密哈密机场"
+    ],
+    [
+      "海口",
+      "美兰国际机场",
+      "海口美兰国际机场"
+    ],
+    [
+      "海西",
+      "德令哈机场",
+      "海西德令哈机场"
+    ],
+    [
+      "邯郸",
+      "邯郸机场",
+      "邯郸邯郸机场"
+    ],
+    [
+      "汉中",
+      "城固机场",
+      "汉中城固机场"
+    ],
+    [
+      "杭州",
+      "萧山国际机场",
+      "杭州萧山国际机场"
+    ],
+    [
+      "河池",
+      "金城江机场",
+      "河池金城江机场"
+    ],
+    [
+      "合肥",
+      "新桥国际机场",
+      "合肥新桥国际机场"
+    ],
+    [
+      "和静",
+      "巴音布鲁克机场",
+      "和静巴音布鲁克机场"
+    ],
+    [
+      "和田",
+      "昆冈机场",
+      "和田昆冈机场"
+    ],
+    [
+      "菏泽",
+      "牡丹机场",
+      "菏泽牡丹机场"
+    ],
+    [
+      "黑河",
+      "瑷珲机场",
+      "黑河瑷珲机场"
+    ],
+    [
+      "衡阳",
+      "南岳机场",
+      "衡阳南岳机场"
+    ],
+    [
+      "呼和浩特",
+      "盛乐国际机场",
+      "呼和浩特盛乐国际机场"
+    ],
+    [
+      "呼伦贝尔",
+      "海拉尔机场",
+      "呼伦贝尔海拉尔机场"
+    ],
+    [
+      "淮安",
+      "涟水国际机场",
+      "淮安涟水国际机场"
+    ],
+    [
+      "怀化",
+      "芷江机场",
+      "怀化芷江机场"
+    ],
+    [
+      "黄山",
+      "屯溪国际机场",
+      "黄山屯溪国际机场"
+    ],
+    [
+      "惠州",
+      "平潭机场",
+      "惠州平潭机场"
+    ],
+    [
+      "霍林郭勒",
+      "霍林河机场",
+      "霍林郭勒霍林河机场"
+    ],
+    [
+      "济南",
+      "遥墙国际机场",
+      "济南遥墙国际机场"
+    ],
+    [
+      "济宁",
+      "大安机场",
+      "济宁大安机场"
+    ],
+    [
+      "鸡西",
+      "兴凯湖机场",
+      "鸡西兴凯湖机场"
+    ],
+    [
+      "加格达奇",
+      "大兴安岭鄂伦春机场",
+      "加格达奇大兴安岭鄂伦春机场"
+    ],
+    [
+      "佳木斯",
+      "松江国际机场",
+      "佳木斯松江国际机场"
+    ],
+    [
+      "嘉峪关",
+      "酒泉机场",
+      "嘉峪关酒泉机场"
+    ],
+    [
+      "建三江",
+      "湿地机场",
+      "建三江湿地机场"
+    ],
+    [
+      "揭阳",
+      "潮汕国际机场",
+      "揭阳潮汕国际机场"
+    ],
+    [
+      "金昌",
+      "金川机场",
+      "金昌金川机场"
+    ],
+    [
+      "锦州",
+      "锦州湾机场",
+      "锦州锦州湾机场"
+    ],
+    [
+      "景德镇",
+      "罗家机场",
+      "景德镇罗家机场"
+    ],
+    [
+      "井冈山",
+      "井冈山机场",
+      "井冈山井冈山机场"
+    ],
+    [
+      "荆州",
+      "沙市机场",
+      "荆州沙市机场"
+    ],
+    [
+      "九江",
+      "庐山机场",
+      "九江庐山机场"
+    ],
+    [
+      "九寨沟",
+      "黄龙机场",
+      "九寨沟黄龙机场"
+    ],
+    [
+      "喀什",
+      "喀什徕宁国际机场",
+      "喀什喀什徕宁国际机场"
+    ],
+    [
+      "凯里",
+      "黄平机场",
+      "凯里黄平机场"
+    ],
+    [
+      "克拉玛依",
+      "克拉玛依机场",
+      "克拉玛依克拉玛依机场"
+    ],
+    [
+      "库车",
+      "龟兹机场",
+      "库车龟兹机场"
+    ],
+    [
+      "库尔勒",
+      "梨城机场",
+      "库尔勒梨城机场"
+    ],
+    [
+      "昆明",
+      "长水国际机场",
+      "昆明长水国际机场"
+    ],
+    [
+      "拉萨",
+      "贡嘎国际机场",
+      "拉萨贡嘎国际机场"
+    ],
+    [
+      "澜沧",
+      "景迈机场",
+      "澜沧景迈机场"
+    ],
+    [
+      "兰州",
+      "中川国际机场",
+      "兰州中川国际机场"
+    ],
+    [
+      "阆中",
+      "阆中古城机场",
+      "阆中阆中古城机场"
+    ],
+    [
+      "乐山",
+      "乐山机场",
+      "乐山乐山机场"
+    ],
+    [
+      "荔波",
+      "黔南荔波机场",
+      "荔波黔南荔波机场"
+    ],
+    [
+      "丽江",
+      "三义机场",
+      "丽江三义机场"
+    ],
+    [
+      "丽水",
+      "丽水机场",
+      "丽水丽水机场"
+    ],
+    [
+      "连云港",
+      "花果山机场",
+      "连云港花果山机场"
+    ],
+    [
+      "临沧",
+      "博尚机场",
+      "临沧博尚机场"
+    ],
+    [
+      "临汾",
+      "尧都机场",
+      "临汾尧都机场"
+    ],
+    [
+      "临沂",
+      "启阳机场",
+      "临沂启阳机场"
+    ],
+    [
+      "林芝",
+      "米林机场",
+      "林芝米林机场"
+    ],
+    [
+      "六盘水",
+      "月照机场",
+      "六盘水月照机场"
+    ],
+    [
+      "柳州",
+      "白莲机场",
+      "柳州白莲机场"
+    ],
+    [
+      "陇南",
+      "成县机场",
+      "陇南成县机场"
+    ],
+    [
+      "泸州",
+      "云龙机场",
+      "泸州云龙机场"
+    ],
+    [
+      "轮台",
+      "巴音郭楞轮台机场",
+      "轮台巴音郭楞轮台机场"
+    ],
+    [
+      "洛阳",
+      "北郊机场",
+      "洛阳北郊机场"
+    ],
+    [
+      "吕梁",
+      "吕梁大武机场",
+      "吕梁吕梁大武机场"
+    ],
+    [
+      "满洲里",
+      "西郊机场",
+      "满洲里西郊机场"
+    ],
+    [
+      "芒市",
+      "芒市机场",
+      "芒市芒市机场"
+    ],
+    [
+      "梅州",
+      "梅县机场",
+      "梅州梅县机场"
+    ],
+    [
+      "绵阳",
+      "南郊机场",
+      "绵阳南郊机场"
+    ],
+    [
+      "漠河",
+      "漠河机场",
+      "漠河漠河机场"
+    ],
+    [
+      "牡丹江",
+      "海浪机场",
+      "牡丹江海浪机场"
+    ],
+    [
+      "南昌",
+      "昌北国际机场",
+      "南昌昌北国际机场"
+    ],
+    [
+      "南充",
+      "高坪机场",
+      "南充高坪机场"
+    ],
+    [
+      "南京",
+      "禄口国际机场",
+      "南京禄口国际机场"
+    ],
+    [
+      "南宁",
+      "吴圩国际机场",
+      "南宁吴圩国际机场"
+    ],
+    [
+      "南通",
+      "南通兴东国际机场",
+      "南通南通兴东国际机场"
+    ],
+    [
+      "南阳",
+      "姜营机场",
+      "南阳姜营机场"
+    ],
+    [
+      "宁波",
+      "栎社国际机场",
+      "宁波栎社国际机场"
+    ],
+    [
+      "宁蒗",
+      "泸沽湖机场",
+      "宁蒗泸沽湖机场"
+    ],
+    [
+      "攀枝花",
+      "保安营机场",
+      "攀枝花保安营机场"
+    ],
+    [
+      "普洱",
+      "思茅机场",
+      "普洱思茅机场"
+    ],
+    [
+      "齐齐哈尔",
+      "三家子机场",
+      "齐齐哈尔三家子机场"
+    ],
+    [
+      "奇台",
+      "江布拉克机场",
+      "奇台江布拉克机场"
+    ],
+    [
+      "黔东南",
+      "黎平机场",
+      "黔东南黎平机场"
+    ],
+    [
+      "黔江",
+      "武陵山机场",
+      "黔江武陵山机场"
+    ],
+    [
+      "秦皇岛",
+      "北戴河国际机场",
+      "秦皇岛北戴河国际机场"
+    ],
+    [
+      "青岛",
+      "胶东国际机场",
+      "青岛胶东国际机场"
+    ],
+    [
+      "庆阳",
+      "庆阳机场",
+      "庆阳庆阳机场"
+    ],
+    [
+      "琼海",
+      "博鳌机场",
+      "琼海博鳌机场"
+    ],
+    [
+      "衢州",
+      "衢州机场",
+      "衢州衢州机场"
+    ],
+    [
+      "泉州",
+      "晋江国际机场",
+      "泉州晋江国际机场"
+    ],
+    [
+      "日喀则",
+      "和平机场",
+      "日喀则和平机场"
+    ],
+    [
+      "日照",
+      "山字河机场",
+      "日照山字河机场"
+    ],
+    [
+      "若羌",
+      "楼兰机场",
+      "若羌楼兰机场"
+    ],
+    [
+      "三明",
+      "沙县机场",
+      "三明沙县机场"
+    ],
+    [
+      "三沙",
+      "永兴机场",
+      "三沙永兴机场"
+    ],
+    [
+      "三亚",
+      "凤凰国际机场",
+      "三亚凤凰国际机场"
+    ],
+    [
+      "山南",
+      "隆子机场",
+      "山南隆子机场"
+    ],
+    [
+      "上海虹桥",
+      "机场",
+      "上海虹桥机场"
+    ],
+    [
+      "上海浦东",
+      "机场",
+      "上海浦东机场"
+    ],
+    [
+      "上饶",
+      "三清山机场",
+      "上饶三清山机场"
+    ],
+    [
+      "韶关",
+      "韶关丹霞机场",
+      "韶关韶关丹霞机场"
+    ],
+    [
+      "邵阳",
+      "武冈机场",
+      "邵阳武冈机场"
+    ],
+    [
+      "神农架",
+      "红坪机场",
+      "神农架红坪机场"
+    ],
+    [
+      "沈阳",
+      "桃仙国际机场",
+      "沈阳桃仙国际机场"
+    ],
+    [
+      "深圳",
+      "宝安国际机场",
+      "深圳宝安国际机场"
+    ],
+    [
+      "石河子",
+      "花园机场",
+      "石河子花园机场"
+    ],
+    [
+      "石家庄",
+      "正定国际机场",
+      "石家庄正定国际机场"
+    ],
+    [
+      "十堰",
+      "武当山机场",
+      "十堰武当山机场"
+    ],
+    [
+      "松原",
+      "松原查干湖机场",
+      "松原松原查干湖机场"
+    ],
+    [
+      "绥芬河",
+      "东宁机场",
+      "绥芬河东宁机场"
+    ],
+    [
+      "莎车",
+      "叶尔羌机场",
+      "莎车叶尔羌机场"
+    ],
+    [
+      "塔城",
+      "千泉机场",
+      "塔城千泉机场"
+    ],
+    [
+      "太原",
+      "武宿国际机场",
+      "太原武宿国际机场"
+    ],
+    [
+      "台州",
+      "路桥机场",
+      "台州路桥机场"
+    ],
+    [
+      "唐山",
+      "三女河机场",
+      "唐山三女河机场"
+    ],
+    [
+      "腾冲",
+      "驼峰机场",
+      "腾冲驼峰机场"
+    ],
+    [
+      "天津",
+      "滨海国际机场",
+      "天津滨海国际机场"
+    ],
+    [
+      "天水",
+      "麦积山机场",
+      "天水麦积山机场"
+    ],
+    [
+      "通化",
+      "三源浦机场",
+      "通化三源浦机场"
+    ],
+    [
+      "通辽",
+      "通辽机场",
+      "通辽通辽机场"
+    ],
+    [
+      "铜仁",
+      "凤凰机场",
+      "铜仁凤凰机场"
+    ],
+    [
+      "吐鲁番",
+      "交河机场",
+      "吐鲁番交河机场"
+    ],
+    [
+      "图木舒克",
+      "唐王城机场",
+      "图木舒克唐王城机场"
+    ],
+    [
+      "万州",
+      "五桥机场",
+      "万州五桥机场"
+    ],
+    [
+      "潍坊",
+      "潍坊机场",
+      "潍坊潍坊机场"
+    ],
+    [
+      "威海",
+      "大水泊机场",
+      "威海大水泊机场"
+    ],
+    [
+      "文山",
+      "砚山机场",
+      "文山砚山机场"
+    ],
+    [
+      "温州",
+      "龙湾国际机场",
+      "温州龙湾国际机场"
+    ],
+    [
+      "五大连池",
+      "德都机场",
+      "五大连池德都机场"
+    ],
+    [
+      "乌海",
+      "乌海机场",
+      "乌海乌海机场"
+    ],
+    [
+      "武汉",
+      "天河国际机场",
+      "武汉天河国际机场"
+    ],
+    [
+      "芜湖",
+      "宣州机场",
+      "芜湖宣州机场"
+    ],
+    [
+      "乌兰察布",
+      "乌兰察布机场",
+      "乌兰察布乌兰察布机场"
+    ],
+    [
+      "乌兰浩特",
+      "乌兰浩特机场",
+      "乌兰浩特乌兰浩特机场"
+    ],
+    [
+      "武隆",
+      "仙女山机场",
+      "武隆仙女山机场"
+    ],
+    [
+      "乌鲁木齐",
+      "乌鲁木齐天山国际机场",
+      "乌鲁木齐乌鲁木齐天山国际机场"
+    ],
+    [
+      "无锡",
+      "硕放国际机场",
+      "无锡硕放国际机场"
+    ],
+    [
+      "梧州",
+      "西江机场",
+      "梧州西江机场"
+    ],
+    [
+      "西安",
+      "咸阳国际机场",
+      "西安咸阳国际机场"
+    ],
+    [
+      "西昌",
+      "青山机场",
+      "西昌青山机场"
+    ],
+    [
+      "锡林浩特",
+      "锡林浩特机场",
+      "锡林浩特锡林浩特机场"
+    ],
+    [
+      "西宁",
+      "曹家堡机场",
+      "西宁曹家堡机场"
+    ],
+    [
+      "西双版纳",
+      "嘎洒国际机场",
+      "西双版纳嘎洒国际机场"
+    ],
+    [
+      "厦门",
+      "高崎国际机场",
+      "厦门高崎国际机场"
+    ],
+    [
+      "湘西",
+      "边城机场",
+      "湘西边城机场"
+    ],
+    [
+      "襄阳",
+      "刘集机场",
+      "襄阳刘集机场"
+    ],
+    [
+      "信阳",
+      "明港机场",
+      "信阳明港机场"
+    ],
+    [
+      "新源",
+      "那拉提机场",
+      "新源那拉提机场"
+    ],
+    [
+      "忻州",
+      "五台山机场",
+      "忻州五台山机场"
+    ],
+    [
+      "邢台",
+      "褡裢机场",
+      "邢台褡裢机场"
+    ],
+    [
+      "兴义",
+      "万峰林机场",
+      "兴义万峰林机场"
+    ],
+    [
+      "徐州",
+      "观音国际机场",
+      "徐州观音国际机场"
+    ],
+    [
+      "延安",
+      "南泥湾机场",
+      "延安南泥湾机场"
+    ],
+    [
+      "盐城",
+      "南洋国际机场",
+      "盐城南洋国际机场"
+    ],
+    [
+      "延吉",
+      "朝阳川机场",
+      "延吉朝阳川机场"
+    ],
+    [
+      "烟台",
+      "蓬莱国际机场",
+      "烟台蓬莱国际机场"
+    ],
+    [
+      "扬州",
+      "泰州国际机场",
+      "扬州泰州国际机场"
+    ],
+    [
+      "宜宾",
+      "五粮液机场",
+      "宜宾五粮液机场"
+    ],
+    [
+      "宜昌",
+      "三峡机场",
+      "宜昌三峡机场"
+    ],
+    [
+      "伊春",
+      "林都机场",
+      "伊春林都机场"
+    ],
+    [
+      "宜春",
+      "明月山机场",
+      "宜春明月山机场"
+    ],
+    [
+      "伊宁",
+      "伊犁伊宁国际机场",
+      "伊宁伊犁伊宁国际机场"
+    ],
+    [
+      "义乌",
+      "义乌机场",
+      "义乌义乌机场"
+    ],
+    [
+      "银川",
+      "河东国际机场",
+      "银川河东国际机场"
+    ],
+    [
+      "营口",
+      "兰旗机场",
+      "营口兰旗机场"
+    ],
+    [
+      "永州",
+      "零陵机场",
+      "永州零陵机场"
+    ],
+    [
+      "玉林",
+      "福绵机场",
+      "玉林福绵机场"
+    ],
+    [
+      "榆林",
+      "榆阳机场",
+      "榆林榆阳机场"
+    ],
+    [
+      "玉树",
+      "巴塘机场",
+      "玉树巴塘机场"
+    ],
+    [
+      "于田",
+      "万方机场",
+      "于田万方机场"
+    ],
+    [
+      "岳阳",
+      "三荷机场",
+      "岳阳三荷机场"
+    ],
+    [
+      "运城",
+      "盐湖国际机场",
+      "运城盐湖国际机场"
+    ],
+    [
+      "扎兰屯",
+      "成吉思汗机场",
+      "扎兰屯成吉思汗机场"
+    ],
+    [
+      "湛江",
+      "吴川机场",
+      "湛江吴川机场"
+    ],
+    [
+      "张家界",
+      "荷花机场",
+      "张家界荷花机场"
+    ],
+    [
+      "张家口",
+      "宁远机场",
+      "张家口宁远机场"
+    ],
+    [
+      "张掖",
+      "甘州机场",
+      "张掖甘州机场"
+    ],
+    [
+      "昭苏",
+      "天马机场",
+      "昭苏天马机场"
+    ],
+    [
+      "昭通",
+      "昭通机场",
+      "昭通昭通机场"
+    ],
+    [
+      "郑州",
+      "新郑国际机场",
+      "郑州新郑国际机场"
+    ],
+    [
+      "中卫",
+      "沙坡头机场",
+      "中卫沙坡头机场"
+    ],
+    [
+      "舟山",
+      "普陀山机场",
+      "舟山普陀山机场"
+    ],
+    [
+      "珠海",
+      "金湾机场",
+      "珠海金湾机场"
+    ],
+    [
+      "遵义茅台",
+      "机场",
+      "遵义茅台机场"
+    ],
+    [
+      "遵义新舟",
+      "机场",
+      "遵义新舟机场"
+    ]
+  ]
+}

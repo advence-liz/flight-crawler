@@ -50,6 +50,29 @@ describe('real persisted crawler → independent readonly publication gate', () 
     expect({ status: audit.status, error: audit.stderr, output: audit.stdout }).toMatchObject({ status: 0 });
     expect(audit.stdout).toContain('expected=6 success=1 empty=5 failed=0 unqueried=0');
   });
+  it('completes a cold JSON initialization with real SQLite and task logs', async () => {
+    const original = process.env.CRAWLER_STRATEGY;
+    process.env.CRAWLER_STRATEGY = 'json';
+    try {
+      await db.getRepository(Airport).clear();
+      jest.spyOn(crawler as any, 'crawlSinglePageWithBrowser').mockImplementation(async (_browser: unknown, origin: unknown, date: unknown) => [{
+        flightNo: 'HU7744', origin: String(origin), destination: origin === '海口' ? '深圳' : '海口',
+        departureTime: new Date(`${date}T08:00:00Z`), arrivalTime: new Date(`${date}T11:00:00Z`),
+        cardType: '666权益卡航班,2666权益卡航班', crawledAt: new Date(),
+      }]);
+      const result = await crawler.triggerCrawl();
+      expect(result.success).toBe(true);
+      expect(result.count).toBeGreaterThan(0);
+      const roots = (await db.getRepository(CrawlerLog).find()).filter(log => log.parentId === null);
+      expect(roots.map(log => log.taskType)).toEqual(['discover_airports', 'refresh_flights']);
+      expect(roots.every(log => log.status === 'success')).toBe(true);
+      expect(JSON.parse(roots[1].details).coverageReport.complete).toBe(true);
+      expect((crawler as any).isCrawlerRunning).toBe(false);
+    } finally {
+      if (original === undefined) delete process.env.CRAWLER_STRATEGY;
+      else process.env.CRAWLER_STRATEGY = original;
+    }
+  });
   it('rejects an initial-origin failure despite usable peers and preserves its old data', async () => {
     await flights.saveFlights([{ ...flight(dates[0]), flightNo: 'HU1001', crawledAt: new Date('2020-01-01') }]);
     jest.spyOn(crawler as any, 'crawlSinglePageWithBrowser').mockImplementation(async (_browser: unknown, origin: unknown) => {

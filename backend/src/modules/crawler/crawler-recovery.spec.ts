@@ -1,4 +1,7 @@
 import { DataSource } from 'typeorm';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Flight } from '../flight/entities/flight.entity';
 import { Airport } from '../flight/entities/airport.entity';
 import { QueryCache } from '../route/entities/query-cache.entity';
@@ -12,6 +15,7 @@ jest.mock('puppeteer', () => ({ launch: jest.fn() }));
 // The source is injected; repositories and the replacement transaction are real native SQLite.
 describe('bounded failed-pair recovery', () => {
   let db: DataSource;
+  let directory: string;
   let service: FlightService;
   let donor: CrawlerLog;
   const dates = [2, 3].map(day => new Date(Date.now() + 8 * 3600000 + day * 86400000).toISOString().slice(0, 10));
@@ -23,7 +27,8 @@ describe('bounded failed-pair recovery', () => {
   });
   const logs = () => db.getRepository(CrawlerLog);
   beforeEach(async () => {
-    db = await new DataSource({ type: 'sqlite', database: ':memory:', entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    directory = mkdtempSync(join(tmpdir(), 'crawler-recovery-'));
+    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
     await db.getRepository(Airport).save(origins.map(name => ({ name, city: name, enableCrawl: true })));
     service = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     const start = new Date(Date.now() - 60000), end = new Date(Date.now() - 30000);
@@ -35,7 +40,11 @@ describe('bounded failed-pair recovery', () => {
       parentId: donor.id, startTime: start, endTime: end, details: JSON.stringify({ date: result.date, airports: origins, originResults: result.originResults }) });
     await service.saveFlights([flight('广州', dates[0], 'HU7777', start), ...dates.map(date => flight('宁波', date, 'HUOLD', new Date('2020-01-01')))]);
   });
-  afterEach(async () => { jest.restoreAllMocks(); await db.destroy(); });
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    try { if (db?.isInitialized) await db.destroy(); }
+    finally { if (directory) rmSync(directory, { recursive: true, force: true }); }
+  });
   const recover = (query: (origin: string, date: string, signal: AbortSignal) => Promise<Partial<Flight>[]>, extra = {}) => recoverCrawlCoverage({
     logRepository: logs(), airportRepository: db.getRepository(Airport), flightRepository: db.getRepository(Flight), flightService: service,
     parentId: donor.id, githubRunId: '12345', runStart: new Date().toISOString(), query, ...extra,
@@ -48,7 +57,8 @@ describe('bounded failed-pair recovery', () => {
     const created = jest.fn();
     const result = await recover(query, { onRootCreated: created });
     expect(result.success).toBe(true);
-    expect(query.mock.calls.map(args => args.slice(0, 2))).toEqual(dates.map(date => ['宁波', date]));
+    // Bounded workers may begin in either order; verify the exact pair multiset.
+    expect(query.mock.calls.map(args => args.slice(0, 2)).sort()).toEqual(dates.map(date => ['宁波', date]).sort());
     expect(await history()).toEqual(before);
     expect(await db.getRepository(Flight).findOneByOrFail({ flightNo: 'HU7777' })).toEqual(confirmed);
     expect(created).toHaveBeenCalledWith(result.taskId);

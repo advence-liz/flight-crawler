@@ -1,4 +1,7 @@
 import { DataSource } from 'typeorm';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { FlightService } from './flight.service';
 import { Flight } from './entities/flight.entity';
 import { Airport } from './entities/airport.entity';
@@ -7,16 +10,18 @@ import { QueryCache } from '../route/entities/query-cache.entity';
 describe('atomic origin/day replacement', () => {
   let db: DataSource;
   let service: FlightService;
+  let directory: string;
   const date = '2027-01-04';
   const original = { flightNo: 'HU1001', origin: '宁波', destination: '深圳', departureTime: new Date(`${date}T21:40:00Z`), arrivalTime: new Date('2027-01-05T00:05:00Z'), cardType: '2666权益卡航班', crawledAt: new Date() };
   beforeEach(async () => {
-    db = await new DataSource({ type: 'sqlite', database: ':memory:', entities: [Flight, Airport, QueryCache], synchronize: true }).initialize();
+    directory = await mkdtemp(join(tmpdir(), 'flight-replacement-'));
+    db = await new DataSource({ type: 'sqlite', database: join(directory, 'fixture.db'), entities: [Flight, Airport, QueryCache], synchronize: true }).initialize();
     service = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     await service.saveFlights([{ ...original }]);
   });
-  afterEach(async () => { jest.restoreAllMocks(); await db.destroy(); });
+  afterEach(async () => { jest.restoreAllMocks(); await db.destroy(); await rm(directory, { recursive: true, force: true }); });
   it('rolls back deletion if the replacement insert fails', async () => {
-    jest.spyOn(FlightService.prototype, 'saveFlights').mockRejectedValueOnce(new Error('insert failed'));
+    await db.query("CREATE TRIGGER reject_replacement BEFORE INSERT ON flights WHEN NEW.flightNo = 'HU2001' BEGIN SELECT RAISE(ABORT, 'insert failed'); END");
     await expect((service as any).replaceFlightsByOriginAndDate('宁波', date, [{ ...original, flightNo: 'HU2001' }])).rejects.toThrow('insert failed');
     expect((await db.getRepository(Flight).find()).map(x => x.flightNo)).toEqual(['HU1001']);
   });
