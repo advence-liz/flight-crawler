@@ -3,8 +3,8 @@ import type { AllTripCosts } from './trip-cost';
 
 export const getTripCosts = (signal?: AbortSignal) => request<AllTripCosts>('/routes/ai-trip/costs', 'GET', undefined, 15_000, signal);
 
-export type LoginOptions = { email: boolean; github: boolean; google: boolean };
-export type SiteAccount = { name: string; email: string; hasToken: boolean; isAdmin: boolean; mcpEnabled: boolean };
+export type LoginOptions = { email: boolean; github: boolean; google: boolean; password?: boolean };
+export type SiteAccount = { name: string; email: string; emailVerified?: boolean; hasToken: boolean; isAdmin: boolean; mcpEnabled: boolean };
 export const MCP_ENDPOINT = 'https://flight-crawler.onrender.com/api/mcp';
 export class SiteRequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -22,6 +22,14 @@ async function request<T>(path: string, method = 'GET', data?: object, timeout =
 }
 export const getLoginOptions = () => request<LoginOptions>('/account/status');
 export const getSiteAccount = () => request<SiteAccount>('/account');
+export type PasswordRecoveryResult = { ok: boolean; recoveryCodes: string[] };
+export const signUpPassword = (email: string, password: string, name: string) => request<PasswordRecoveryResult>('/auth/sign-up/email', 'POST', { email, password, name });
+export const signInPassword = (email: string, password: string) => request<{ ok: boolean }>('/auth/sign-in/email', 'POST', { email, password });
+export const rotateRecoveryCodes = (password: string) => request<{ recoveryCodes: string[] }>('/auth/password/recovery-codes', 'POST', { password });
+export const resetPasswordWithCode = (email: string, code: string, newPassword: string) => request<PasswordRecoveryResult>('/auth/password/reset', 'POST', { email, code, newPassword });
+export const beginPasswordGithubRecovery = (email: string) => request<{ url: string }>('/auth/password/github', 'POST', { email });
+export const getPasswordRecoveryProof = (signal?: AbortSignal) => request<{ ready: boolean; email?: string }>('/auth/password/proof', 'GET', undefined, 15_000, signal);
+export const completePasswordGithubRecovery = (newPassword: string) => request<PasswordRecoveryResult>('/auth/password/github/complete', 'POST', { newPassword });
 export const sendEmailCode = (email: string) => request('/auth/email-otp/send-verification-otp', 'POST', { email, type: 'sign-in' });
 export const enterEmailCode = (email: string, otp: string) => request('/auth/sign-in/email-otp', 'POST', { email, otp });
 export const beginSocialLogin = (provider: 'github' | 'google') => {

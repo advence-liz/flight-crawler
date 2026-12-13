@@ -6,7 +6,7 @@ import { SiteAuthService } from './site-auth.service';
 
 const origin = 'https://flight.example.test';
 const email = 'admin@example.test';
-const verified = { id: 'real-account', name: 'Admin', email };
+const verified = { id: 'real-account', name: 'Admin', email, emailVerified: true };
 const request = (headers: Request['headers'] = {}, method = 'GET') => ({ headers, method }) as Request;
 
 describe('account-bound administrator', () => {

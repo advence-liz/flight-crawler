@@ -57,7 +57,7 @@ describe('flight MCP over Streamable HTTP', () => {
       const auth = app.get(SiteAuthService);
       Reflect.set(auth, 'config', { origin: endpoint.origin });
       Reflect.set(auth, 'runtime', { session: async (headers: { cookie?: string }) => headers.cookie === 'verified=admin'
-        ? { id: 'admin-test-site', name: 'Site Admin', email: 'admin@example.test' } : null, close: async () => {} });
+        ? { id: 'admin-test-site', name: 'Site Admin', email: 'admin@example.test', emailVerified: true } : null, close: async () => {} });
       const store = app.get(FlightMcpQuota);
       const user = await store.create('SDK test user');
       mcpKey = (await store.issue(user!.id))!.token;

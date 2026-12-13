@@ -14,8 +14,8 @@ export class SiteAccountController {
   @Get()
   @Header('Cache-Control', 'no-store')
   async me(@Req() req: Request) {
-    const { name, email, hasToken, isAdmin } = await this.auth.user(req);
-    return { name, email, hasToken, isAdmin, mcpEnabled: process.env.FLIGHT_MCP_ENABLED === 'true' };
+    const { name, email, emailVerified, hasToken, isAdmin } = await this.auth.user(req);
+    return { name, email, emailVerified, hasToken, isAdmin, mcpEnabled: process.env.FLIGHT_MCP_ENABLED === 'true' };
   }
 
   @Delete('cli-session')
@@ -26,9 +26,8 @@ export class SiteAccountController {
   @Post('mcp/token')
   @Header('Cache-Control', 'no-store')
   async issue(@Req() req: Request) {
-    const { id } = await this.auth.user(req, true);
     if (process.env.FLIGHT_MCP_ENABLED !== 'true') throw new ServiceUnavailableException('MCP 尚未开放');
-    const result = await this.access.issue(id);
+    const result = await this.auth.issueMcp(req);
     if (!result) throw new ConflictException('账号不可发放 Token');
     return result;
   }
