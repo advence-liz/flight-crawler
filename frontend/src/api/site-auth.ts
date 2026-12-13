@@ -44,7 +44,7 @@ export const decideCliAuthorization = (code: string, approve: boolean) =>
 export const issueOwnMcpToken = () => request<{ token: string }>('/account/mcp/token', 'POST', {});
 export const revokeOwnMcpToken = () => request<void>('/account/mcp/token', 'DELETE');
 export type TripConversationTurn = { message: { id: string; text: string }; reply: TripAgentReply };
-export type TripConversationSession = { id: string; title: string; group: string; archived: boolean; createdAt: string; updatedAt: string };
+export type TripConversationSession = { id: string; title: string; group: string; archived: boolean; expired?: boolean; createdAt: string; updatedAt: string };
 export type TripConversationPage = { sessionId: string | null; session: TripConversationSession | null; turns: TripConversationTurn[]; hasMore: boolean; before: number | null };
 export type TripSessionFilters = { q?: string; archived?: boolean; group?: string };
 export type TripPlan = { id: string; title: string; notes: string; revision: number; createdAt: string; updatedAt: string;

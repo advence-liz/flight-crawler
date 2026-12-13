@@ -1,10 +1,12 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, GoneException, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { z } from 'zod/v4';
 import type { tripSearchCriteria } from './ai-trip-intent';
 import type { TripAgentService } from './trip-agent.service';
 import type { SummaryAnchor } from './trip-context-memory';
+import { setupHistoryExpiry } from '../maintenance/history-retention';
+import { HISTORY_TOMBSTONE_KIND, isExpiredHistory } from './trip-history-expiry';
 
 export type ConversationTurn = { message: { id: string; text: string }; reply: Awaited<ReturnType<TripAgentService['chat']>> };
 export type ConversationMemory = {
@@ -58,6 +60,7 @@ export class TripConversationHistory {
       );
       CREATE TABLE IF NOT EXISTS trip_chat.conversation_active (thread_id text PRIMARY KEY, session_id text)
     `);
+    await setupHistoryExpiry(this.pool);
   }
 
   private async transaction<T>(run: (client: PoolClient) => Promise<T>) {
@@ -84,8 +87,8 @@ export class TripConversationHistory {
         const inserted = await client.query<{ session_id: string }>(`INSERT INTO trip_chat.conversation_sessions (thread_id, session_id, value, created_at, updated_at)
           SELECT $1, key, value, created_at, updated_at FROM trip_chat.store WHERE namespace_path = $2
           ON CONFLICT DO NOTHING RETURNING session_id`, [thread, `tripconversations:${thread}`]);
-        await client.query(`INSERT INTO trip_chat.conversation_turns (thread_id, session_id, sequence, message_id, value)
-          SELECT $1, split_part(s.namespace_path, ':', 3), s.key::bigint, s.value->'message'->>'id', s.value
+        await client.query(`INSERT INTO trip_chat.conversation_turns (thread_id, session_id, sequence, message_id, value, recorded_at)
+          SELECT $1, split_part(s.namespace_path, ':', 3), s.key::bigint, s.value->'message'->>'id', s.value, s.created_at
           FROM trip_chat.store s WHERE starts_with(s.namespace_path, $2)
           AND EXISTS (SELECT 1 FROM trip_chat.conversation_sessions c WHERE c.thread_id = $1 AND c.session_id = split_part(s.namespace_path, ':', 3))
           ON CONFLICT DO NOTHING`, [thread, `tripturns:${thread}:`]);
@@ -120,7 +123,8 @@ export class TripConversationHistory {
 
   private describe(item: SessionRow) {
     return { id: item.session_id, title: item.value.title, group: item.value.group ?? '', archived: item.value.archived === true,
-      createdAt: item.created_at.toISOString(), updatedAt: item.updated_at.toISOString() };
+      createdAt: item.created_at.toISOString(), updatedAt: item.updated_at.toISOString(),
+      ...(item.value.historyCount > 0 && item.value.first > item.value.historyCount ? { expired: true } : {}) };
   }
 
   private async session(thread: string, session: string): Promise<SessionRow | undefined> {
@@ -179,23 +183,51 @@ export class TripConversationHistory {
     });
   }
 
+  async sequenceForMessage(thread: string, session: string, id: string): Promise<number | undefined> {
+    if (!this.pool) return [...(this.local.get(thread)?.get(session)?.turns ?? [])].find(([, turn]) => turn.message.id === id)?.[0];
+    const row = (await this.pool.query('SELECT sequence FROM trip_chat.conversation_turns WHERE thread_id=$1 AND session_id=$2 AND message_id=$3 AND value->>\'kind\' IS DISTINCT FROM $4', [thread, session, id, HISTORY_TOMBSTONE_KIND])).rows[0];
+    return row ? Number(row.sequence) : undefined;
+  }
+
+  async matchesSummaryAnchor(thread: string, session: string, anchor: SummaryAnchor, firstRecentId: string): Promise<boolean> {
+    if (!this.pool) {
+      const record = this.local.get(thread)?.get(session); if (!record) return false;
+      const recent = await this.sequenceForMessage(thread, session, firstRecentId); if (!recent) return false;
+      const prior = [...record.turns].filter(([n, value]) => n >= record.record.value.first && n < recent && !isExpiredHistory(value)).sort(([a], [b]) => b - a)[0];
+      return prior?.[0] === anchor.sequence && prior?.[1].message.id === anchor.messageId;
+    }
+    return Boolean((await this.pool.query(`SELECT EXISTS(SELECT 1 FROM trip_chat.conversation_turns a
+      JOIN trip_chat.conversation_sessions s USING(thread_id,session_id)
+      WHERE a.thread_id=$1 AND a.session_id=$2 AND a.sequence=$3 AND a.message_id=$4 AND a.value->>'kind' IS DISTINCT FROM $6
+      AND a.sequence>=COALESCE((s.value->>'first')::bigint,1) AND a.sequence=(
+        SELECT t.sequence FROM trip_chat.conversation_turns t JOIN trip_chat.conversation_turns r ON r.thread_id=t.thread_id AND r.session_id=t.session_id
+        WHERE t.thread_id=$1 AND t.session_id=$2 AND r.message_id=$5 AND t.sequence<r.sequence
+          AND t.value->>'kind' IS DISTINCT FROM $6 ORDER BY t.sequence DESC LIMIT 1)) AS valid`,
+    [thread, session, anchor.sequence, anchor.messageId, firstRecentId, HISTORY_TOMBSTONE_KIND])).rows[0]?.valid);
+  }
+
   async find(thread: string, session: string, messageId: string) {
     if (!this.pool) {
       const turn = [...(this.local.get(thread)?.get(session)?.turns.values() ?? [])].find(item => item.message.id === messageId);
       return turn ? structuredClone(turn) : undefined;
     }
-    return (await this.pool.query<{ value: ConversationTurn }>('SELECT value FROM trip_chat.conversation_turns WHERE thread_id = $1 AND session_id = $2 AND message_id = $3', [thread, session, messageId])).rows[0]?.value;
+    const value = (await this.pool.query<{ value: ConversationTurn }>('SELECT value FROM trip_chat.conversation_turns WHERE thread_id = $1 AND session_id = $2 AND message_id = $3', [thread, session, messageId])).rows[0]?.value;
+    if (isExpiredHistory(value)) throw new GoneException({ code: 'HISTORY_EXPIRED', message: '聊天记录已超过 90 天保留期限并清理，请使用新消息开始规划；不会重新生成旧回答。' });
+    return value;
   }
 
   async page(thread: string, session: string, before?: number | null, limit = 20) {
     const record = await this.session(thread, session);
     if (!record) throw new NotFoundException('会话不存在');
     const end = Math.min(before == null ? record.value.historyCount + 1 : before, record.value.historyCount + 1);
-    const start = Math.max(record.value.first, end - limit);
-    const turns = this.pool ? (await this.pool.query<{ value: ConversationTurn }>(`SELECT value FROM trip_chat.conversation_turns
-      WHERE thread_id = $1 AND session_id = $2 AND sequence >= $3 AND sequence < $4 ORDER BY sequence`, [thread, session, start, end])).rows.map(row => row.value)
-      : [...this.local.get(thread)!.get(session)!.turns.entries()].filter(([n]) => n >= start && n < end).sort(([a], [b]) => a - b).map(([, turn]) => structuredClone(turn));
-    return { sessionId: session, session: this.describe(record), turns, hasMore: start > record.value.first, before: start > record.value.first ? start : null };
+    const rows: { sequence: number; value: ConversationTurn }[] = this.pool ? (await this.pool.query(`SELECT sequence,value FROM trip_chat.conversation_turns
+      WHERE thread_id=$1 AND session_id=$2 AND sequence >= $3 AND sequence < $4 AND value->>'kind' IS DISTINCT FROM $5
+      ORDER BY sequence DESC LIMIT $6`, [thread, session, record.value.first, end, HISTORY_TOMBSTONE_KIND, limit + 1])).rows.map(row => ({ sequence: Number(row.sequence), value: row.value }))
+      : [...this.local.get(thread)!.get(session)!.turns.entries()].filter(([n, value]) => n >= record.value.first && n < end && !isExpiredHistory(value))
+        .sort(([a], [b]) => b - a).slice(0, limit + 1).map(([sequence, value]) => ({ sequence, value: structuredClone(value) }));
+    const selected = rows.slice(0, limit).reverse();
+    const hasMore = rows.length > limit;
+    return { sessionId: session, session: this.describe(record), turns: selected.map(row => row.value), hasMore, before: hasMore ? selected[0].sequence : null };
   }
 
   async sessions(thread: string, offset: number, filter: SessionFilter = {}) {
