@@ -173,7 +173,8 @@ jobs:
           RESP=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" --connect-timeout 5 --max-time 60 -sf -X POST http://localhost/api/crawler/initialize/refresh \
             -H "Content-Type: application/json" \
             -d "{\"startDate\":\"$START\",\"endDate\":\"$END\"}")
-          TASK_ID=$(node -e 'const id=JSON.parse(process.argv[1]).taskId; if(!Number.isSafeInteger(id)||id<=0) process.exit(1); console.log(id)' "$RESP")
+          # 大 JSON 必须走 stdin；Linux 单个命令行参数有长度上限。
+          TASK_ID=$(printf '%s' "$RESP" | node -e 'const id=JSON.parse(require("node:fs").readFileSync(0,"utf8")).taskId; if(!Number.isSafeInteger(id)||id<=0) process.exit(1); console.log(id)')
           echo "task_id=$TASK_ID" >> "$GITHUB_OUTPUT"
           POLL_DEADLINE=$((SECONDS + 16200))
           for i in $(seq 1 1080); do
@@ -181,7 +182,7 @@ jobs:
             sleep 15
             # 仅重试幂等 GET 的运输错误；轮询总量仍有界。
             LOG=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" --connect-timeout 5 --max-time 20 --retry 2 --retry-delay 2 -sf "http://localhost/api/crawler/logs/$TASK_ID" || true)
-            STATUS=$(node -e 'try { console.log(JSON.parse(process.argv[1]).status) } catch { console.log("transport-error") }' "$LOG")
+            STATUS=$(printf '%s' "$LOG" | node -e 'try { console.log(JSON.parse(require("node:fs").readFileSync(0,"utf8")).status) } catch { console.log("transport-error") }')
             if [ $((i % 20)) -eq 0 ]; then echo "[$i] parent=$TASK_ID status=$STATUS"; fi
             if [ "$STATUS" = success ] || [ "$STATUS" = failed ]; then
               node backend/scripts/check-crawl-coverage.cjs backend/data/flight-crawler.db "$TASK_ID" --run-start "$RUN_START"
@@ -202,6 +203,7 @@ jobs:
             -H "Content-Type: application/json" -d '{"days":30}' || true
 
       - name: 停止后端
+        id: stop
         if: ${{ github.event.inputs.skip_crawl != 'true' && always() }}
         run: |
           test -f server.pid || exit 0
@@ -213,6 +215,21 @@ jobs:
           done
           echo "::error::后端仍在运行；禁止清理或发布非关闭快照"
           exit 1
+
+      # 仅留存航班 SQLite 与恢复所需的 sidecar，不上传 dotenv、凭据或 server.log。
+      # 失败不发布，但要保留实际机场/日期结果，供独立复核；先确认写进程已退出。
+      - name: 保留失败任务的航班覆盖证据
+        if: ${{ failure() && steps.stop.outcome == 'success' && steps.refresh.outputs.task_id != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: crawl-failure-evidence-${{ github.run_id }}
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            backend/data/flight-crawler.db
+            backend/data/flight-crawler.db-wal
+            backend/data/flight-crawler.db-shm
+            backend/data/flight-crawler.db-journal
 
       - name: 关闭快照并清理过期航班（完整证据已在清理前审计）
         if: ${{ github.event.inputs.skip_crawl != 'true' }}
