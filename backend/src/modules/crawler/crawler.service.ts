@@ -241,6 +241,7 @@ export class CrawlerService implements OnApplicationBootstrap {
     let queryFailed = false;
     let queryResponses = 0;
     let apiRows = 0;
+    let domRows = 0;
     let timedOut = false;
     const deadline = setTimeout(() => {
       timedOut = true;
@@ -441,12 +442,14 @@ export class CrawlerService implements OnApplicationBootstrap {
                               bodyText.includes('暂无数据');
 
         // 检查是否有航班列表容器，且内容不为空
-        const flightListElements = document.querySelectorAll('.flight-list > *, .list-item');
+        const flightListElements = document.querySelectorAll('.flight-item, .flight-list > *, .list-item');
         const hasFlightData = flightListElements.length > 0;
+        const flightCardCount = document.querySelectorAll('.flight-item').length;
 
         return {
           hasFlightData,
           hasNoDataText,
+          flightCardCount,
           bodyTextSample: bodyText.substring(0, 300),
           bodyLength: bodyText.length,
           flightListCount: flightListElements.length
@@ -579,12 +582,18 @@ export class CrawlerService implements OnApplicationBootstrap {
         const domFlights = await page.evaluate(() => {
           const results: any[] = [];
           const debugInfo: any[] = [];
+          let sourceRows = 0;
           const selectors = ['.flight-item', '.list-item', '[class*="flight"]'];
 
           for (const selector of selectors) {
             const items = document.querySelectorAll(selector);
             if (items.length > 0) {
               items.forEach((item, index) => {
+                // Broad fallback selectors also match wrappers and flight-number labels.
+                // Count real rows before parsing so one omitted card cannot masquerade as full success.
+                if (selector === '[class*="flight"]' && (item.querySelector('.flight-item, .list-item')
+                  || !item.querySelector('.seg-item.seg-dep') || !item.querySelector('.seg-item.seg-arr'))) return;
+                sourceRows++;
                 const text = item.textContent || '';
 
                 // 调试：收集前3个航班项的 HTML 结构
@@ -689,8 +698,10 @@ export class CrawlerService implements OnApplicationBootstrap {
                     siblingDepth++;
                   }
                 }
-                // 支持多种航班号格式：HU(海南航空)、JD(首都航空)、PN(西部航空) 等
-                const flightNo = text.match(/[A-Z]{2}\d{4}/)?.[0];
+                // Airline designators include numeric-leading 8L / 9H / 3U, not just HU / JD / PN.
+                // Read the observed flight-number field first so adjacent card digits cannot extend a 3-digit number.
+                const flightNumberText = item.querySelector('.flight-no')?.textContent || text;
+                const flightNo = flightNumberText.match(/(?:[A-Z][A-Z0-9]|[0-9][A-Z])\d{3,4}/)?.[0];
 
                 // 不再提取价格信息
 
@@ -830,7 +841,7 @@ export class CrawlerService implements OnApplicationBootstrap {
               break;
             }
           }
-          return { results, debugInfo };
+          return { results, debugInfo, sourceRows };
         });
 
         // 输出调试信息
@@ -846,6 +857,7 @@ export class CrawlerService implements OnApplicationBootstrap {
           });
         }
 
+        domRows = domFlights.sourceRows ?? 0;
         const domFlightsList = domFlights.results || domFlights;
         if (domFlightsList.length > 0) {
           this.logger.log(`✅ DOM 提取 ${domFlightsList.length} 条`);
@@ -903,8 +915,9 @@ export class CrawlerService implements OnApplicationBootstrap {
         }
       }
 
-      this.logger.debug(`查询校验: ${JSON.stringify({ count: flights.length, explicitEmpty: pageState.hasNoDataText, queryFailed, queryResponses, timedOut, apiRows })}`);
-      assertConfirmedExtraction(flights.length, pageState.hasNoDataText, queryFailed || queryResponses === 0 || timedOut, apiRows);
+      const sourceRows = Math.max(apiRows, domRows, pageState.flightCardCount ?? 0);
+      this.logger.debug(`查询校验: ${JSON.stringify({ count: flights.length, explicitEmpty: pageState.hasNoDataText, queryFailed, queryResponses, timedOut, apiRows, domRows, sourceRows })}`);
+      assertConfirmedExtraction(flights.length, pageState.hasNoDataText, queryFailed || queryResponses === 0 || timedOut, sourceRows);
       // 最终截图 - 显示提取数据的状态
       if (enableScreenshot) await this.safeScreenshot(page, path.join(this.screenshotDir, `${timestamp}-${origin}-${date}-${cardTypeShort}-final.png`), '最终状态截图');
 
