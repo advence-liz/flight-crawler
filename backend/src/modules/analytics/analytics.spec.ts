@@ -77,7 +77,7 @@ describe('lightweight analytics', () => {
     expect(connect).not.toHaveBeenCalled();
     Reflect.set(service, 'pending', 0);
     await service.record(event);
-    expect(Pool).toHaveBeenCalledWith(expect.objectContaining({ max: 2, connectionTimeoutMillis: 2000, statement_timeout: 2000, query_timeout: 3000 }));
+    expect(Pool).toHaveBeenCalledWith(expect.objectContaining({ max: 2, connectionTimeoutMillis: 8000, statement_timeout: 2000, query_timeout: 3000 }));
   });
 
   it('validates inclusive Shanghai dates and a rolling 90-day retention window', () => {
@@ -91,8 +91,7 @@ describe('lightweight analytics', () => {
 
   it('queries period UV directly, includes zero days, bounds pages and never exposes visitor IDs', async () => {
     query.mockImplementation(async (sql: string) => {
-      if (sql.includes('AS pv, COUNT(DISTINCT visitor_id) AS uv') && !sql.includes('GROUP BY')) return { rows: [{ pv: '8', uv: '2' }] };
-      if (sql.includes('generate_series')) return { rows: [{ date: '2026-12-12', pv: '0', uv: '0' }] };
+      if (sql.includes('WITH filtered')) return { rows: [{ pv: '8', uv: '2', daily: [{ date: '2026-12-12', pv: 0, uv: 0 }], pages: [], sources: [] }] };
       return { rows: [] };
     });
     const summary = await service.summary('2026-12-12', '2026-12-12');

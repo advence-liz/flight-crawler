@@ -8,7 +8,7 @@ const puppeteer = backend('puppeteer');
   const { preview } = await import('vite');
   const server = await preview({ root: resolve(__dirname, '..'), preview: { host: '127.0.0.1', port: 0 } });
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  let browser; let isAdmin = true; let guest = false; let fail = false; const summaries = []; const events = []; let pageviews = 0;
+  let browser; let isAdmin = true; let guest = false; let fail = false; let disabled = false; const summaries = []; const events = []; let pageviews = 0;
   try {
     browser = await puppeteer.launch({ headless: 'new', executablePath: process.env.PUPPETEER_EXECUTABLE_PATH });
     const page = await browser.newPage(); page.setDefaultTimeout(8000);
@@ -30,7 +30,7 @@ const puppeteer = backend('puppeteer');
       if (path === '/api/analytics/pageview') { pageviews++; events.push(JSON.parse(req.postData())); return json(204); }
       if (path === '/api/analytics/summary') {
         summaries.push(req.url());
-        if (fail) return json(503, {});
+        if (fail) return json(503, { code: disabled ? 'ANALYTICS_DISABLED' : 'ANALYTICS_UNAVAILABLE' });
         return json(200, { startDate: url.searchParams.get('startDate'), endDate: url.searchParams.get('endDate'),
           timezone: 'Asia/Shanghai', pv: 12, uv: 3, daily: [{ date: url.searchParams.get('endDate'), pv: 12, uv: 3 }],
           pages: [{ path: '/guide', pv: 12, uv: 3 }], sources: [{ referrer: 'search.example.test', pv: 4, uv: 2 }, { referrer: '', pv: 8, uv: 3 }] });
@@ -52,9 +52,11 @@ const puppeteer = backend('puppeteer');
     await page.waitForSelector('[aria-label="打开导航菜单"]', { visible: true });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'mobile has no horizontal page overflow');
     if (process.env.ANALYTICS_SCREENSHOT) await page.screenshot({ path: process.env.ANALYTICS_SCREENSHOT, fullPage: true });
-    fail = true; await clickButton('刷新'); await visible('访问统计尚未启用或暂不可用'); await visible('ANALYTICS_ENABLED=true');
+    fail = true; await clickButton('刷新'); await visible('统计服务暂时不可用，请稍后重试');
+    assert.equal(await page.evaluate(() => document.body.innerText.includes('ANALYTICS_ENABLED=true')), false, 'storage outage never claims collection is disabled');
     assert.equal(await page.evaluate(() => document.body.innerText.includes('PV 12')), false, 'failed query does not leave stale totals');
-    fail = false; await clickButton('重试'); await visible('PV 12');
+    disabled = true; await clickButton('重试'); await visible('访问统计未启用'); await visible('ANALYTICS_ENABLED=true');
+    disabled = false; fail = false; await clickButton('重试'); await visible('PV 12');
     isAdmin = false; const before = summaries.length;
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => location.hash !== '#/analytics');

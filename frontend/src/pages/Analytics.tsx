@@ -27,10 +27,17 @@ export default function Analytics() {
     setLoading(true); setError(''); setSummary(undefined);
     getAnalyticsSummary(startDate, endDate, controller.signal).then(result => {
       if (!controller.signal.aborted) setSummary(result);
-    }).catch((failure: { response?: { status?: number } }) => {
-      if (!controller.signal.aborted) setError(failure.response?.status === 503
-        ? '访问统计尚未启用或暂不可用。请确认后端 ANALYTICS_ENABLED=true、NODE_ENV=production、ANALYTICS_ORIGIN 为本站地址，并已连接 Neon，然后重试。'
-        : '暂时无法读取访问统计，请重试。');
+    }).catch((failure: { code?: string; response?: { status?: number; data?: { code?: string } } }) => {
+      if (controller.signal.aborted) return;
+      if (failure.response?.data?.code === 'ANALYTICS_DISABLED') {
+        setError('访问统计未启用。请管理员确认后端 ANALYTICS_ENABLED=true 且 NODE_ENV=production。');
+      } else if (failure.response?.status === 503) {
+        setError('统计服务暂时不可用，请稍后重试。当前请求失败不代表统计未启用。');
+      } else if (failure.code === 'ECONNABORTED') {
+        setError('统计查询超时，请稍后重试。');
+      } else {
+        setError('暂时无法读取访问统计，请重试。');
+      }
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [startDate, endDate, refresh]);
