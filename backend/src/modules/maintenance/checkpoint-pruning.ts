@@ -9,12 +9,29 @@ export interface CheckpointPruningOptions {
   authorize?: () => Promise<void>;
 }
 
+// Counts describe only the existing bounded candidate query and metadata inspection,
+// never total database/thread size. Each skipped thread gets one reason; oversized
+// threads take precedence, then the first rejected row in inspection order.
+export interface CheckpointPruningCounts {
+  candidateThreads: number;
+  inspectedThreads: number;
+  inspectedCheckpoints: number;
+  busyThreads: number;
+  malformedThreads: number;
+  unsupportedThreads: number;
+  oversizedThreads: number;
+  noEligibleThreads: number;
+  deferredThreads: number;
+}
+export type CheckpointPruningDiagnostics = CheckpointPruningCounts | { passSkipReason: 'busy' | 'missing-tables' };
+
 export interface CheckpointPruningReport {
   skipped: boolean;
   threads: number;
   checkpoints: number;
   blobs: number;
   writes: number;
+  diagnostics?: CheckpointPruningDiagnostics;
 }
 
 // Independently bound inspected metadata and auxiliary deletion, not just checkpoints.
@@ -35,24 +52,22 @@ interface CheckpointRow {
   metadata: unknown;
 }
 
-function validCheckpoint(row: CheckpointRow): boolean {
+function checkpointSkipReason(row: CheckpointRow): 'malformedThreads' | 'unsupportedThreads' | undefined {
   if (typeof row.checkpoint_ns !== 'string' || typeof row.checkpoint_id !== 'string' || !row.checkpoint_id
     || (row.parent_checkpoint_id !== null && typeof row.parent_checkpoint_id !== 'string')
-    || !object(row.metadata) || !object(row.checkpoint)) return false;
+    || !object(row.metadata) || !object(row.checkpoint)) return 'malformedThreads';
   const { source, step, parents, counters_since_delta_snapshot: delta } = row.metadata;
   if (!['input', 'loop', 'update', 'fork'].includes(source as string) || !Number.isSafeInteger(step)
-    || !object(parents) || Object.keys(parents).length > 0
-    // Subgraph parent configurations also need ancestor checkpoints. Decline
-    // those threads until their full reference graph is supported.
-    // Delta channels restore ancestor chains, not just channel_versions. This
-    // module deliberately declines them rather than pruning their dependencies.
-    || delta !== undefined) return false;
+    || !object(parents)) return 'malformedThreads';
+  // Subgraph parent configurations and delta channels restore ancestor chains,
+  // not just channel_versions. Decline them until their references are supported.
+  if (Object.keys(parents).length > 0 || delta !== undefined) return 'unsupportedThreads';
   const { ts, channel_versions: versions } = row.checkpoint;
   if (typeof ts !== 'string' || !ISO_TIMESTAMP.test(ts) || !Number.isFinite(Date.parse(ts))
-    || new Date(ts).toISOString() !== ts || !object(versions)) return false;
+    || new Date(ts).toISOString() !== ts || !object(versions)) return 'malformedThreads';
   return Object.values(versions).every(version =>
     (typeof version === 'string' && version.length > 0)
-    || (typeof version === 'number' && Number.isFinite(version)));
+    || (typeof version === 'number' && Number.isFinite(version))) ? undefined : 'malformedThreads';
 }
 
 /** Only checkpoint storage is eligible; history, memory, tombstones and ledgers are never modified. */
@@ -110,6 +125,7 @@ export async function pruneCheckpoints(
     await query("SET LOCAL lock_timeout = '1s'");
     if (!(await query('SELECT pg_try_advisory_xact_lock(1050901, 40) AS locked')).rows[0].locked) {
       report.skipped = true;
+      report.diagnostics = { passSkipReason: 'busy' };
       return report;
     }
     await authorize();
@@ -118,6 +134,7 @@ export async function pruneCheckpoints(
       to_regclass('trip_chat.checkpoint_blobs') AS blobs, to_regclass('trip_chat.checkpoint_writes') AS writes`);
     if (!tables.rows[0].checkpoints || !tables.rows[0].blobs || !tables.rows[0].writes) {
       report.skipped = true;
+      report.diagnostics = { passSkipReason: 'missing-tables' };
       return report;
     }
     const candidates = await query(`WITH ranked AS (
@@ -126,9 +143,21 @@ export async function pruneCheckpoints(
       FROM trip_chat.checkpoints
     ) SELECT DISTINCT thread_id FROM ranked WHERE n > $1
       AND checkpoint->>'ts' < $2 ORDER BY thread_id LIMIT $3`, [options.keepLatest, cutoff, options.maxThreads]);
+    const diagnostics: CheckpointPruningCounts = {
+      candidateThreads: candidates.rows.length, inspectedThreads: 0, inspectedCheckpoints: 0,
+      busyThreads: 0, malformedThreads: 0, unsupportedThreads: 0, oversizedThreads: 0,
+      noEligibleThreads: 0, deferredThreads: 0,
+    };
+    report.diagnostics = diagnostics;
     for (const { thread_id: thread } of candidates.rows) {
-      if (report.checkpoints >= options.maxCheckpoints) break;
-      if (!(await query('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked', [thread])).rows[0].locked) continue;
+      if (report.checkpoints >= options.maxCheckpoints) {
+        diagnostics.deferredThreads = diagnostics.candidateThreads - diagnostics.inspectedThreads - diagnostics.busyThreads;
+        break;
+      }
+      if (!(await query('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked', [thread])).rows[0].locked) {
+        diagnostics.busyThreads++;
+        continue;
+      }
       await authorize();
       checkSignal(signal);
       // Validate ALL reference metadata, including newer/other-namespace rows.
@@ -138,7 +167,16 @@ export async function pruneCheckpoints(
         metadata FROM trip_chat.checkpoints WHERE thread_id = $1
         ORDER BY checkpoint_ns, checkpoint_id DESC LIMIT $2`, [thread, MAX_THREAD_CHECKPOINTS + 1]);
       const rows = inspected.rows as CheckpointRow[];
-      if (rows.length > MAX_THREAD_CHECKPOINTS || !rows.every(validCheckpoint)) continue;
+      diagnostics.inspectedThreads++;
+      // Includes the single overflow sentinel row, not unqueried thread rows.
+      diagnostics.inspectedCheckpoints += rows.length;
+      if (rows.length > MAX_THREAD_CHECKPOINTS) { diagnostics.oversizedThreads++; continue; }
+      let reason: ReturnType<typeof checkpointSkipReason>;
+      for (const row of rows) {
+        reason = checkpointSkipReason(row);
+        if (reason) break;
+      }
+      if (reason) { diagnostics[reason]++; continue; }
       const rank = new Map<string, number>();
       const doomed: { checkpoint_ns: string; checkpoint_id: string }[] = [];
       for (const row of rows) {
@@ -149,7 +187,7 @@ export async function pruneCheckpoints(
           doomed.push({ checkpoint_ns: row.checkpoint_ns, checkpoint_id: row.checkpoint_id });
         }
       }
-      if (!doomed.length) continue;
+      if (!doomed.length) { diagnostics.noEligibleThreads++; continue; }
       // Freeze the bounded reference sets once per statement. Inlining them
       // can rescan the doomed JSON and checkpoints for every auxiliary row.
       const cte = `WITH doomed AS MATERIALIZED (

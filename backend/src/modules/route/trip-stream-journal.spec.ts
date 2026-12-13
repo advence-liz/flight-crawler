@@ -1,4 +1,27 @@
 import { TripStreamJournal } from './trip-stream-journal';
+import type { Pool } from 'pg';
+
+it('reads only SQL-filtered new events while validating the cursor against the full event count', async () => {
+  const frame = { id: 100, requestId: 'request', event: { type: 'text-delta', delta: 'new' } };
+  const query = jest.fn().mockResolvedValue({ rows: [{ owner: 'owner', events: [frame], event_count: 100,
+    bytes: 1000000, terminal: false, expires: 1000, session: 'session' }] });
+  const journal = new TripStreamJournal({ query } as unknown as Pool, () => 0);
+  await expect(journal.read('account', 'request', 'session', 99)).resolves.toMatchObject({ events: [frame], terminal: false });
+  const [sql, params] = query.mock.calls[0];
+  expect(sql).toContain('jsonb_path_query_array');
+  expect(sql).toContain('jsonb_array_length(events) AS event_count');
+  expect(params).toEqual(['account', 'request', 'session', 99, 0]);
+  query.mockResolvedValueOnce({ rows: [{ owner: 'owner', events: [], event_count: 100, terminal: true, expires: 1000, session: 'session' }] });
+  await expect(journal.read('account', 'request', 'session', 100)).resolves.toMatchObject({ events: [], terminal: true });
+  await expect(journal.read('account', 'request', 'session', 101)).rejects.toMatchObject({ status: 400 });
+});
+
+it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])('rejects invalid cursors before reading PostgreSQL: %s', async after => {
+  const query = jest.fn();
+  const journal = new TripStreamJournal({ query } as unknown as Pool);
+  await expect(journal.read('account', 'request', 'session', after)).rejects.toMatchObject({ status: 400 });
+  expect(query).not.toHaveBeenCalled();
+});
 
 it('durably orders, isolates, deduplicates terminal events and fences stale producers', async () => {
   const journal = new TripStreamJournal();

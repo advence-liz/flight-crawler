@@ -60,7 +60,7 @@ describe('checkpoint pruning input boundaries', () => {
     const query = jest.fn(async (sql: string) => ({ rows: sql.includes('pg_try_advisory') ? [{ locked: true }] : [{}] }));
     const release = jest.fn();
     connect.mockResolvedValueOnce({ query, release });
-    await expect(pruneCheckpoints(pool, options, now, signal())).resolves.toEqual({ skipped: true, threads: 0, checkpoints: 0, blobs: 0, writes: 0 });
+    await expect(pruneCheckpoints(pool, options, now, signal())).resolves.toEqual({ skipped: true, threads: 0, checkpoints: 0, blobs: 0, writes: 0, diagnostics: { passSkipReason: 'missing-tables' } });
     expect(query.mock.calls.some(([sql]) => sql.includes('DELETE'))).toBe(false);
     expect(release).toHaveBeenCalledTimes(1);
   });
@@ -84,6 +84,62 @@ describe('checkpoint pruning input boundaries', () => {
       expect(sql).toContain('doomed AS MATERIALIZED');
       expect(sql).toContain('retained AS MATERIALIZED');
     }
+  });
+  const validRow = (checkpoint_id = '1') => ({
+    checkpoint_ns: '', checkpoint_id, parent_checkpoint_id: null,
+    checkpoint: { ts: '2000-01-01T00:00:00.000Z', channel_versions: { state: '1' } },
+    metadata: { source: 'loop', step: 1, parents: {} },
+  });
+  const fixture = (threads: Record<string, unknown[]>, busy = new Set<string>(), globalBusy = false) => {
+    const query = jest.fn(async (sql: string, values: unknown[] = []) => {
+      if (sql.includes('pg_try_advisory')) return { rows: [{ locked: values.length ? !busy.has(String(values[0])) : !globalBusy }] };
+      if (sql.includes('to_regclass')) return { rows: [{ checkpoints: 'present', blobs: 'present', writes: 'present' }] };
+      if (sql.includes('WITH ranked')) return { rows: Object.keys(threads).map(thread_id => ({ thread_id })) };
+      if (sql.includes('SELECT checkpoint_ns, checkpoint_id')) return { rows: threads[String(values[0])] };
+      return { rows: [{ count: '1' }], rowCount: 1 };
+    });
+    connect.mockResolvedValueOnce({ query, release: jest.fn() });
+    return query;
+  };
+  it('counts actual bounded candidates, inspections and distinct skip reasons without record values', async () => {
+    const query = fixture({
+      'private-busy': [],
+      'private-malformed': [{ ...validRow(), checkpoint: { ts: 'invalid-private-value' } }],
+      'private-subgraph': [{ ...validRow(), metadata: { source: 'loop', step: 1, parents: { private: 'parent' } } }],
+      'private-delta': [{ ...validRow(), metadata: { source: 'loop', step: 1, parents: {}, counters_since_delta_snapshot: {} } }],
+      'private-oversized': Array.from({ length: 10001 }, () => validRow()),
+      'private-no-eligible': [validRow()],
+      'private-eligible': ['3', '2', '1'].map(validRow),
+    }, new Set(['private-busy']));
+    const result = await pruneCheckpoints(pool, options, now, signal());
+    expect(result).toMatchObject({ threads: 1, checkpoints: 1, diagnostics: {
+      candidateThreads: 7, inspectedThreads: 6, inspectedCheckpoints: 10008,
+      busyThreads: 1, malformedThreads: 1, unsupportedThreads: 2, oversizedThreads: 1,
+      noEligibleThreads: 1, deferredThreads: 0,
+    } });
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(query.mock.calls.filter(([sql]) => sql.includes('WITH ranked'))).toHaveLength(1);
+    expect(query.mock.calls.filter(([sql]) => sql.includes('SELECT checkpoint_ns, checkpoint_id'))).toHaveLength(6);
+    expect(query.mock.calls.filter(([sql]) => sql.includes('DELETE'))).toHaveLength(3);
+  });
+  it.each([false, true])('reports candidates not inspected after the existing checkpoint cap (dryRun=%s)', async dryRun => {
+    const query = fixture({ first: ['3', '2', '1'].map(validRow), deferred: [validRow()] });
+    const result = await pruneCheckpoints(pool, { ...options, dryRun, maxCheckpoints: 1 }, now, signal());
+    expect(result).toMatchObject({ checkpoints: 1, diagnostics: {
+      candidateThreads: 2, inspectedThreads: 1, inspectedCheckpoints: 3, deferredThreads: 1,
+      busyThreads: 0, malformedThreads: 0, unsupportedThreads: 0, oversizedThreads: 0, noEligibleThreads: 0,
+    } });
+    expect(query.mock.calls.filter(([sql]) => sql.includes('SELECT checkpoint_ns, checkpoint_id'))).toHaveLength(1);
+  });
+  it('distinguishes an empty candidate set from a globally busy pass without inventing inspections', async () => {
+    fixture({});
+    await expect(pruneCheckpoints(pool, options, now, signal())).resolves.toMatchObject({ diagnostics: {
+      candidateThreads: 0, inspectedThreads: 0, inspectedCheckpoints: 0, busyThreads: 0,
+      malformedThreads: 0, unsupportedThreads: 0, oversizedThreads: 0, noEligibleThreads: 0, deferredThreads: 0,
+    } });
+    const query = fixture({}, new Set(), true);
+    await expect(pruneCheckpoints(pool, options, now, signal())).resolves.toMatchObject({ skipped: true, diagnostics: { passSkipReason: 'busy' } });
+    expect(query.mock.calls.some(([sql]) => sql.includes('WITH ranked'))).toBe(false);
   });
   it('sanitizes connection failures', async () => {
     connect.mockRejectedValueOnce(new Error('postgres://secret records'));
@@ -200,10 +256,10 @@ describe('checkpoint pruning input boundaries', () => {
     try {
       await owner.query('BEGIN');
       await owner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [threadId(id)]);
-      await expect(run()).resolves.toMatchObject({ skipped: false, threads: 0, checkpoints: 0 });
+      await expect(run()).resolves.toMatchObject({ skipped: false, threads: 0, checkpoints: 0, diagnostics: { candidateThreads: 1, inspectedThreads: 0, inspectedCheckpoints: 0, busyThreads: 1 } });
       expect(await snapshot(id)).toEqual(before);
       await owner.query('SELECT pg_advisory_xact_lock(1050901, 40)');
-      await expect(run()).resolves.toEqual({ skipped: true, threads: 0, checkpoints: 0, blobs: 0, writes: 0 });
+      await expect(run()).resolves.toEqual({ skipped: true, threads: 0, checkpoints: 0, blobs: 0, writes: 0, diagnostics: { passSkipReason: 'busy' } });
     } finally { await owner.query('ROLLBACK'); owner.release(); }
   });
 
@@ -230,7 +286,7 @@ describe('checkpoint pruning input boundaries', () => {
     const { id } = await seed();
     await pool.query(`UPDATE trip_chat.checkpoints SET checkpoint = ${expression} WHERE thread_id = $1 AND checkpoint_id = (SELECT max(checkpoint_id) FROM trip_chat.checkpoints WHERE thread_id = $1)`, [threadId(id)]);
     const before = await snapshot(id);
-    await expect(run()).resolves.toMatchObject({ checkpoints: 0, blobs: 0, writes: 0 });
+    await expect(run()).resolves.toMatchObject({ checkpoints: 0, blobs: 0, writes: 0, diagnostics: { candidateThreads: 1, inspectedThreads: 1, malformedThreads: 1 } });
     expect(await snapshot(id)).toEqual(before);
   });
 
@@ -278,7 +334,7 @@ describe('checkpoint pruning input boundaries', () => {
     await pool.query(`INSERT INTO trip_chat.checkpoints (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, checkpoint, metadata)
       SELECT c.thread_id, 'oversized', lpad(n::text, 5, '0'), NULL, c.checkpoint, c.metadata
       FROM (SELECT * FROM trip_chat.checkpoints WHERE thread_id = $1 LIMIT 1) c CROSS JOIN generate_series(1, 10001) n`, [threadId(id)]);
-    await expect(run()).resolves.toMatchObject({ threads: 0, checkpoints: 0, blobs: 0, writes: 0 });
+    await expect(run()).resolves.toMatchObject({ threads: 0, checkpoints: 0, blobs: 0, writes: 0, diagnostics: { candidateThreads: 1, inspectedThreads: 1, inspectedCheckpoints: 10001, oversizedThreads: 1 } });
     expect((await pool.query('SELECT count(*) FROM trip_chat.checkpoints WHERE thread_id = $1 AND checkpoint_ns = $2', [threadId(id), 'oversized'])).rows[0].count).toBe('10001');
   });
 
