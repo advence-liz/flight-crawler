@@ -11,6 +11,7 @@ import { z } from 'zod/v4';
 import { tripSearchCriteria } from './ai-trip-intent';
 import { TripAgentService } from './trip-agent.service';
 import { TripPersonalMemory, type PersonalMemoryChanges } from './trip-personal-memory';
+import { compactSummary, modelContext, type SummaryAnchor, type ContextMessage } from './trip-context-memory';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { TripAiBudget } from './trip-ai-budget';
 import { TripConversationHistory, type ConversationMemory, type ConversationTurn } from './trip-conversation-history';
@@ -36,6 +37,7 @@ const state = Annotation.Root({
   traceTurn: Annotation<number>(),
   historyCount: Annotation<number>(),
   summary: Annotation<string>(),
+  summaryThrough: Annotation<SummaryAnchor | undefined>(),
   pendingMemory: Annotation<PersonalMemoryChanges | null>(),
 });
 const MAX_TURNS = 5;
@@ -54,24 +56,28 @@ export class TripConversationService implements OnModuleDestroy {
   private createGraph(saver: BaseCheckpointSaver, store: BaseStore) {
     const personal = new TripPersonalMemory(store);
     return new StateGraph(state)
-      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, historyCount = 0, summary = '' }, config: RunnableConfig) => {
+      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, historyCount = 0, summary = '', summaryThrough }, config: RunnableConfig) => {
         if (!incoming) throw new BadRequestException('请提供一条有效的对话消息');
-        const text = (items: Turn[]) => items.flatMap(({ message, reply }) => [
-          { role: 'user', content: message.text }, { role: 'assistant', content: reply.text },
+        const text = (items: Turn[]): ContextMessage[] => items.flatMap(({ message, reply }) => [
+          { role: 'user' as const, content: message.text }, { role: 'assistant' as const, content: reply.text },
         ]);
         const older = turns.slice(0, Math.max(0, turns.length - MAX_TURNS + 1));
         const recent = turns.slice(-MAX_TURNS + 1);
-        if (older.length) summary = await this.agent.summarize(summary, text(older), { sessionId: traceSession, turn: traceTurn });
+        if (older.length) {
+          summary = await compactSummary(summary, text(older), (prior, batch, signal) =>
+            this.agent.summarize(prior, batch, { sessionId: traceSession, turn: traceTurn }, signal));
+          summaryThrough = { sequence: historyCount - recent.length, messageId: older.at(-1)!.message.id };
+        }
         const thread = config.configurable!.thread_id as string;
         const personalMemory = await personal.read(thread);
         const emit = this.events.getStore();
-        const request = { messages: [...text(recent), { role: 'user', content: incoming.text }], previous,
+        const request = { messages: modelContext([...text(recent), { role: 'user', content: incoming.text }], summary), previous,
           ...(Object.keys(personalMemory).length ? { personalMemory } : {}),
           ...(summary ? { summary } : {}), ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) };
         const trace = { sessionId: traceSession, turn: traceTurn };
         const { memoryChanges, ...reply } = await (emit ? this.agent.chat(request, trace, undefined, true, emit)
           : this.agent.chat(request, trace, undefined, true));
-        return { incoming: null, pendingMemory: memoryChanges ?? null, turns: [...recent, { message: incoming, reply }], summary, historyCount: historyCount + 1,
+        return { incoming: null, pendingMemory: memoryChanges ?? null, turns: [...recent, { message: incoming, reply }], summary, summaryThrough, historyCount: historyCount + 1,
           previous: reply.criteria ?? previous, unverifiedConstraints: reply.unverifiedConstraints ?? unverifiedConstraints };
       })
       .addEdge(START, 'answer')
@@ -162,20 +168,32 @@ export class TripConversationService implements OnModuleDestroy {
     snapshot.pendingMemory = null;
   }
 
+  private async summaryMatches(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string, memory: Partial<typeof state.State>) {
+    // Legacy summaries remain readable; only newly anchored summaries claim provenance.
+    const anchor = memory.summaryThrough;
+    if (!anchor) return true;
+    if (!memory.traceSession || !memory.summary || !Number.isSafeInteger(anchor.sequence) || anchor.sequence <= 0
+      || anchor.sequence !== (memory.historyCount ?? 0) - (memory.turns?.length ?? 0)) return false;
+    const source = await context.archive.page(thread, memory.traceSession, anchor.sequence + 1, 1);
+    return source.turns.length === 1 && source.turns[0].message.id === anchor.messageId;
+  }
+
   private async load(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string) {
     const config = { configurable: { thread_id: thread }, durability: 'sync' as const };
     await context.archive.migrate(thread);
     const { values } = await context.graph.getState(config);
     const snapshot = values as Partial<typeof state.State>;
     await this.finishMemory(context, thread, snapshot);
-    if (snapshot.turns?.length) return snapshot;
+    if (snapshot.turns?.length && await this.summaryMatches(context, thread, snapshot)) return snapshot;
     const session = await context.archive.current(thread);
     if (!session) return snapshot;
     const header = await context.archive.header(thread, session);
     if (!header) throw new ServiceUnavailableException('会话历史暂不可用');
     const page = await context.archive.page(thread, session, undefined, MAX_TURNS);
     const restored: ConversationMemory = { turns: page.turns, traceSession: session, traceTurn: header.traceTurn,
-      historyCount: header.historyCount, summary: header.summary, previous: header.previous, unverifiedConstraints: header.unverifiedConstraints };
+      historyCount: header.historyCount, summary: header.summary, summaryThrough: header.summaryThrough,
+      previous: header.previous, unverifiedConstraints: header.unverifiedConstraints };
+    if (!await this.summaryMatches(context, thread, restored)) throw new ServiceUnavailableException('摘要与历史不一致，请稍后重新加载；原始历史仍保留');
     await context.graph.updateState(config, restored, 'answer');
     return restored;
   }
@@ -234,7 +252,8 @@ export class TripConversationService implements OnModuleDestroy {
       if (header.archived) throw new ConflictException('请先恢复已归档的会话');
       const recent = await context.archive.page(thread, session, undefined, MAX_TURNS);
       const memory = { turns: recent.turns, traceSession: session, traceTurn: header.traceTurn, historyCount: header.historyCount,
-        previous: header.previous, unverifiedConstraints: header.unverifiedConstraints, summary: header.summary ?? '', incoming: null };
+        previous: header.previous, unverifiedConstraints: header.unverifiedConstraints, summary: header.summary ?? '', summaryThrough: header.summaryThrough, incoming: null };
+      if (!await this.summaryMatches(context, thread, memory)) throw new ServiceUnavailableException('摘要与历史不一致，请重新加载');
       await context.saver.deleteThread(thread);
       await context.graph.updateState({ configurable: { thread_id: thread } }, memory, 'answer');
       await context.archive.save(thread, memory);

@@ -229,6 +229,66 @@ it('compacts model context to ten stored messages while retaining and paginating
   } finally { await service.onModuleDestroy(); }
 });
 
+it('bounds long model context and summary inputs without truncating raw history', async () => {
+  const { service, chat, summarize } = setup();
+  const account = randomUUID();
+  const long = '完整开头' + '航班说明'.repeat(6000) + '完整结尾';
+  chat.mockReset().mockResolvedValueOnce({ text: long }).mockResolvedValue({ text: '继续说明' });
+  try {
+    for (let n = 1; n <= 6; n++) await service.send(account, { id: `long-${n}`, text: `查询 ${n}` }, async () => {});
+    const excerpt = chat.mock.calls[1][0].messages[1].content;
+    expect(excerpt.length).toBeLessThanOrEqual(1500);
+    expect(excerpt).toContain('上下文摘录');
+    expect(excerpt.startsWith('完整开头')).toBe(true);
+    expect(excerpt.endsWith('完整结尾')).toBe(true);
+    expect(summarize.mock.calls.length).toBeGreaterThan(1);
+    for (const [summary, messages] of summarize.mock.calls) {
+      expect(JSON.stringify({ previousSummary: summary, messages }).length).toBeLessThanOrEqual(12000);
+    }
+    const summarized = summarize.mock.calls.flatMap(([, messages]) => messages).filter(item => item.role === 'assistant').map(item => item.content).join('');
+    expect(summarized).toBe(long);
+    expect((await service.read(account)).turns[0].reply.text).toBe(long);
+  } finally { await service.onModuleDestroy(); }
+});
+
+it('persists summary anchors and repairs a mismatching checkpoint from the archived source without model calls', async () => {
+  const { service, chat, summarize } = setup();
+  const account = randomUUID();
+  try {
+    for (let n = 1; n <= 8; n++) await service.send(account, { id: `anchored-${n}`, text: `请求 ${n}` }, async () => {});
+    const context = await service['getStore']();
+    const config = service['config'](account);
+    const good = (await context.graph.getState(config)).values;
+    expect(good.summaryThrough).toEqual({ sequence: 3, messageId: 'anchored-3' });
+    await context.graph.updateState(config, { summary: '错误的摘要', summaryThrough: { sequence: 3, messageId: 'wrong-message' } }, 'answer');
+    const calls = [chat.mock.calls.length, summarize.mock.calls.length];
+    await service.page(account);
+    const restored = (await context.graph.getState(config)).values;
+    expect(restored.summary).toBe(good.summary);
+    expect(restored.summaryThrough).toEqual(good.summaryThrough);
+    expect([chat.mock.calls.length, summarize.mock.calls.length]).toEqual(calls);
+  } finally { await service.onModuleDestroy(); }
+});
+
+it('does not advance summary provenance or lose history when a later compaction batch fails', async () => {
+  const { service, chat, summarize } = setup();
+  const account = randomUUID();
+  chat.mockReset().mockResolvedValueOnce({ text: '长回复'.repeat(8000) }).mockResolvedValue({ text: '继续' });
+  try {
+    for (let n = 1; n <= 5; n++) await service.send(account, { id: `partial-${n}`, text: `请求 ${n}` }, async () => {});
+    summarize.mockResolvedValueOnce('部分摘要').mockRejectedValueOnce(new Error('second batch failed'));
+    await expect(service.send(account, { id: 'partial-6', text: '继续' }, async () => {})).rejects.toMatchObject({ status: 503 });
+    const context = await service['getStore']();
+    const snapshot = (await context.graph.getState(service['config'](account))).values;
+    expect(snapshot.summaryThrough).toBeUndefined();
+    expect(snapshot.historyCount).toBe(5);
+    expect((await service.read(account)).turns).toHaveLength(5);
+    expect(chat).toHaveBeenCalledTimes(5);
+    await service.send(account, { id: 'partial-6', text: '继续' }, async () => {});
+    expect(chat).toHaveBeenCalledTimes(6);
+  } finally { await service.onModuleDestroy(); }
+});
+
 it('archives old sessions on new dialogue without mixing them into current memory or another account', async () => {
   const { service, chat } = setup();
   const account = randomUUID();
@@ -354,11 +414,15 @@ it('archives every surviving legacy checkpoint turn before shrinking the model w
     expect(stored.rows.map(row => row.value)).toEqual(all);
     expect((await pool.query("SELECT key FROM trip_chat.store WHERE namespace_path LIKE $1", [`trip%:${thread}%`])).rows).toEqual([]);
     expect(summarize).toHaveBeenCalledTimes(3);
+    expect((await saver.getTuple(config))?.checkpoint.channel_values.summaryThrough).toEqual({ sequence: 3, messageId: 'pg-3' });
+    expect((await pool.query('SELECT value FROM trip_chat.conversation_sessions WHERE thread_id = $1', [thread])).rows[0].value.summaryThrough)
+      .toEqual({ sequence: 3, messageId: 'pg-3' });
     await saver.deleteThread(thread);
     expect(await saver.getTuple(config)).toBeUndefined();
     expect((await next.service.read(account)).turns).toEqual(all);
     expect(next.chat).not.toHaveBeenCalled();
     expect((await saver.getTuple(config))?.checkpoint.channel_values.turns).toEqual(all.slice(-5));
+    expect((await saver.getTuple(config))?.checkpoint.channel_values.summaryThrough).toEqual({ sequence: 3, messageId: 'pg-3' });
     await expect(next.service.send(account, all[0].message, reserve)).resolves.toEqual(all[0]);
     expect(reserve).toHaveBeenCalledTimes(8);
     await next.service.send(account, { id: 'pg-9', text: '沿用需求继续' }, reserve);

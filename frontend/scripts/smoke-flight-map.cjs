@@ -87,12 +87,44 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
           assert.equal(await page.$('[data-testid="flight-map-selection"] button[aria-label="规划路线"]'), null, 'pinch zoom must not select a city');
           point = await locateLabel(city);
           const beforePan = await page.evaluate(() => window.__mapChart.getOption().series[0].center);
+          // Pan from the visible graph interior, not a label which may lie outside
+          // GraphView's roam rectangle after pinch/force layout. Keep real input frame-paced.
+          const panPoint = await page.evaluate(() => {
+            const chart = window.__mapChart;
+            const bounds = document.querySelector('.echarts-for-react').getBoundingClientRect();
+            const rect = chart._chartsViews[0].group.getBoundingRect().clone(); rect.applyTransform(chart._chartsViews[0].group.transform);
+            const left = Math.max(bounds.left + rect.x, bounds.left, 0);
+            const right = Math.min(bounds.left + rect.x + rect.width, bounds.right, innerWidth);
+            const top = Math.max(bounds.top + rect.y, bounds.top, 0);
+            const bottom = Math.min(bounds.top + rect.y + rect.height, bounds.bottom, innerHeight);
+            if (right - left < 40 || bottom - top < 40) throw new Error('No visible graph area for a pan');
+            return { x: (left + right) / 2, y: (top + bottom) / 2 };
+          });
+          const nextFrame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => done())));
           const pan = await page.target().createCDPSession();
-          await pan.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: point.x, y: point.y, id: 0 }] });
-          for (const offset of [6, 12, 18]) await pan.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x + offset, y: point.y + offset, id: 0 }] });
+          await pan.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...panPoint, id: 0 }] });
+          await nextFrame();
+          const panStart = await page.evaluate(() => window.__mapChart._chartsViews[0]._controller._dragging);
+          assert.equal(panStart, true, 'the real touch must enter map roaming before moves');
+          for (const offset of [6, 12, 18]) {
+            await pan.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: panPoint.x + offset, y: panPoint.y + offset, id: 0 }] });
+            await nextFrame();
+          }
           await pan.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
           await pan.detach();
-          await page.waitForFunction(center => JSON.stringify(window.__mapChart.getOption().series[0].center) !== JSON.stringify(center), {}, beforePan);
+          try {
+            await page.waitForFunction(center => JSON.stringify(window.__mapChart.getOption().series[0].center) !== JSON.stringify(center), {}, beforePan);
+          } catch (error) {
+            console.error('Map pan diagnostics', await page.evaluate(({ point, panStart }) => {
+              const chart = window.__mapChart;
+              const view = chart._chartsViews[0];
+              const bounds = document.querySelector('.echarts-for-react').getBoundingClientRect();
+              const rect = view.group.getBoundingRect().clone(); rect.applyTransform(view.group.transform);
+              return { point, panStart, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+                local: { x: point.x - bounds.left, y: point.y - bounds.top }, center: chart.getOption().series[0].center };
+            }, { point: panPoint, panStart }));
+            throw error;
+          }
           assert.equal(await page.$('[data-testid="flight-map-selection"] button[aria-label="规划路线"]'), null, 'panning must not select a city');
           point = await locateLabel(city);
         }
