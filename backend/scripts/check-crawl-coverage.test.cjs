@@ -173,6 +173,50 @@ test('live WAL reads committed evidence (no immutable bypass)', async t => {
   await run(db, 'DELETE FROM flights');
   try { assert.equal(audit(f).status, 1, 'must observe committed WAL deletion'); } finally { await close(db); }
 });
+for (const status of ['running', 'success', 'failed']) {
+  test(`workflow reads a 600KB ${status} progress response without command-line argument limits`, t => {
+    const dir = mkdtempSync(join(tmpdir(), 'crawl-progress-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'response.json');
+    writeFileSync(file, JSON.stringify({ status, details: { taskResults: 'x'.repeat(600000) } }));
+    const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
+    const refresh = workflow.jobs['crawl-and-publish'].steps.find(s => s.run?.includes('/initialize/refresh'));
+    const statement = refresh.run.split('\n').find(line => line.trimStart().startsWith('STATUS='));
+    assert(statement, 'Execute the actual workflow parser, not a substitute');
+    assert(!statement.includes('process.argv'), 'Linux rejects a single JSON argument above 128KB even when macOS accepts it');
+    const result = spawnSync('/bin/bash', ['-e', '-c', `LOG=$(cat "$1")\n${statement}\nprintf '%s' "$STATUS"`, 'test', file],
+      { encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, status);
+  });
+}
+test('workflow reads a large task creation response without repeating the POST', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'crawl-progress-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'response.json');
+  writeFileSync(file, JSON.stringify({ taskId: 859, details: 'x'.repeat(600000) }));
+  const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
+  const refresh = workflow.jobs['crawl-and-publish'].steps.find(s => s.run?.includes('/initialize/refresh'));
+  const statement = refresh.run.split('\n').find(line => line.trimStart().startsWith('TASK_ID='));
+  assert(!statement.includes('process.argv'), 'Task creation JSON must also use stdin on Linux');
+  const result = spawnSync('/bin/bash', ['-e', '-c', `RESP=$(cat "$1")\n${statement}\nprintf '%s' "$TASK_ID"`, 'test', file],
+    { encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '859');
+});
+test('workflow retains failed-run SQLite evidence only after stopping its writer', () => {
+  const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
+  const steps = workflow.jobs['crawl-and-publish'].steps;
+  const stop = steps.findIndex(s => s.name === '停止后端');
+  const evidence = steps.findIndex(s => s.uses === 'actions/upload-artifact@v4');
+  assert(evidence > stop);
+  assert(steps[evidence].if.includes('failure()'));
+  assert(steps[evidence].if.includes('steps.stop.outcome'));
+  assert(steps[evidence].with.path.includes('flight-crawler.db'));
+  assert(steps[evidence].with.path.includes('flight-crawler.db-wal'));
+  assert(steps[evidence].with.path.includes('flight-crawler.db-shm'));
+  assert(!steps[evidence].with.path.includes('server.log'));
+});
 test('workflow restores persisted seed before startup and gates twice without whole-refresh retries or debug publication', () => {
   const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
   assert.equal(workflow.concurrency.group, 'daily-crawl'); assert.equal(workflow.concurrency['cancel-in-progress'], false);
