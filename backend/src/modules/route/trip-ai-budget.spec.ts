@@ -194,7 +194,7 @@ const connectionString = process.env.TEST_TRIP_AI_DATABASE_URL;
     await pool.query('TRUNCATE trip_ai_attempts, trip_ai_days; UPDATE trip_ai_settings SET limit_nano_cny = NULL');
     jest.spyOn(app.get(SiteAuthService), 'user').mockImplementation(async req => {
       if (req.headers.cookie !== 'fixture=admin') throw new UnauthorizedException();
-      return { id: 'fixture', name: 'Fixture', email: 'admin@example.test', active: true, hasToken: false, todayCalls: 0, isAdmin: true };
+      return { id: 'fixture', name: 'Fixture', email: 'admin@example.test', emailVerified: true, active: true, hasToken: false, todayCalls: 0, isAdmin: true };
     });
     jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected provider call'));
   });

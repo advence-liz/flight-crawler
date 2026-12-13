@@ -7,7 +7,7 @@ import { FlightMcpQuota, type SiteIdentity } from './flight-mcp-quota';
 type Mailer = (email: string, code: string) => Promise<void>;
 type Provider = { clientId: string; clientSecret: string };
 type RuntimeConfig = { origin: string; secret: string; databaseUrl: string; github?: Provider; google?: Provider; mail?: Mailer; emailDayLimit: number };
-type Runtime = { handle(req: Request, res: Response): Promise<unknown>; session(headers: Request['headers']): Promise<SiteIdentity | null>; revokeCli(headers: Request['headers']): Promise<boolean>; close(): Promise<void> };
+type Runtime = { handle(req: Request, res: Response): Promise<unknown>; session(headers: Request['headers']): Promise<SiteIdentity | null>; withCredential<T>(headers: Request['headers'], operation: (identity: SiteIdentity) => Promise<T>): Promise<T>; revokeCli(headers: Request['headers']): Promise<boolean>; close(): Promise<void> };
 @Injectable()
 export class SiteAuthService implements OnModuleDestroy {
   private runtime?: Runtime;
@@ -44,7 +44,7 @@ export class SiteAuthService implements OnModuleDestroy {
     this.runtime = runtime.buildSiteAuth(this.config, this.access);
   }
 
-  status() { return { email: Boolean(this.config?.mail && this.config.emailDayLimit > 0), github: Boolean(this.config?.github), google: Boolean(this.config?.google) }; }
+  status() { return { email: Boolean(this.config?.mail && this.config.emailDayLimit > 0), github: Boolean(this.config?.github), google: Boolean(this.config?.google), password: Boolean(this.config && this.runtime) }; }
 
   // Must run ahead of Nest's JSON parser. Better Auth reads the original request stream.
   middleware = (req: Request, res: Response, next: NextFunction) => {
@@ -62,7 +62,7 @@ export class SiteAuthService implements OnModuleDestroy {
   async user(req: Request, write = false) {
     const cli = req.headers.authorization !== undefined;
     if (!this.runtime || (!req.headers.cookie && !cli)) throw new UnauthorizedException('请先登录');
-    if (cli && (req.headers.cookie || req.headers.origin)) throw new ForbiddenException('CLI 凭据不可混用浏览器身份');
+    if (cli && (req.headers.cookie !== undefined || req.headers.origin !== undefined)) throw new ForbiddenException('CLI 凭据不可混用浏览器身份');
     if (write && !cli && req.headers.origin !== this.config!.origin) throw new ForbiddenException('请求来源无效');
     if (this.inFlight >= 8) throw new ServiceUnavailableException('登录服务繁忙');
     this.inFlight++;
@@ -72,13 +72,24 @@ export class SiteAuthService implements OnModuleDestroy {
       const user = await this.access.siteUser(identity);
       if (!user?.active) throw new ForbiddenException('此账号已停用');
       const admin = process.env.SITE_ADMIN_EMAIL?.trim().toLowerCase();
-      return { ...user, isAdmin: Boolean(admin && identity.email.trim().toLowerCase() === admin) };
+      return { ...user, email: identity.email, emailVerified: identity.emailVerified === true,
+        isAdmin: Boolean(admin && identity.emailVerified === true && identity.email.trim().toLowerCase() === admin) };
     } finally { this.inFlight--; }
+  }
+
+  async issueMcp(req: Request) {
+    await this.user(req, true);
+    if (!this.runtime || req.headers.authorization) throw new ForbiddenException('请求来源无效');
+    return this.runtime.withCredential(req.headers, async identity => {
+      const user = await this.access.siteUser(identity);
+      if (!user?.active) throw new ForbiddenException('此账号已停用');
+      return this.access.issue(user.id);
+    });
   }
 
   async revokeCli(req: Request) {
     if (!this.runtime || !req.headers.authorization) throw new UnauthorizedException('请使用当前 CLI 会话');
-    if (req.headers.cookie || req.headers.origin) throw new ForbiddenException('CLI 凭据不可混用浏览器身份');
+    if (req.headers.cookie !== undefined || req.headers.origin !== undefined) throw new ForbiddenException('CLI 凭据不可混用浏览器身份');
     if (this.inFlight >= 8) throw new ServiceUnavailableException('登录服务繁忙');
     this.inFlight++;
     try {

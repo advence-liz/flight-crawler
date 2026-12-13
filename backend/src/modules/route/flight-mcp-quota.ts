@@ -21,7 +21,7 @@ export interface McpUser extends QueryResultRow {
   email: string | null;
 }
 
-export type SiteIdentity = { id: string; name: string; email: string };
+export type SiteIdentity = { id: string; name: string; email: string; emailVerified: boolean };
 
 @Injectable()
 export class FlightMcpQuota implements OnModuleDestroy {
@@ -141,12 +141,15 @@ export class FlightMcpQuota implements OnModuleDestroy {
     const existing = await this.query<McpUser>(`SELECT ${columns} FROM flight_mcp_users WHERE site_user_id = $1`, [identity.id]);
     if (existing.rows[0]) return existing.rows[0];
     const name = Array.from(identity.name.trim() || '网站用户').slice(0, 60).join('');
+    // Unverified email is only a login identifier, never an invitation/identity claim.
+    const conflict = identity.emailVerified === true ? `ON CONFLICT (login_email) DO UPDATE SET site_user_id = EXCLUDED.site_user_id
+      WHERE flight_mcp_users.site_user_id IS NULL OR flight_mcp_users.site_user_id = EXCLUDED.site_user_id` :
+      `ON CONFLICT (site_user_id) DO UPDATE SET site_user_id = EXCLUDED.site_user_id`;
     const result = await this.query<McpUser>(`
       INSERT INTO flight_mcp_users (id, name, login_email, site_user_id) VALUES ($1, $2, $3, $4)
-      ON CONFLICT (login_email) DO UPDATE SET site_user_id = EXCLUDED.site_user_id
-      WHERE flight_mcp_users.site_user_id IS NULL OR flight_mcp_users.site_user_id = EXCLUDED.site_user_id
+      ${conflict}
       RETURNING ${columns}
-    `, [randomUUID(), name, identity.email.toLowerCase(), identity.id]);
+    `, [randomUUID(), name, identity.emailVerified === true ? identity.email.toLowerCase() : null, identity.id]);
     return result.rows[0] ?? null;
   }
 

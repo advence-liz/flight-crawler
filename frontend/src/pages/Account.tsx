@@ -5,6 +5,8 @@ import { Link } from 'react-router-dom';
 import { beginSocialLogin, enterEmailCode, issueOwnMcpToken, revokeOwnMcpToken, sendEmailCode, signOutSite,
   MCP_ENDPOINT, SiteRequestError } from '@/api/site-auth';
 import { useAccountPage } from '@/hooks/useSiteSession';
+import PasswordAuth from '@/components/PasswordAuth';
+import RecoveryCodes from '@/components/RecoveryCodes';
 import styles from './Account.module.css';
 
 export default function Account() {
@@ -14,9 +16,15 @@ export default function Account() {
   const [sentTo, setSentTo] = useState('');
   const [busy, setBusy] = useState(false);
   const [token, setToken] = useState<string>();
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>();
+  const resetPasswordSession = () => { setToken(undefined); setSentTo(''); clearSession(); };
   const [copyStatus, setCopyStatus] = useState('');
   const [addressStatus, setAddressStatus] = useState('');
-  const [error, setError] = useState(new URLSearchParams(location.search).has('login') ? '登录未完成，请确认第三方账号邮箱已验证后重试。' : '');
+  const [error, setError] = useState(() => {
+    const query = new URLSearchParams(location.search);
+    return query.get('recovery') === 'error' ? 'GitHub 找回未完成，请确认已验证邮箱与找回邮箱一致，然后重新开始。'
+      : query.has('login') ? '登录未完成。请确认第三方邮箱已验证；已有密码账号请用密码登录，或通过 GitHub 已验证邮箱显式找回并绑定。' : '';
+  });
 
   async function action(fn: () => Promise<void>, fallback: string) {
     setBusy(true); setError('');
@@ -83,6 +91,7 @@ export default function Account() {
       </div>}
     </header>
     {error && <Alert type="error" showIcon message={error} className={styles.error} />}
+    {account?.emailVerified === false && <Alert type="info" showIcon className={styles.error} message="邮箱尚未验证，仅用作登录标识" description="不会据此关联同邮箱账号或获得管理员权限。账号数据按独立身份保存。" />}
     {account ? <div className={styles.workspace}>
       <section className={styles.connect} aria-labelledby="mcp-heading">
         <div className={styles.sectionHeading}>
@@ -118,6 +127,7 @@ export default function Account() {
         : options === null ? <Alert type="warning" showIcon message="暂时无法读取登录方式" action={<Button size="small" onClick={retry}>重试</Button>} />
         : <>
           {!providersEnabled && <Alert type="info" message="网站登录暂未开放，仍可直接查询航班。" />}
+          {options?.password && <PasswordAuth github={options.github} onAuthenticated={refresh} onCodes={setRecoveryCodes} onReset={resetPasswordSession} />}
           {(options?.github || options?.google) && <div className={styles.providers}>
             {options.github && <>
               <Button block icon={<GithubOutlined />} type="primary" disabled={busy} onClick={() => social('github')}>使用 GitHub 登录</Button>
@@ -130,7 +140,7 @@ export default function Account() {
                   </ol>
                   <p><strong>收不到验证邮件？</strong> 核对邮箱地址、查看垃圾邮件，或在 GitHub 上重发。</p>
                   <p><strong>GitHub 页面打不开？</strong> 可以稍后再试。查航班和手动规划行程都不需要登录。</p>
-                  <p>密码和验证码只在 GitHub 官网输入，不要填到随心飞或发给别人。</p>
+                  <p>GitHub 的密码和验证码只在 GitHub 官网输入，不要填到随心飞或发给别人。</p>
                 </div>
               </details>
             </>}
@@ -156,6 +166,8 @@ export default function Account() {
           <Link to="/destination" className={styles.guideLink}>先不登录，去查航班</Link>
         </>}
     </section>}
+    {account && options?.password && <div className={styles.passwordSettings}><PasswordAuth github={options.github} email={account.email} onAuthenticated={refresh} onCodes={setRecoveryCodes} onReset={resetPasswordSession} /></div>}
+    <RecoveryCodes codes={recoveryCodes} onDone={() => setRecoveryCodes(undefined)} />
     <Modal title="保存你的 MCP Token" open={Boolean(token)} destroyOnHidden onCancel={() => setToken(undefined)}
       footer={<Button type="primary" onClick={() => setToken(undefined)}>完成</Button>}>
       <Alert type="warning" showIcon message="仅显示这一次。请保存到可信的密钥工具，不要发到聊天或提交到仓库。" />
