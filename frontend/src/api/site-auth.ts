@@ -97,3 +97,25 @@ export const getAiUsage = (signal?: AbortSignal) => request<AiUsage>('/routes/ai
 
 export const updateAiBudget = (dailyLimitCny: string) =>
   request<void>('/routes/ai-trip/usage', 'PATCH', { dailyLimitCny });
+
+export type CleanupReport = {
+  at: string; status: 'ok' | 'partial' | 'failed'; dryRun: boolean;
+  targets: Array<{ id: string; roles: string[]; status: 'ok' | 'unavailable'; skipped: boolean;
+    threads: number; checkpoints: number; blobs: number; writes: number }>;
+};
+export type DatabaseBudgetSnapshot = {
+  enabled: boolean; scope: 'database-not-neon-project';
+  limits: { budgetBytes: number; warningBytes: number; criticalBytes: number };
+  policy: { enabled?: boolean; minAgeHours: number; keepLatest: number; maxThreads: number; maxCheckpoints: number; schedule: 'daily' };
+  platform: { compute: 'unavailable'; egress: 'unavailable' };
+  databases: Array<{ id: string; roles: Array<'chat' | 'usage' | 'budget'>; status: 'ok' | 'unavailable';
+    sampledAt?: string; bytes?: number; level: 'ok' | 'warning' | 'critical' | 'unknown';
+    tables: Array<{ schema: string; table: string; bytes: number }>; history: Array<{ at: string; bytes: number }>;
+    growthBytesPerDay?: number; daysToBudget?: number }>;
+  lastCleanup?: CleanupReport;
+};
+export type CheckpointCleanupRequest = { mode: 'preview' } | { mode: 'apply'; confirm: 'prune-checkpoints' };
+export const getDatabaseBudget = (signal?: AbortSignal) =>
+  request<DatabaseBudgetSnapshot>('/admin/database-budget', 'GET', undefined, 15_000, signal);
+export const cleanupDatabaseCheckpoints = (input: CheckpointCleanupRequest, signal?: AbortSignal) =>
+  request<CleanupReport>('/admin/database-budget/checkpoints', 'POST', input, 65_000, signal);

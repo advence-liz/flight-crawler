@@ -52,6 +52,7 @@ function Layout() {
     { key: '/trip-lab', icon: <AimOutlined />, label: '行程对照实验', signedInOnly: true },
     { key: '/ai-settings', icon: <SettingOutlined />, label: 'AI 设置', adminOnly: true },
     { key: '/analytics', icon: <UnorderedListOutlined />, label: '访问统计', adminOnly: true },
+    { key: '/database-budget', icon: <DatabaseOutlined />, label: '数据库预算', adminOnly: true },
     { key: '/user-management', icon: <TeamOutlined />, label: '用户管理', adminOnly: true },
     { key: '/flight-management', icon: <UnorderedListOutlined />, label: '航班管理', adminOnly: true },
     { key: '/airport-management', icon: <EnvironmentOutlined />, label: '机场管理', adminOnly: true },
