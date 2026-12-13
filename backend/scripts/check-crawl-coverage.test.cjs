@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } = require('node:fs');
+const { mkdtempSync, mkdirSync, copyFileSync, readFileSync, rmSync, writeFileSync, existsSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { resolve, join } = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -172,6 +172,153 @@ test('live WAL reads committed evidence (no immutable bypass)', async t => {
   const db = new sqlite.Database(f.file); await run(db, 'PRAGMA journal_mode=WAL');
   await run(db, 'DELETE FROM flights');
   try { assert.equal(audit(f).status, 1, 'must observe committed WAL deletion'); } finally { await close(db); }
+});
+async function patchDetails(db, id, edit) {
+  const row = await new Promise((res, rej) => db.get('SELECT details FROM crawler_logs WHERE id=?', [id], (e, r) => e ? rej(e) : res(r)));
+  const value = JSON.parse(row.details); edit(value);
+  await run(db, 'UPDATE crawler_logs SET details=? WHERE id=?', [JSON.stringify(value), id]);
+}
+async function recoveryFixture(t, mutate) {
+  const f = await fixture(t, async db => {
+    await setParent(db, d => {
+      d.coverageComplete = false;
+      Object.assign(d.coverageReport, { success: 1, failed: 1, invalid: 0, complete: false,
+        incompleteSample: [{ origin: 'Alpha', date: dates[0], status: 'failed' }] });
+    });
+    await run(db, "UPDATE crawler_logs SET status='failed' WHERE id IN (1,2)");
+    await setChild(db, d => { d.originResults[0] = { origin: 'Alpha', status: 'failed', count: 0, attempts: 2 }; });
+    const repaired = { ...details(), recoverySource: { parentId: 1, githubRunId: '49098406387' } };
+    await run(db, 'INSERT INTO crawler_logs VALUES (20,NULL,?,?,?, ?,?)', ['refresh_flights', 'success', JSON.stringify(repaired), iso(-8000), iso(-1000)]);
+    await run(db, 'INSERT INTO crawler_logs VALUES (21,20,?,?,?, ?,?)', ['refresh_flights_daily', 'success', JSON.stringify({ date: dates[0], airports: ['Alpha'],
+      originResults: [{ origin: 'Alpha', status: 'success', count: 1, attempts: 1 }] }), iso(-7000), iso(-2000)]);
+    await run(db, 'UPDATE flights SET crawledAt=? WHERE origin=? AND departureTime=?', [iso(-3000), 'Alpha', `${dates[0]} 12:00:00`]);
+    if (mutate) await mutate(db);
+  });
+  return { ...f, recoveryRunStart: iso(-9000) };
+}
+function recoveryAudit(f) {
+  return spawnSync(process.execPath, [script, f.file, '20', '--run-start', f.recoveryRunStart, '--closed'], {
+    encoding: 'utf8', timeout: 15000, env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: join(f.dir, 'summary') },
+  });
+}
+test('recovery independently merges immutable donor evidence with only repaired failed pairs', async t => {
+  const f = await recoveryFixture(t), before = digest(f.file);
+  const result = recoveryAudit(f);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /expected=4.*success=2.*empty=2.*failed=0.*unqueried=0/);
+  assert.equal(digest(f.file), before);
+});
+const invalidRecovery = {
+  'missing donor': db => patchDetails(db, 20, d => { d.recoverySource.parentId = 999; }),
+  'invalid source run id': db => patchDetails(db, 20, d => { d.recoverySource.githubRunId = 'not-a-run'; }),
+  'donor is not a failed root': db => run(db, "UPDATE crawler_logs SET status='success' WHERE id=1"),
+  'chained recovery': db => patchDetails(db, 1, d => { d.recoverySource = { parentId: 999, githubRunId: '123' }; }),
+  'donor report mismatch': db => patchDetails(db, 1, d => { d.coverageReport.failed = 0; }),
+  'missing donor child': db => run(db, 'DELETE FROM crawler_logs WHERE id=2'),
+  'duplicate donor outcome': db => patchDetails(db, 2, d => { d.originResults.push(d.originResults[0]); }),
+  'missing repair': db => run(db, 'DELETE FROM crawler_logs WHERE id=21'),
+  'repair overwrites confirmed pair': db => patchDetails(db, 21, d => { d.airports = ['Beta']; d.originResults = [{ origin: 'Beta', status: 'empty', count: 0, attempts: 1 }]; }),
+  'reused row predates donor': db => run(db, 'UPDATE flights SET crawledAt=? WHERE departureTime=?', [iso(-90000), `${dates[1]} 12:00:00`]),
+  'repaired row predates repair': db => run(db, 'UPDATE flights SET crawledAt=? WHERE departureTime=?', [iso(-30000), `${dates[0]} 12:00:00`]),
+  'donor overlaps repair': db => run(db, 'UPDATE crawler_logs SET endTime=? WHERE id=1', [iso(-1000)]),
+  'stale donor': db => run(db, 'UPDATE crawler_logs SET startTime=? WHERE id=1', [iso(-90000000)]),
+};
+for (const [name, mutate] of Object.entries(invalidRecovery)) test(`recovery rejects ${name}`, async t => {
+  const f = await recoveryFixture(t, mutate), before = digest(f.file);
+  assert.equal(recoveryAudit(f).status, 1, name);
+  assert.equal(digest(f.file), before);
+});
+
+test('recovery CLI never skips a newer failed recovery to retry an older donor', async () => {
+  const { selectDonor } = require('./recover-crawl-coverage.cjs');
+  const latest = { id: 20, details: JSON.stringify({ recoverySource: { parentId: 1 } }) }, original = { id: 1, details: '{}' };
+  const chain = { where() { return this; }, andWhere() { return this; }, orderBy() { return this; }, take() { return this; }, async getMany() { return [latest, original]; } };
+  assert.equal(await selectDonor({ createQueryBuilder: () => chain }), latest);
+  assert.equal(await selectDonor({ findOneBy: async ({ id }) => id === 1 ? original : null }, 1), original);
+  assert.equal(await selectDonor({ findOneBy: async () => null }, 999), null);
+});
+test('workflow restores committed WAL into an isolated closed copy, never ignores it', async t => {
+  const f = await fixture(t), workspace = mkdtempSync(join(tmpdir(), 'crawl-restore-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const backend = join(workspace, 'backend'), evidence = join(workspace, '.recovery-evidence');
+  mkdirSync(join(backend, 'scripts'), { recursive: true }); mkdirSync(evidence);
+  copyFileSync(script, join(backend, 'scripts/check-crawl-coverage.cjs'));
+  copyFileSync(join(__dirname, 'close-crawl-snapshot.cjs'), join(backend, 'scripts/close-crawl-snapshot.cjs'));
+  const writer = new sqlite.Database(f.file);
+  try {
+    await run(writer, 'PRAGMA journal_mode=WAL');
+    await run(writer, 'INSERT INTO flights VALUES (?,?,?)', ['Beta', `${dates[0]} 13:00:00`, iso(-3000)]);
+    copyFileSync(f.file, join(evidence, 'flight-crawler.db'));
+    copyFileSync(f.file + '-wal', join(evidence, 'flight-crawler.db-wal'));
+    const walHash = digest(join(evidence, 'flight-crawler.db-wal'));
+    const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
+    const restore = workflow.jobs['crawl-and-publish'].steps.find(s => s.run?.includes('--seed'));
+    const result = spawnSync('/bin/bash', ['-e', '-c', restore.run], { cwd: backend, encoding: 'utf8', timeout: 15000,
+      env: { PATH: process.env.PATH, NODE_PATH: join(root, 'backend/node_modules'), RECOVERY_RUN: '123', GITHUB_WORKSPACE: workspace } });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const target = join(backend, 'data/flight-crawler.db'), db = new sqlite.Database(target, sqlite.OPEN_READONLY);
+    try {
+      const row = await new Promise((res, rej) => db.get('SELECT COUNT(*) total FROM flights', (e, r) => e ? rej(e) : res(r)));
+      assert.equal(row.total, 3, 'The committed row exists only in the donor WAL');
+    } finally { await close(db); }
+    for (const suffix of ['-wal', '-shm', '-journal']) assert(!existsSync(target + suffix));
+    assert.equal(digest(join(evidence, 'flight-crawler.db-wal')), walHash, 'Downloaded original evidence must be unchanged');
+  } finally { await close(writer); }
+});
+test('snapshot close requires explicit stopped-writer authorization and never creates a missing database', async t => {
+  const f = await fixture(t);
+  const before = digest(f.file), closer = join(__dirname, 'close-crawl-snapshot.cjs');
+  assert.equal(spawnSync(process.execPath, [closer, f.file], { encoding: 'utf8' }).status, 1);
+  assert.equal(digest(f.file), before);
+  const missing = join(f.dir, 'missing.db');
+  assert.equal(spawnSync(process.execPath, [closer, missing, '--writer-stopped'], { encoding: 'utf8' }).status, 1);
+  assert(!existsSync(missing));
+});
+test('Render deployment requests read credentials from environment rather than command arguments', () => {
+  const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
+  const steps = workflow.jobs['crawl-and-publish'].steps.filter(s => s.run?.includes('api.render.com'));
+  assert.equal(steps.length, 2);
+  for (const step of steps) {
+    assert(!step.run.includes('-H "Authorization:'), 'Do not expand platform credentials into curl arguments');
+    assert(step.run.includes('process.env.RENDER_API_KEY'));
+    const script = step.run.split("node <<'JS'\n")[1]?.split('\nJS')[0];
+    assert(script, 'Execute the actual workflow JavaScript');
+    const fixture = `global.fetch = async (url, options) => {
+      const assert = require('node:assert/strict');
+      assert(url.startsWith('https://api.render.com/v1/services/'));
+      assert.equal(options.method, 'POST'); assert.equal(options.headers.Authorization, 'Bearer fixture');
+      assert.deepEqual(JSON.parse(options.body), { clearCache: 'do_not_clear' });
+      assert(options.signal instanceof AbortSignal);
+      return { ok: true, json: async () => ({ id: 'fixture-deploy' }) };
+    };\n`;
+    const result = spawnSync(process.execPath, ['-e', fixture + script], {
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, RENDER_API_KEY: 'fixture' },
+    });
+    assert.equal(result.status, 0, result.stderr); assert(result.stdout.includes('fixture-deploy'));
+  }
+});
+test('workflow restores recovery evidence and allows only one bounded failed-pair phase', () => {
+  const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
+  assert.equal(workflow.on.workflow_dispatch.inputs.recovery_run.type, 'string');
+  assert.equal(workflow.permissions.actions, 'read');
+  const steps = workflow.jobs['crawl-and-publish'].steps;
+  const download = steps.findIndex(s => s.run?.includes('gh run download'));
+  const seed = steps.findIndex(s => s.run?.includes('--seed'));
+  assert(download >= 0 && download < seed);
+  assert(steps[download].run.includes('actions/runs/'));
+  assert(steps[download].run.includes('workflow') || steps[download].run.includes('daily-crawl.yml'));
+  assert(steps[seed].run.includes('flight-crawler.db-wal'));
+  assert(steps[seed].run.includes('close-crawl-snapshot.cjs'));
+  assert(readFileSync(join(__dirname, 'close-crawl-snapshot.cjs'), 'utf8').includes('wal_checkpoint'));
+  const startup = steps.find(s => s.name === '启动后端');
+  assert(startup.if.includes('recovery_run'));
+  const refresh = steps.find(s => s.run?.includes('/initialize/refresh'));
+  assert(refresh.run.includes('recover-crawl-coverage.cjs'));
+  assert(refresh.run.includes('--source-parent "$TASK_ID"'));
+  assert(refresh.run.includes('--output-name recovery_task_id'));
+  const publish = steps.find(s => s.run?.includes('git push'));
+  assert(publish.env.TASK_ID.includes('recovery_task_id'));
+  assert(publish.env.RUN_START.includes('recovery_run_start'));
 });
 for (const status of ['running', 'success', 'failed']) {
   test(`workflow reads a 600KB ${status} progress response without command-line argument limits`, t => {

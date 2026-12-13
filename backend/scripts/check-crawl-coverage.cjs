@@ -31,6 +31,55 @@ function summary(text) {
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### Crawl publication gate\n\n\`\`\`text\n${text.replace(/`/g, "'").slice(0, 12000)}\n\`\`\`\n`);
 }
+async function recoveryEvidence(source, currentId, all, airports, dates, started, now) {
+  check(source && typeof source === 'object' && Number.isSafeInteger(source.parentId) && source.parentId > 0 && source.parentId !== currentId,
+    'Invalid recovery source parent');
+  check(typeof source.githubRunId === 'string' && /^[1-9]\d{0,19}$/.test(source.githubRunId), 'Invalid recovery source GitHub run');
+  const rows = await all('SELECT * FROM crawler_logs WHERE id=?', [source.parentId]);
+  check(rows.length === 1, 'Recovery donor missing');
+  const donor = rows[0], d = json(donor.details, 'donor details');
+  check(donor.parentId === null && donor.taskType === 'refresh_flights' && donor.status === 'failed' && !d.recoverySource,
+    'Recovery donor must be an original failed refresh root, not a chained recovery');
+  const ds = timestamp(donor.startTime, 'donor startTime'), de = timestamp(donor.endTime, 'donor endTime');
+  check(ds <= de && de <= started && now - ds <= DAY, 'Recovery donor is stale or overlaps the new run');
+  check(d.executionPlan && sameSet(names(d.executionPlan.airportList, 'donor airports'), airports)
+    && sameSet(names(d.executionPlan.dateRange, 'donor dates'), dates), 'Recovery donor plan differs from current enabled airport/date matrix');
+  const expected = new Set(dates.flatMap(date => airports.map(origin => JSON.stringify([origin, date]))));
+  const children = await all('SELECT * FROM crawler_logs WHERE parentId=? ORDER BY id LIMIT ?', [donor.id, MAX_LOGS + 1]);
+  check(children.length > 0 && children.length <= MAX_LOGS, 'Recovery donor child logs missing/oversized');
+  const outcomes = new Map(), counts = { expected: expected.size, success: 0, empty: 0, failed: 0, unqueried: 0 };
+  for (const child of children) {
+    check(child.taskType === 'refresh_flights_daily' && ['success', 'failed'].includes(child.status), 'Recovery donor child status invalid');
+    const cs = timestamp(child.startTime, 'donor child start'), ce = timestamp(child.endTime, 'donor child end');
+    check(ds <= cs && cs <= ce && ce <= de, 'Recovery donor child outside donor execution');
+    const detail = json(child.details, 'donor child details'), date = detail.date ?? detail.dateRange?.[0];
+    check(dates.includes(date) && (!detail.dateRange || (Array.isArray(detail.dateRange) && detail.dateRange.length === 1 && detail.dateRange[0] === date)), 'Recovery donor child date invalid');
+    const declared = names(detail.airports, 'donor child airports');
+    check(declared.every(a => airports.includes(a)) && Array.isArray(detail.originResults) && detail.originResults.length === declared.length,
+      'Recovery donor child declaration/outcomes incomplete');
+    const seen = new Set();
+    let failed = false;
+    for (const r of detail.originResults) {
+      check(r && declared.includes(r.origin) && !seen.has(r.origin) && ['success', 'empty', 'failed'].includes(r.status), 'Recovery donor outcome malformed, duplicate or unqueried');
+      seen.add(r.origin);
+      check(Number.isSafeInteger(r.count) && r.count >= 0 && Number.isSafeInteger(r.attempts) && r.attempts >= 1 && r.attempts <= 2
+        && (r.status === 'success' ? r.count > 0 : r.count === 0), 'Recovery donor count/attempts invalid');
+      const key = JSON.stringify([r.origin, date]);
+      check(expected.has(key) && !outcomes.has(key), 'Recovery donor duplicate/conflicting pair');
+      outcomes.set(key, r); counts[r.status]++;
+      failed ||= r.status === 'failed';
+    }
+    check(child.status === (failed ? 'failed' : 'success'), 'Recovery donor child status conflicts with outcomes');
+  }
+  check(outcomes.size === expected.size && counts.failed > 0 && counts.failed <= 32, 'Recovery donor must have complete attempts and 1-32 failed pairs');
+  check(d.coverageComplete === false && d.coverageReport?.version === 1 && d.coverageReport.complete === false && d.coverageReport.invalid === 0,
+    'Recovery donor coverage flags invalid');
+  for (const [key, value] of Object.entries(counts)) check(d.coverageReport[key] === value, `Recovery donor report mismatch: ${key}`);
+  const sample = d.coverageReport.incompleteSample;
+  check(Array.isArray(sample) && sample.length === Math.min(counts.failed, 20)
+    && sample.every(r => r?.status === 'failed' && outcomes.get(JSON.stringify([r.origin, r.date]))?.status === 'failed'), 'Recovery donor gap sample invalid');
+  return { started: ds, ended: de, confirmed: new Map([...outcomes].filter(([, r]) => r.status === 'success' || r.status === 'empty')) };
+}
 async function main() {
   const args = process.argv.slice(2), file = resolve(args.shift() || '');
   const seed = args.includes('--seed'), closed = seed || args.includes('--closed'), future = args.includes('--future-only');
@@ -83,12 +132,16 @@ async function main() {
     const dates = names(plan.dateRange, 'plan dates');
     check(dates.length <= 31 && dates.every(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d), 'Invalid dateRange');
     const ordered = [...dates].sort();
-    check(ordered.every((d, i) => d > businessDay(runStart) && (!i || Date.parse(d) - Date.parse(ordered[i - 1]) === DAY)), 'Plan dates must be consecutive and strictly after run Beijing today');
     check(airports.length * dates.length <= MAX_PAIRS, 'Coverage matrix exceeds bound');
+    const donor = p.recoverySource ? await recoveryEvidence(p.recoverySource, parent.id, all, airports, dates, started, now) : null;
+    const dateReference = donor ? donor.started : runStart;
+    check(ordered.every((d, i) => d > businessDay(dateReference) && (!i || Date.parse(d) - Date.parse(ordered[i - 1]) === DAY)), 'Plan dates must be consecutive and strictly after source run Beijing today');
     const expected = new Set(dates.flatMap(date => airports.map(origin => JSON.stringify([origin, date]))));
     const children = await all('SELECT * FROM crawler_logs WHERE parentId=? ORDER BY id LIMIT ?', [parent.id, MAX_LOGS + 1]);
     check(children.length > 0 && children.length <= MAX_LOGS, 'Missing/oversized child logs');
-    const outcomes = new Map(), counts = { expected: expected.size, success: 0, empty: 0, failed: 0, unqueried: 0 };
+    const outcomes = new Map(donor?.confirmed), reused = new Set(outcomes.keys());
+    const counts = { expected: expected.size, success: 0, empty: 0, failed: 0, unqueried: 0 };
+    for (const row of outcomes.values()) counts[row.status]++;
     const problems = []; let problemCount = 0;
     const problem = message => { problemCount++; if (problems.length < 20) problems.push(message); };
     for (const c of children) {
@@ -133,12 +186,14 @@ async function main() {
       const [origin, date] = JSON.parse(key); if (!auditDates.includes(date)) continue;
       const r = outcomes.get(key), row = stored.get(key);
       if (r?.status === 'empty' && row?.count) problem(`${origin} / ${date}: empty outcome still has ${row.count} stored rows`);
-      if (r?.status === 'success' && (!row?.count || row.invalid || row.oldest < jd(started) - 1e-8 || row.newest > jd(now) + 1e-8)) problem(`${origin} / ${date}: missing/invalid/stale/future stored flight evidence`);
+      const oldestAllowed = donor && reused.has(key) ? donor.started : started;
+      const newestAllowed = donor && reused.has(key) ? donor.ended : now;
+      if (r?.status === 'success' && (!row?.count || row.invalid || row.oldest < jd(oldestAllowed) - 1e-8 || row.newest > jd(newestAllowed) + 1e-8)) problem(`${origin} / ${date}: missing/invalid/stale/future stored flight evidence`);
     }
     const totals = Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' ');
     check(problemCount === 0 && counts.success + counts.empty === counts.expected,
       `Coverage rejected: ${totals}; ${problemCount} issue(s)\n${problems.join('\n')}${problemCount > problems.length ? '\n(additional issues omitted)' : ''}`);
-    summary(`PASS parent=${idArg} ${totals}; audited future dates=${auditDates.length}; run-start=${new Date(runStart).toISOString()}; started=${parent.startTime}; ended=${parent.endTime}`);
+    summary(`PASS parent=${idArg} ${totals}; audited future dates=${auditDates.length}; run-start=${new Date(runStart).toISOString()}; started=${parent.startTime}; ended=${parent.endTime}${donor ? `; recovery-source=${p.recoverySource.parentId}; reused=${reused.size}; repaired=${expected.size - reused.size}` : ''}`);
   } finally {
     if (transaction) await all('ROLLBACK');
     await new Promise((res, rej) => db.close(e => e ? rej(e) : res()));

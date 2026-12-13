@@ -17,13 +17,18 @@ name: daily-crawl
         description: '非发布调试：跳过爬取时明确失败，不发布旧快照、不触发部署'
         type: boolean
         default: false
+      recovery_run:
+        description: '可选：恢复此失败 run 的完整航班证据，仅补查 1-32 个失败组合；不重爬已确认组合'
+        type: string
+        default: ''
       days:
-        description: '爬取未来多少天（1-30）'
+        description: '爬取未来多少天（1-30）；恢复时沿用原任务日期范围'
         type: string
         default: '30'
 
 permissions:
   contents: write
+  actions: read
 
 # 同一时间只跑一个爬取任务：间隔压到 2 小时后，单次要跑 40 多分钟，
 # 万一上一轮超时，这里排队等它结束，避免两轮同时爬同一批页面 + 重复部署
@@ -38,6 +43,7 @@ jobs:
     env:
       TZ: UTC # 航班时刻沿用 UTC 墙钟编码；业务日期由命令显式按北京时间计算。
       RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+      RECOVERY_RUN: ${{ github.event.inputs.recovery_run || '' }}
       # 页面固定等待的缩放系数，默认 1（不缩放）。
       # 实测 0.8 在某些航线上会静默返回 0 条（页面没渲染完就点查询），
       # 空集必须有成功查询证据；保持页面等待比例，避免页面尚未渲染就判空。
@@ -105,18 +111,41 @@ jobs:
           echo "::error::npm ci 连续两次失败/超时"
           exit 1
 
+      - name: 读取指定失败 run 的航班覆盖证据
+        if: ${{ github.event.inputs.recovery_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RECOVERY_RUN" =~ ^[1-9][0-9]{0,19}$ ]] || { echo '::error::recovery_run 必须为正整数'; exit 1; }
+          # 只接受本仓库 daily-crawl 的已结束失败任务，不执行下载内容。
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RECOVERY_RUN" --jq '{status,conclusion,path,repository:.repository.full_name}' |
+            node -e 'const r=JSON.parse(require("node:fs").readFileSync(0,"utf8")); if(r.status!=="completed"||r.conclusion!=="failure"||r.path!==".github/workflows/daily-crawl.yml"||r.repository!==process.env.GITHUB_REPOSITORY) process.exit(1)'
+          gh run download "$RECOVERY_RUN" --repo "$GITHUB_REPOSITORY" --name "crawl-failure-evidence-$RECOVERY_RUN" --dir "$GITHUB_WORKSPACE/.recovery-evidence"
+          test -s "$GITHUB_WORKSPACE/.recovery-evidence/flight-crawler.db"
+
       - name: 校验并恢复持久化机场种子（在启动与发现之前）
         working-directory: backend
         timeout-minutes: 1
         run: |
-          SOURCE="$GITHUB_WORKSPACE/.crawl-data/backend/data/flight-crawler.db"
-          node scripts/check-crawl-coverage.cjs "$SOURCE" --seed
+          if [ -n "$RECOVERY_RUN" ]; then
+            SOURCE="$GITHUB_WORKSPACE/.recovery-evidence/flight-crawler.db"
+            test ! -e "$SOURCE-journal" || { echo '::error::恢复证据包含 rollback journal，禁止忽略'; exit 1; }
+          else
+            SOURCE="$GITHUB_WORKSPACE/.crawl-data/backend/data/flight-crawler.db"
+            node scripts/check-crawl-coverage.cjs "$SOURCE" --seed
+          fi
           mkdir -p data
           for suffix in -wal -shm -journal; do
             test ! -e "data/flight-crawler.db$suffix" || { echo "::error::目标库存在 sidecar"; exit 1; }
           done
           cp "$SOURCE" data/flight-crawler.db
-          cmp "$SOURCE" data/flight-crawler.db
+          if [ -n "$RECOVERY_RUN" ]; then
+            # 保留下载的原始证据；只在隔离副本中恢复 WAL，再检查关闭快照。
+            if [ -s "$SOURCE-wal" ]; then cp "$SOURCE-wal" data/flight-crawler.db-wal; fi
+            node scripts/close-crawl-snapshot.cjs data/flight-crawler.db --writer-stopped
+          else
+            cmp "$SOURCE" data/flight-crawler.db
+          fi
           node scripts/check-crawl-coverage.cjs data/flight-crawler.db --seed
 
       - name: 准备运行环境
@@ -143,7 +172,7 @@ jobs:
         run: npm run build
 
       - name: 启动后端
-        if: ${{ github.event.inputs.skip_crawl != 'true' }}
+        if: ${{ github.event.inputs.skip_crawl != 'true' && !github.event.inputs.recovery_run }}
         working-directory: backend
         run: |
           install -d -m 700 "$RUNNER_TEMP/flight-ci"
@@ -169,6 +198,12 @@ jobs:
           END=$(TZ=Asia/Shanghai date -d "+${DAYS_INPUT} days" +%F)
           RUN_START=$(node -e 'console.log(new Date().toISOString())')
           echo "run_start=$RUN_START" >> "$GITHUB_OUTPUT"
+          if [ -n "$RECOVERY_RUN" ]; then
+            RESP=$(node backend/scripts/recover-crawl-coverage.cjs backend/data/flight-crawler.db --source-run "$RECOVERY_RUN" --run-start "$RUN_START")
+            TASK_ID=$(printf '%s' "$RESP" | node -e 'const id=JSON.parse(require("node:fs").readFileSync(0,"utf8")).taskId; if(!Number.isSafeInteger(id)||id<=0) process.exit(1); console.log(id)')
+            node backend/scripts/check-crawl-coverage.cjs backend/data/flight-crawler.db "$TASK_ID" --run-start "$RUN_START"
+            exit 0
+          fi
           # POST 不自动重试：响应丢失可能已经创建任务，宁可保留旧生产快照。
           RESP=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" --connect-timeout 5 --max-time 60 -sf -X POST http://localhost/api/crawler/initialize/refresh \
             -H "Content-Type: application/json" \
@@ -184,9 +219,26 @@ jobs:
             LOG=$(curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" --connect-timeout 5 --max-time 20 --retry 2 --retry-delay 2 -sf "http://localhost/api/crawler/logs/$TASK_ID" || true)
             STATUS=$(printf '%s' "$LOG" | node -e 'try { console.log(JSON.parse(require("node:fs").readFileSync(0,"utf8")).status) } catch { console.log("transport-error") }')
             if [ $((i % 20)) -eq 0 ]; then echo "[$i] parent=$TASK_ID status=$STATUS"; fi
-            if [ "$STATUS" = success ] || [ "$STATUS" = failed ]; then
+            if [ "$STATUS" = success ]; then
               node backend/scripts/check-crawl-coverage.cjs backend/data/flight-crawler.db "$TASK_ID" --run-start "$RUN_START"
-              test "$STATUS" = success
+              exit 0
+            fi
+            if [ "$STATUS" = failed ]; then
+              # 原始失败仍保留诊断；仅允许一次有界补查，成功组合不再请求。
+              node backend/scripts/check-crawl-coverage.cjs backend/data/flight-crawler.db "$TASK_ID" --run-start "$RUN_START" || true
+              PID=$(cat server.pid)
+              kill "$PID" 2>/dev/null || true
+              for _ in $(seq 1 30); do
+                kill -0 "$PID" 2>/dev/null || break
+                sleep 1
+              done
+              if kill -0 "$PID" 2>/dev/null; then echo '::error::原始爬取进程仍在运行，禁止恢复'; exit 1; fi
+              node backend/scripts/close-crawl-snapshot.cjs backend/data/flight-crawler.db --writer-stopped
+              RECOVERY_START=$(node -e 'console.log(new Date().toISOString())')
+              echo "recovery_run_start=$RECOVERY_START" >> "$GITHUB_OUTPUT"
+              RESP=$(node backend/scripts/recover-crawl-coverage.cjs backend/data/flight-crawler.db --source-run "$GITHUB_RUN_ID" --source-parent "$TASK_ID" --run-start "$RECOVERY_START" --output-name recovery_task_id)
+              REPAIRED_ID=$(printf '%s' "$RESP" | node -e 'const id=JSON.parse(require("node:fs").readFileSync(0,"utf8")).taskId; if(!Number.isSafeInteger(id)||id<=0) process.exit(1); console.log(id)')
+              node backend/scripts/check-crawl-coverage.cjs backend/data/flight-crawler.db "$REPAIRED_ID" --run-start "$RECOVERY_START"
               exit 0
             fi
           done
@@ -196,6 +248,10 @@ jobs:
       - name: 清理查询缓存 + 旧执行日志（控制 db 体积）
         if: ${{ github.event.inputs.skip_crawl != 'true' }}
         run: |
+          if [ ! -f server.pid ] || ! kill -0 "$(cat server.pid)" 2>/dev/null; then
+            echo '恢复 CLI 已清理相关缓存；没有运行中的 HTTP 后端，跳过旧日志清理'
+            exit 0
+          fi
           echo "清理 query_cache（destinations + transfer 查询缓存，不需要随 db 分发）..."
           curl --unix-socket "$RUNNER_TEMP/flight-ci/crawler.sock" -sf -X DELETE http://localhost/api/crawler/cache/clear || true
           echo "清理 30 天前的执行日志..."
@@ -258,8 +314,8 @@ jobs:
       - name: 最终覆盖门禁并发布 db 和首页快照到 data 分支
         if: ${{ github.event.inputs.skip_crawl != 'true' }}
         env:
-          TASK_ID: ${{ steps.refresh.outputs.task_id }}
-          RUN_START: ${{ steps.refresh.outputs.run_start }}
+          TASK_ID: ${{ steps.refresh.outputs.recovery_task_id || steps.refresh.outputs.task_id }}
+          RUN_START: ${{ steps.refresh.outputs.recovery_task_id && steps.refresh.outputs.recovery_run_start || steps.refresh.outputs.run_start }}
         run: |
           DB_PATH="$GITHUB_WORKSPACE/backend/data/flight-crawler.db"
           # 紧邻实际复制：再次验证完整父子证据、当前 run、未来日期、清理后 fresh flights。
@@ -282,26 +338,36 @@ jobs:
       - name: 触发 Render 重新构建部署
         if: ${{ env.RENDER_API_KEY != '' && github.event.inputs.skip_crawl != 'true' }}
         run: |
-          curl -sf -X POST "https://api.render.com/v1/services/srv-d6t91fua2pns738l8iqg/deploys" \
-            -H "Authorization: Bearer ${RENDER_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -d '{"clearCache":"do_not_clear"}'
-          echo "已触发 Render 后端重新部署"
+          node <<'JS'
+          (async () => {
+            const response = await fetch('https://api.render.com/v1/services/srv-d6t91fua2pns738l8iqg/deploys', {
+              method: 'POST', headers: { Authorization: `Bearer ${process.env.RENDER_API_KEY}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ clearCache: 'do_not_clear' }), signal: AbortSignal.timeout(30000),
+            });
+            if (!response.ok) throw Error(`Render backend deploy request failed (${response.status})`);
+            const result = await response.json(); console.log(`Render backend deployment requested: ${result.id}`);
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          JS
 
       - name: 更新 Render 静态站的首页快照
         if: ${{ env.RENDER_API_KEY != '' && github.event.inputs.skip_crawl != 'true' }}
         run: |
-          curl -sSf --max-time 30 -X POST "https://api.render.com/v1/services/srv-d6t9dunpm1nc739e4dr0/deploys" \
-            -H "Authorization: Bearer ${RENDER_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -d '{"clearCache":"do_not_clear"}' >/dev/null
-          echo "已触发 Render 前端重新部署"
+          node <<'JS'
+          (async () => {
+            const response = await fetch('https://api.render.com/v1/services/srv-d6t9dunpm1nc739e4dr0/deploys', {
+              method: 'POST', headers: { Authorization: `Bearer ${process.env.RENDER_API_KEY}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ clearCache: 'do_not_clear' }), signal: AbortSignal.timeout(30000),
+            });
+            if (!response.ok) throw Error(`Render frontend deploy request failed (${response.status})`);
+            const result = await response.json(); console.log(`Render frontend deployment requested: ${result.id}`);
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          JS
 
       - name: 失败诊断（仅 GitHub，不接第三方通知）
         if: ${{ failure() }}
         env:
-          TASK_ID: ${{ steps.refresh.outputs.task_id }}
-          RUN_START: ${{ steps.refresh.outputs.run_start }}
+          TASK_ID: ${{ steps.refresh.outputs.recovery_task_id || steps.refresh.outputs.task_id }}
+          RUN_START: ${{ steps.refresh.outputs.recovery_task_id && steps.refresh.outputs.recovery_run_start || steps.refresh.outputs.run_start }}
         run: |
           {
             echo '### Crawl / freshness alarm'
