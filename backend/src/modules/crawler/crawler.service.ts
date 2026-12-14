@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { querySchedulePage, scheduleStrategy, ScheduleError, airportOptionIndex, waitForAirportSelection, isScheduleRequest, matchesScheduleRequest, parseSchedule, AirportSelection } from './hnair-json';
-import { JsonQueryGate } from './json-query-gate';
+import { JsonQueryGate, JSON_QUERY_CONCURRENCY, JSON_QUERY_START_INTERVAL_MS } from './json-query-gate';
 import { FlightService } from '../flight/flight.service';
 import { RouteService } from '../route/route.service';
 import { Flight } from '../flight/entities/flight.entity';
@@ -40,6 +40,22 @@ export class CrawlerService implements OnApplicationBootstrap {
   private static readonly REFRESH_FLIGHTS_AIRPORT_CONCURRENCY = 3;
   /** 实测单机场单次爬取耗时（秒），用于预估总时间 */
   private static readonly SECONDS_PER_AIRPORT = 30;
+
+  private static scheduleConcurrency() {
+    const json = scheduleStrategy() === 'json';
+    return {
+      dateConcurrency: json ? JSON_QUERY_CONCURRENCY : CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY,
+      airportConcurrency: json ? JSON_QUERY_CONCURRENCY : CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY,
+      discoveryConcurrency: json ? JSON_QUERY_CONCURRENCY : CrawlerService.DISCOVER_AIRPORTS_PAGE_CONCURRENCY,
+      maxQueryConcurrency: json ? JSON_QUERY_CONCURRENCY
+        : CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY * CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY,
+      queryStartIntervalMs: json ? JSON_QUERY_START_INTERVAL_MS : 0,
+    };
+  }
+
+  private static createJsonQueryGate(): JsonQueryGate {
+    return new JsonQueryGate(JSON_QUERY_START_INTERVAL_MS, 16, JSON_QUERY_CONCURRENCY);
+  }
 
   constructor(
     private readonly flightService: FlightService,
@@ -278,7 +294,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       return querySchedulePage(page, origin, date, cardTypes, controller.signal);
     };
     try {
-      this.jsonQueryGate ??= new JsonQueryGate();
+      this.jsonQueryGate ??= CrawlerService.createJsonQueryGate();
       return await this.jsonQueryGate.run(() => Promise.race([operation(), cancelled]), controller.signal);
     } catch (error) {
       if (error instanceof ScheduleError && error.code === 'schedule_upstream_rejected') {
@@ -1797,7 +1813,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       crawlerInfo: {
         description: `爬取 ${date} 日期的 ${seedAirports.length} 个种子机场（权益卡：666 + 2666）`,
         expectedFlights: Math.ceil(seedAirports.length * 15),
-        maxConcurrency: 5,
+        maxConcurrency: CrawlerService.scheduleConcurrency().discoveryConcurrency,
       },
     }));
 
@@ -1823,7 +1839,7 @@ export class CrawlerService implements OnApplicationBootstrap {
 
     this.isCrawlerRunning = true;
     this.stopRequested = false;
-    this.jsonQueryGate = new JsonQueryGate();
+    this.jsonQueryGate = CrawlerService.createJsonQueryGate();
     let log: CrawlerLog;
     try {
       log = await this.createCrawlerLog(CrawlerTaskType.DISCOVER_AIRPORTS, days);
@@ -1867,7 +1883,7 @@ export class CrawlerService implements OnApplicationBootstrap {
         }
       }
 
-      this.logger.log(`🚀 共 ${tasks.length} 个任务（${seedAirports.length} 机场 × ${dates.length} 天），最大并发 ${CrawlerService.DISCOVER_AIRPORTS_PAGE_CONCURRENCY}`);
+      this.logger.log(`🚀 共 ${tasks.length} 个任务（${seedAirports.length} 机场 × ${dates.length} 天），最大并发 ${CrawlerService.scheduleConcurrency().discoveryConcurrency}`);
 
       // 启动共享浏览器
       browser = await puppeteer.launch({
@@ -1877,7 +1893,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       this.logger.log('🌐 共享浏览器已启动');
 
       // 信号量：最多 DISCOVER_AIRPORTS_PAGE_CONCURRENCY 个 page 同时运行
-      const MAX_CONCURRENT = scheduleStrategy() === 'json' ? 1 : CrawlerService.DISCOVER_AIRPORTS_PAGE_CONCURRENCY;
+      const MAX_CONCURRENT = CrawlerService.scheduleConcurrency().discoveryConcurrency;
       let running = 0;
       let taskIndex = 0;
       const allFlights: Partial<Flight>[] = [];
@@ -2087,7 +2103,7 @@ export class CrawlerService implements OnApplicationBootstrap {
         crawlerInfo: {
           description: `爬取 ${date} 日期的 ${airports.length} 个机场的航班数据（权益卡：666 + 2666）`,
           expectedFlights: Math.ceil(airports.length * 2.5), // 每个机场预期 2-3 班航班
-          maxConcurrency: CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY,
+          maxConcurrency: CrawlerService.scheduleConcurrency().airportConcurrency,
         },
       };
     });
@@ -2099,8 +2115,10 @@ export class CrawlerService implements OnApplicationBootstrap {
       estimatedTime,
       totalAirports: airports.length,
       airportList: airportNames,
-      dateConcurrency: CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY,
-      airportConcurrency: CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY,
+      dateConcurrency: CrawlerService.scheduleConcurrency().dateConcurrency,
+      airportConcurrency: CrawlerService.scheduleConcurrency().airportConcurrency,
+      maxQueryConcurrency: CrawlerService.scheduleConcurrency().maxQueryConcurrency,
+      queryStartIntervalMs: CrawlerService.scheduleConcurrency().queryStartIntervalMs,
       taskList,
     };
 
@@ -2126,7 +2144,7 @@ export class CrawlerService implements OnApplicationBootstrap {
     // 在第一个异步写入之前预留运行锁；否则并发请求都会通过上面的检查。
     this.isCrawlerRunning = true;
     this.stopRequested = false;
-    this.jsonQueryGate = new JsonQueryGate();
+    this.jsonQueryGate = CrawlerService.createJsonQueryGate();
     let mainLog: CrawlerLog;
     try {
       mainLog = await this.createCrawlerLog(CrawlerTaskType.REFRESH_FLIGHTS, dates.length);
@@ -2258,7 +2276,7 @@ export class CrawlerService implements OnApplicationBootstrap {
           crawlerInfo: {
             description: `补查 ${date} 新发现的 ${airports.length} 个机场（权益卡：666 + 2666）`,
             expectedFlights: Math.ceil(airports.length * 2.5),
-            maxConcurrency: CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY,
+            maxConcurrency: CrawlerService.scheduleConcurrency().airportConcurrency,
           },
         })));
       }
@@ -2297,7 +2315,7 @@ export class CrawlerService implements OnApplicationBootstrap {
           }
         }
       };
-      const workers = await Promise.allSettled(Array.from({ length: Math.min(dates.length, scheduleStrategy() === 'json' ? 1 : CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY) }, worker));
+      const workers = await Promise.allSettled(Array.from({ length: Math.min(dates.length, CrawlerService.scheduleConcurrency().dateConcurrency) }, worker));
       const failedWorker = workers.find((result): result is PromiseRejectedResult => result.status === 'rejected');
       if (failedWorker) throw failedWorker.reason;
       for (let i = nextDate; i < dates.length; i++) {
@@ -2395,7 +2413,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       }
     };
     try {
-      const workers = await Promise.allSettled(Array.from({ length: Math.min(originResults.length, scheduleStrategy() === 'json' ? 1 : CrawlerService.REFRESH_FLIGHTS_AIRPORT_CONCURRENCY) }, worker));
+      const workers = await Promise.allSettled(Array.from({ length: Math.min(originResults.length, CrawlerService.scheduleConcurrency().airportConcurrency) }, worker));
       const rejected = workers.find((result): result is PromiseRejectedResult => result.status === 'rejected');
       if (rejected) throw rejected.reason;
       const fullySucceeded = !this.stopRequested && originResults.every(row => row.status === 'success' || row.status === 'empty');
@@ -2494,6 +2512,15 @@ export class CrawlerService implements OnApplicationBootstrap {
    * 计算预估执行时间
    */
   private calculateEstimatedTime(totalDays: number, airportCount: number): string {
+    if (scheduleStrategy() === 'json') {
+      // Conservative 3s/query capacity assumption, NOT an upstream latency guarantee or CI measurement.
+      // Use the shared cap rather than multiplying the date and origin worker counts.
+      const queries = totalDays * airportCount;
+      const slots = Math.min(JSON_QUERY_CONCURRENCY, Math.min(totalDays, JSON_QUERY_CONCURRENCY) * Math.min(airportCount, JSON_QUERY_CONCURRENCY));
+      const seconds = slots === 0 ? 0 : Math.max(Math.ceil(queries / slots) * 3,
+        Math.max(0, queries - 1) * JSON_QUERY_START_INTERVAL_MS / 1000 + 3);
+      return `约 ${Math.ceil(seconds / 60)} 分钟（JSON 四路容量估算，按单次 3 秒；非实测）`;
+    }
     // 直接从执行常量推导，修改并发度时预估自动更新：
     // 总耗时 = 日期批次数 × 机场批次数 × 单机场耗时
     const dateBatches = Math.ceil(totalDays / CrawlerService.REFRESH_FLIGHTS_DATE_CONCURRENCY);

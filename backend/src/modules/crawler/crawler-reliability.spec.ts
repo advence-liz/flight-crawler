@@ -83,11 +83,11 @@ describe('JSON daily tasks preserve complete coverage and bounded retries', () =
   it.each(['schedule_upstream_rejected', 'schedule_query_failed'])('never retries %s or writes failed data', async code => {
     const service = daily();
     service.crawlSinglePageWithBrowser = jest.fn().mockRejectedValue(new ScheduleError(code, code));
-    const result = await service.executeDailyTask('2026-12-16', ['北京首都', '深圳'], 1);
+    const result = await service.executeDailyTask('2026-12-16', ['北京首都', '深圳', '大连', '伊犁伊宁', '广州', '海口'], 1);
     expect(result.success).toBe(false);
     expect(service.flightService.replaceFlightsByOriginAndDate).not.toHaveBeenCalled();
-    expect(service.crawlSinglePageWithBrowser).toHaveBeenCalledTimes(code === 'schedule_upstream_rejected' ? 1 : 2);
-    if (code === 'schedule_upstream_rejected') expect(result.originResults[1].status).toBe('unqueried');
+    expect(service.crawlSinglePageWithBrowser).toHaveBeenCalledTimes(code === 'schedule_upstream_rejected' ? 4 : 6);
+    if (code === 'schedule_upstream_rejected') expect(result.originResults[4].status).toBe('unqueried');
     expect(result.originResults[0].errorCode).toBe(code);
   });
   it.each(['schedule_network_failure', 'schedule_http_transient', 'schedule_query_timeout'])('retries %s once, without retrying other airports', async code => {

@@ -148,7 +148,7 @@ describe('daily browser recovery', () => {
     const result = await pending;
     if (errorCode === 'schedule_browser_disconnected') {
       expect(launch).toHaveBeenCalledTimes(2);
-      expect(service.crawlSinglePageWithBrowser).toHaveBeenCalledTimes(strategy === 'json' ? 4 : 6);
+      expect(service.crawlSinglePageWithBrowser).toHaveBeenCalledTimes(6);
       expect(service.flightService.replaceFlightsByOriginAndDate).toHaveBeenCalledTimes(3);
       expect(service.flightService.replaceFlightsByOriginAndDate).toHaveBeenCalledWith(expect.any(String), '2026-12-16', [], { deduplicate: strategy === 'dom' });
       expect(result.success).toBe(true);

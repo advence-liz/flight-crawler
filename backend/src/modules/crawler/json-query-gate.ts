@@ -1,5 +1,9 @@
 import { ScheduleError } from './hnair-json';
 
+// Explicit local request policy, not a claimed upstream rate limit.
+export const JSON_QUERY_CONCURRENCY = 4;
+export const JSON_QUERY_START_INTERVAL_MS = 550;
+
 function wait(milliseconds: number, signal: AbortSignal): Promise<void> {
   if (milliseconds <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -22,8 +26,10 @@ export class JsonQueryGate {
   private readonly waiters: Waiter[] = [];
 
   constructor(private readonly intervalMs = 2000, private readonly maxQueued = 16, private readonly maxActive = 1) {
-    if (![1, 2].includes(maxActive)) throw new Error('invalid_schedule_concurrency');
-    if (!Number.isSafeInteger(intervalMs) || intervalMs < 0 || (maxActive === 2 && intervalMs < 1000)) throw new Error('invalid_schedule_interval');
+    if (![1, 2, JSON_QUERY_CONCURRENCY].includes(maxActive)) throw new Error('invalid_schedule_concurrency');
+    if (!Number.isSafeInteger(intervalMs) || intervalMs < 0
+      || (maxActive === 2 && intervalMs < 1000)
+      || (maxActive === JSON_QUERY_CONCURRENCY && intervalMs < JSON_QUERY_START_INTERVAL_MS)) throw new Error('invalid_schedule_interval');
     if (!Number.isSafeInteger(maxQueued) || maxQueued < 0 || maxQueued > 16) throw new Error('invalid_schedule_queue');
   }
 
@@ -65,7 +71,7 @@ export class JsonQueryGate {
     await this.acquire(signal);
     try {
       if (this.blocked) throw new Error('schedule_batch_rejected');
-      if (this.maxActive === 2) await this.spaceParallelStart(signal);
+      if (this.maxActive > 1) await this.spaceParallelStart(signal);
       else {
         const cooldown = Math.max(0, this.nextStart - Date.now());
         if (cooldown > 0) await wait(cooldown, signal);
