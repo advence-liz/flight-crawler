@@ -32,6 +32,23 @@ test('production uses the same backend build entry as isolated regression', () =
   assert(regression.includes("['npm', '--prefix', 'backend', 'run', 'build']"));
 });
 
+test('production backend build excludes test specs so optional puppeteer is not compiled', () => {
+  const config = JSON.parse(readFileSync(resolve(root, 'backend/tsconfig.build.json'), 'utf8'));
+  assert.equal(config.extends, './tsconfig.json');
+  const patterns = [].concat(config.exclude ?? []);
+  const specs = [];
+  const walk = directory => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const full = resolve(directory, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.spec\.ts$/.test(entry.name)) specs.push(relative(resolve(root, 'backend'), full));
+    }
+  };
+  walk(resolve(root, 'backend/src'));
+  assert.ok(specs.length > 0);
+  for (const file of specs) assert(patterns.some(pattern => matchesGlob(file, pattern)), `Spec compiled by production build: ${file}`);
+});
+
 test('server subprocess environments exclude production, model, Node injection and database settings', () => {
   const input = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'LANG', 'NODE_OPTIONS', 'NODE_PATH', 'DB_DATABASE',
     'DEEPSEEK_API_KEY', 'FLIGHT_MCP_QUOTA_DATABASE_URL', 'TRIP_AI_ENABLED', 'SITE_AUTH_SECRET', 'GITHUB_TOKEN',
