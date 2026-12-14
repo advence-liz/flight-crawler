@@ -59,7 +59,62 @@ describe('JSON queries have a shared bounded serial gate', () => {
     expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(1000);
     expect(starts[2] - starts[1]).toBeGreaterThanOrEqual(1000);
   });
-  it('rejects concurrency outside the explicit one-or-two bound', () => {
+  it('runs at most four operations with globally spaced starts and a bounded queue', async () => {
+    jest.useFakeTimers();
+    const gate = new JsonQueryGate(550, 1, 4);
+    const starts: number[] = [];
+    const releases: Array<() => void> = [];
+    const query = () => { starts.push(Date.now()); return new Promise<void>(resolve => releases.push(resolve)); };
+    const signal = new AbortController().signal;
+    const pending = Array.from({ length: 5 }, () => gate.run(query, signal));
+    await expect(gate.run(query, signal)).rejects.toThrow('schedule_queue_full');
+    await jest.advanceTimersByTimeAsync(1650);
+    expect(starts).toHaveLength(4);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(starts).toHaveLength(4);
+    releases[0](); await jest.advanceTimersByTimeAsync(0);
+    expect(starts).toHaveLength(5);
+    releases.slice(1).forEach(release => release());
+    await Promise.all(pending);
+    expect(starts.slice(1).every((start, i) => start - starts[i] >= 550)).toBe(true);
+  });
+  it('rejects unsafe four-slot intervals', () => {
+    expect(() => new JsonQueryGate(549, 16, 4)).toThrow('invalid_schedule_interval');
+    expect(() => new JsonQueryGate(550, 16, 8)).toThrow('invalid_schedule_concurrency');
+  });
+  it('cancels four-slot queued work without consuming a future slot', async () => {
+    jest.useFakeTimers();
+    const gate = new JsonQueryGate(550, 1, 4);
+    const releases: Array<() => void> = [];
+    const pending = Array.from({ length: 4 }, () => gate.run(() => new Promise<void>(resolve => releases.push(resolve)), new AbortController().signal));
+    const controller = new AbortController();
+    const later = jest.fn();
+    const queued = gate.run(later, controller.signal);
+    controller.abort();
+    await expect(queued).rejects.toThrow('schedule_query_aborted');
+    await jest.advanceTimersByTimeAsync(1650);
+    releases.forEach(release => release());
+    await Promise.all(pending);
+    const next = gate.run(later, new AbortController().signal);
+    await jest.advanceTimersByTimeAsync(550);
+    await next;
+    expect(later).toHaveBeenCalledTimes(1);
+  });
+  it('latches refusal while four-slot starts are waiting on the global cooldown', async () => {
+    jest.useFakeTimers();
+    const gate = new JsonQueryGate(550, 16, 4);
+    const later = jest.fn();
+    const signal = new AbortController().signal;
+    const outcomes = Promise.allSettled([
+      gate.run(async () => { throw new ScheduleError('http_failure', 'schedule_upstream_rejected'); }, signal),
+      ...Array.from({ length: 7 }, () => gate.run(later, signal)),
+    ]);
+    await jest.advanceTimersByTimeAsync(2200);
+    expect((await outcomes).every(row => row.status === 'rejected')).toBe(true);
+    expect(later).not.toHaveBeenCalled();
+    await expect(gate.run(later, signal)).rejects.toThrow('schedule_batch_rejected');
+  });
+  it('rejects concurrency outside the explicit one-two-or-four bound', () => {
     expect(() => new JsonQueryGate(1000, 2, 3)).toThrow('invalid_schedule_concurrency');
     expect(() => new JsonQueryGate(1000, 2, 0)).toThrow('invalid_schedule_concurrency');
   });
