@@ -353,7 +353,10 @@ function changedFilesFromGit(base = 'HEAD', source = process.env) {
   runGit(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], source);
   const splitZero = output => output.split('\0').map(value => toPosix(value)).filter(Boolean);
   const tracked = splitZero(runGit(['diff', '--name-only', '-z', base, '--'], source));
-  const untracked = splitZero(runGit(['ls-files', '--others', '--exclude-standard', '-z'], source));
+  const untracked = splitZero(runGit(['ls-files', '--others', '--exclude-standard', '-z'], source))
+    .filter(file => {
+      try { return !fs.lstatSync(path.resolve(root, file)).isSymbolicLink(); } catch { return true; }
+    });
   return [...new Set([...tracked, ...untracked])].sort();
 }
 
