@@ -274,6 +274,7 @@ describe('recovery CLI contract without a dist build or source access', () => {
     await new Promise(resolve => setImmediate(resolve));
     expect(active).toBe(3);
     expect(puppeteer.launch).toHaveBeenCalledTimes(1);
+    expect(puppeteer.launch.mock.calls[0][0]).toMatchObject({ protocolTimeout: 180000 });
     controller.abort();
     await source.stop();
     expect((await settled).every(result => result.status === 'rejected')).toBe(true);

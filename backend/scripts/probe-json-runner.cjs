@@ -67,7 +67,7 @@ async function main() {
   const browser = await puppeteer.launch({
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-    protocolTimeout: 60000,
+    protocolTimeout: 180000,
   });
   const gate = new JsonQueryGate(550, 16, concurrency);
   const startedMs = performance.now();

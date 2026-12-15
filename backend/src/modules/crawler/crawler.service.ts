@@ -397,8 +397,9 @@ export class CrawlerService implements OnApplicationBootstrap {
         this.stopRequested = true;
         for (const active of this.activeJsonQueries) if (active !== controller) active.abort();
       }
+      const protocolTimeout = error instanceof Error && error.name === 'ProtocolError' && /timed out/i.test(error.message);
       const knownCode = error instanceof ScheduleError ? error.code
-        : error instanceof Error && error.name === 'TimeoutError' ? 'schedule_query_timeout'
+        : error instanceof Error && (error.name === 'TimeoutError' || protocolTimeout) ? 'schedule_query_timeout'
         : error instanceof Error && ['schedule_batch_rejected', 'schedule_queue_full'].includes(error.message) ? error.message : 'schedule_query_failed';
       throw new ScheduleError(disconnected || !browser.connected ? 'schedule_browser_disconnected'
         : timedOut ? 'schedule_query_timeout' : controller.signal.aborted ? 'schedule_query_aborted' : knownCode,
@@ -2468,7 +2469,7 @@ export class CrawlerService implements OnApplicationBootstrap {
     let launching: Promise<any> | undefined;
     const getBrowser = async () => {
       if (browser && (typeof browser.isConnected !== 'function' || browser.isConnected())) return browser;
-      launching ??= puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'], protocolTimeout: 60000 });
+      launching ??= puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'], protocolTimeout: 180000 });
       try { browser = await launching; return browser; } finally { launching = undefined; }
     };
     let restartCount = 0;

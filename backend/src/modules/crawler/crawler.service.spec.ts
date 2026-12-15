@@ -113,6 +113,18 @@ describe('crawler strategy routing', () => {
     expect(nextContext.newPage).toHaveBeenCalledTimes(1);
     expect(service.activeJsonQueries.size).toBe(0);
   });
+  it('treats a Puppeteer protocol timeout as a retryable query timeout', async () => {
+    const page = { close: jest.fn().mockResolvedValue(undefined), isClosed: () => false };
+    const context = { newPage: jest.fn().mockResolvedValue(page), close: jest.fn().mockResolvedValue(undefined) };
+    const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn().mockResolvedValue(context) });
+    const service = { browser, activeJsonQueries: new Set() };
+    const error = new Error("Runtime.callFunctionOn timed out. Increase the 'protocolTimeout' setting");
+    error.name = 'ProtocolError';
+    jest.spyOn(json, 'querySchedulePage').mockRejectedValueOnce(error);
+    await expect(Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']]))
+      .rejects.toMatchObject({ message: 'schedule_query_timeout', code: 'schedule_query_timeout' });
+    expect(context.close).toHaveBeenCalledTimes(1);
+  });
   it('keeps pooled sessions separate across concurrent date-task browsers', async () => {
     const makeBrowser = () => {
       const page = { close: jest.fn().mockResolvedValue(undefined), isClosed: () => false };
@@ -176,6 +188,7 @@ describe('daily browser recovery', () => {
     const pending = Reflect.apply(CrawlerService.prototype['executeDailyTask'], service, ['2026-12-16', ['北京首都', '深圳', '上海浦东'], 1]);
     await jest.advanceTimersByTimeAsync(2000);
     const result = await pending;
+    expect(launch.mock.calls[0][0]).toMatchObject({ protocolTimeout: 180000 });
     if (errorCode === 'schedule_browser_disconnected') {
       expect(launch).toHaveBeenCalledTimes(2);
       expect(service.crawlSinglePageWithBrowser).toHaveBeenCalledTimes(6);

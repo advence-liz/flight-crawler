@@ -44,7 +44,7 @@ function makeSource(CrawlerService) {
     launching ??= Promise.resolve().then(() => {
       check(!stopped && !signal.aborted, 'Recovery source stopped');
       const puppeteer = require('puppeteer');
-      return puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'], timeout: 30000, protocolTimeout: 30000 });
+      return puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'], timeout: 30000, protocolTimeout: 180000 });
     }).then(value => { browser = value; return value; });
     const value = await launching;
     check(!stopped && !signal.aborted, 'Recovery source stopped');
