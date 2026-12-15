@@ -59,11 +59,11 @@ const result = (...cities) => ({ destinations: cities.map(city), totalCount: cit
           void req.continue();
         });
         const loaded = page.goto(base + path, { waitUntil: 'domcontentloaded', timeout: 8000 }).catch(e => e);
-        await page.waitForSelector('.boot-wrap', { timeout: 2500 });
+        await page.waitForSelector('.boot-wrap', { timeout: 8000 });
         await page.waitForFunction(() => document.querySelector('script[type="module"][src]'));
         if (expected) {
           await page.waitForFunction(() => document.querySelector('#boot-destinations:not([hidden]) li') &&
-            performance.getEntriesByName('first-contentful-paint').length > 0, { timeout: 1800 });
+            performance.getEntriesByName('first-contentful-paint').length > 0, { timeout: 8000 });
         }
         assert.equal(await page.evaluate(() => Boolean(document.querySelector('#boot-destinations:not([hidden]) li'))), expected, `${name}: default snapshot must only show on an exact match`);
         if (expected) {

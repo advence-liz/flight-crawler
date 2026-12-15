@@ -151,7 +151,7 @@ async function check() {
       const response = await fetch('/api/account');
       return { status: response.status, body: await response.json() };
     });
-    async function login(mode) {
+    const login = async mode => {
       scenario = mode;
       await page.goto(`${origin}/#/account`, { waitUntil: 'networkidle0' });
       const finished = page.waitForNavigation({ waitUntil: 'networkidle0' });
@@ -163,7 +163,7 @@ async function check() {
       });
       await finished;
       assert.equal(new URL(page.url()).origin, origin, 'OAuth must return to the local app');
-    }
+    };
     await page.goto(`${origin}/#/account`, { waitUntil: 'networkidle0' });
     assert.equal((await account()).status, 401);
     for (const source of [undefined, 'https://untrusted.example.test']) {

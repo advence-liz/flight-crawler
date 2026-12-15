@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { createRequire } = require('node:module');
 const { resolve } = require('node:path');
+const { tmpdir } = require('node:os');
 const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json'))('puppeteer');
 
 (async () => {
@@ -160,7 +161,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
             return Array.from({ length: data.count() }, (_, i) => data.getItemGraphicEl(i)).some(el => el.currentStates.includes('blur'));
           }), false, 'unselected cities must not be dimmed');
           if (city === '北京') {
-            await page.screenshot({ path: '/tmp/mobile-map-selection-local.png' });
+            await page.screenshot({ path: resolve(tmpdir(), `mobile-map-selection-local-${process.pid}.png`) });
             await page.click('[data-testid="flight-map-selection"] button[aria-label="取消选择"]');
             await page.waitForFunction(() => !document.querySelector('[data-testid="flight-map-selection"]')?.textContent.includes('上海 → 北京'));
             // Let the explicit 300ms duplicate-touch guard expire before selecting again.

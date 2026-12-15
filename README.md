@@ -28,13 +28,15 @@ npm run dev
 ## 开发修改由自动回归验证
 
 ```bash
+npm run test:affected -- --dry-run
+npm run test:affected
 npm run test:contracts
 npm run lint
 npm run test:startup
 npm test
 ```
 
-完整链路包含双端构建、PostgreSQL 集成和 7 套浏览器 suite；数据库缺失、跳过或超时不是通过。根目录 lint 检查开发工具，业务代码另运行受影响文件 lint。全新 Linux 容器验收与故障处理见 [快速开始](docs/QUICK_START.md)。
+日常先用 `test:affected` 按改动选择测试（支持 `--base origin/main`、`--unit-only`、`--e2e-only`、`--no-checks`）。完整链路包含契约、双端构建、PostgreSQL 集成和 14 套浏览器 suite，在安全隔离下并行执行（高核机器自动流水线重叠，低核保持分阶段）；数据库缺失、跳过或超时不是通过。根目录 lint 检查开发工具，业务代码另运行受影响文件 lint。全新 Linux 容器验收与故障处理见 [快速开始](docs/QUICK_START.md)。
 
 ## 生产数据与本地运行互相隔离
 
