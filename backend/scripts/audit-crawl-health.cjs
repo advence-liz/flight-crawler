@@ -108,7 +108,13 @@ async function collectOutcomes(db, parent) {
       }
     }
   };
-  if (details.recoverySource?.parentId) await loadChildren(details.recoverySource.parentId, false);
+  let donorStarted = null;
+  if (details.recoverySource?.parentId) {
+    const donorParent = await db.get('SELECT startTime FROM crawler_logs WHERE id=?', [details.recoverySource.parentId]);
+    const donorStartMs = parseDbTime(donorParent?.startTime);
+    if (Number.isFinite(donorStartMs)) donorStarted = donorStartMs;
+    await loadChildren(details.recoverySource.parentId, false);
+  }
   await loadChildren(parent.id, true);
 
   check(outcomes.size === expected, `Final outcomes ${outcomes.size} != expected ${expected}`);
@@ -127,7 +133,7 @@ async function collectOutcomes(db, parent) {
     'Reconstructed coverage disagrees with parent report');
   return {
     details, plan, dates, airports, dateSet, airportSet, expected, report, outcomes, coverage, attempts,
-    errorCodes, childDurations, recoverySource: details.recoverySource?.parentId ?? null,
+    errorCodes, childDurations, recoverySource: details.recoverySource?.parentId ?? null, donorStarted,
   };
 }
 
@@ -240,10 +246,13 @@ async function auditSnapshot(file, parentId, closed) {
     );
     const flights = auditFlights(flightRows, airportRows.map(row => row.name), planInfo);
     const childDurations = [...planInfo.childDurations].sort((a, b) => a - b);
+    const spanStart = planInfo.donorStarted === null ? started : Math.min(started, planInfo.donorStarted);
+    const effectiveDurationMs = ended - spanStart;
     return {
       planInfo,
       started, ended,
       durationMs: ended - started,
+      effectiveDurationMs,
       report: {
         parentId: Number(parentId),
         strategy: inferStrategy(planInfo.plan),
@@ -258,7 +267,8 @@ async function auditSnapshot(file, parentId, closed) {
         startedAt: new Date(started).toISOString(),
         endedAt: new Date(ended).toISOString(),
         durationMs: ended - started,
-        throughputPairsPerMinute: ended > started ? Number((planInfo.expected / ((ended - started) / 60000)).toFixed(2)) : null,
+        effectiveDurationMs,
+        throughputPairsPerMinute: effectiveDurationMs > 0 ? Number((planInfo.expected / (effectiveDurationMs / 60000)).toFixed(2)) : null,
         coverage: planInfo.coverage,
         attempts: planInfo.attempts,
         errorCodes: planInfo.errorCodes,
@@ -318,7 +328,9 @@ function summarize(result, expectStrategy) {
       + `${expectStrategy ? ` expectedStrategy=${expectStrategy}` : ''}`
       + ` expected=${report.coverage.expected} success=${report.coverage.success} empty=${report.coverage.empty}`
       + ` failed=${report.coverage.failed} unqueried=${report.coverage.unqueried}`,
-    `duration=${(report.durationMs / 1000).toFixed(1)}s pairs/min=${report.throughputPairsPerMinute ?? 'n/a'}`
+    `duration=${(report.durationMs / 1000).toFixed(1)}s`
+      + `${report.effectiveDurationMs !== report.durationMs ? ` span=${(report.effectiveDurationMs / 1000).toFixed(1)}s` : ''}`
+      + ` pairs/min=${report.throughputPairsPerMinute ?? 'n/a'}`
       + ` attempts(once/twice/other)=${report.attempts.once}/${report.attempts.twice}/${report.attempts.other}`
       + ` errorCodes=${JSON.stringify(report.errorCodes)}`,
     `flights stored=${report.flights.stored} reported=${report.flights.reported}`

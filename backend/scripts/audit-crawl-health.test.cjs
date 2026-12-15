@@ -9,7 +9,8 @@ const sqlite = require('sqlite3');
 const script = resolve(__dirname, 'audit-crawl-health.cjs');
 const run = (db, sql, params = []) => new Promise((res, rej) => db.run(sql, params, e => e ? rej(e) : res()));
 const close = db => new Promise((res, rej) => db.close(e => e ? rej(e) : res()));
-const iso = delta => new Date(Date.now() + delta).toISOString();
+const nowMs = Date.now();
+const iso = delta => new Date(nowMs + delta).toISOString();
 const dates = ['2099-01-01', '2099-01-02'];
 const plan = {
   strategy: 'json', dateRange: dates, airportList: ['Alpha', 'Beta'], totalDays: 2, totalAirports: 2,
@@ -96,7 +97,7 @@ test('recovery snapshot combines donor outcomes and repaired pair counts', async
     await run(db, 'INSERT INTO crawler_logs VALUES (?,?,?,?,?,?,?)', [10, null, 'refresh_flights', 'failed', JSON.stringify({
       executionPlan: plan, coverageComplete: false,
       coverageReport: { ...report, success: 0, empty: 0, failed: 1, unqueried: 1, complete: false },
-    }), started, ended]);
+    }), iso(-300000), ended]);
     await run(db, 'INSERT INTO crawler_logs VALUES (?,?,?,?,?,?,?)', [11, 10, 'refresh_flights_daily', 'success', JSON.stringify({
       date: dates[0], airports: ['Alpha'], originResults: [{ origin: 'Alpha', status: 'success', count: 2, attempts: 1 }],
     }), iso(-110000), iso(-70000)]);
@@ -121,10 +122,12 @@ test('recovery snapshot combines donor outcomes and repaired pair counts', async
   });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /PASS health parent=20 strategy=json expectedStrategy=json expected=2 success=2 empty=0/);
+  assert.match(result.stdout, /duration=100\.0s span=280\.0s/);
   assert.match(result.stdout, /errorCodes=\{"schedule_query_timeout":1\}/);
   assert.match(result.stdout, /recoverySource=10/);
   const saved = JSON.parse(readFileSync(reportFile, 'utf8'));
   assert.equal(saved.recoverySource, 10);
+  assert.equal(saved.effectiveDurationMs, 280000);
   assert.equal(saved.flights.stored, 3);
   assert.equal(saved.coverage.success, 2);
 });
