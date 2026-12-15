@@ -651,6 +651,8 @@ export class FlightService {
    * 机场名（如"大连"和"大连周水子"），判定为同一座机场改口叫法，而不是新机场。
    */
   private static readonly MULTI_AIRPORT_CITIES = new Set(['北京', '上海']);
+  /** 上游偶尔把未解析的 IATA/机场三字码当作城市名返回（如 ZZH）；不能把它当机场落库并再爬。 */
+  private static readonly RAW_AIRPORT_CODE = /^[A-Z]{3}$/;
 
   /**
    * 批量保存机场信息（从航班数据中自动发现），并把爬虫爬回来的、同城市下跟已有
@@ -682,9 +684,14 @@ export class FlightService {
 
     const nameAlias = new Map<string, string>(); // 爬虫原始名 -> 落库用的规范名
     const toInsert: Airport[] = [];
+    const skippedCodes = new Set<string>();
 
     for (const rawName of rawNames) {
       if (byName.has(rawName)) continue; // 已是已知机场，原样使用
+      if (FlightService.RAW_AIRPORT_CODE.test(rawName)) {
+        skippedCodes.add(rawName);
+        continue;
+      }
 
       const city = this.extractCityName(rawName);
       const cityAirports = byCity.get(city) ?? [];
@@ -708,6 +715,10 @@ export class FlightService {
       this.logger.warn(
         `机场名改口归一：${Array.from(nameAlias.entries()).map(([from, to]) => `${from}→${to}`).join('，')}`,
       );
+    }
+
+    if (skippedCodes.size > 0) {
+      this.logger.warn(`跳过疑似机场三字码，不写入机场表：${[...skippedCodes].join('，')}`);
     }
 
     if (toInsert.length > 0) {
