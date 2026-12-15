@@ -67,7 +67,7 @@ describe('formal JSON scheduling stays globally bounded at four queries', () => 
   it('reports the real JSON worker counts, global cap and interval without launching Chrome', async () => {
     const { service } = fixture();
     const result = await service.initializeRefreshFlightsByDateRange({ ...options, planOnly: true });
-    expect(result.executionPlan).toMatchObject({ dateConcurrency: 4, airportConcurrency: 4, maxQueryConcurrency: 4, queryStartIntervalMs: 550 });
+    expect(result.executionPlan).toMatchObject({ strategy: 'json', dateConcurrency: 4, airportConcurrency: 4, maxQueryConcurrency: 4, queryStartIntervalMs: 550 });
     expect(result.executionPlan.taskList.every((task: any) => task.crawlerInfo.maxConcurrency === 4)).toBe(true);
     expect(result.executionPlan.estimatedTime).toContain('JSON');
     const discovery = await service.initializeDiscoverAirports(1, true);
@@ -148,7 +148,7 @@ describe('formal JSON scheduling stays globally bounded at four queries', () => 
     delete process.env.CRAWLER_STRATEGY;
     const { service } = fixture();
     const result = await service.initializeRefreshFlightsByDateRange({ ...options, planOnly: true });
-    expect(result.executionPlan).toMatchObject({ dateConcurrency: 10, airportConcurrency: 3 });
+    expect(result.executionPlan).toMatchObject({ strategy: 'dom', dateConcurrency: 10, airportConcurrency: 3 });
     expect(result.executionPlan.taskList[0].crawlerInfo.maxConcurrency).toBe(3);
     expect(puppeteer.launch).not.toHaveBeenCalled();
     expect(querySchedulePage).not.toHaveBeenCalled();
