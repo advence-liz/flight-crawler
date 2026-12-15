@@ -29,7 +29,7 @@
 
 Render 构建入口为 [render-build.sh](../render-build.sh)，它在构建时获取 data 分支；回滚代码不会自动回滚航班数据。`live` 不等于公开页面或最新航班已生效；发布后核对普通网址、API JSON 和快照新鲜度。
 
-需要执行 CI 回归时先区分无凭证隔离、生产只读、生产 MCP 和付费 Trip lane。对应 [Flight regression](../.github/workflows/flight-regression.yml) 与 [Trip regression](../.github/workflows/trip-regression.yml)。
+需要执行 CI 回归时先区分无凭证隔离、生产只读、生产 MCP 和付费 Trip lane。对应 [Flight regression](../.github/workflows/flight-regression.yml) 与 [Trip regression](../.github/workflows/trip-regression.yml)。其中 `production-mcp` 是可选人工验证：默认不长期配置专用 MCP fixture Token，触发条件和临时发放/撤销流程见测试技能的回归说明。
 
 ## 密码注册不验证邮箱，找回必须明确确认
 
