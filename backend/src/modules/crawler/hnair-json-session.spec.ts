@@ -127,6 +127,17 @@ describe('reusable schedule page sessions', () => {
     expect(fixture.page.listenerCount('request')).toBe(0);
   });
 
+  it('maps a failed airport directory fetch to a retryable network failure', async () => {
+    const fixture = sessionFixture();
+    const originalEvaluate = fixture.page.evaluate;
+    fixture.page.evaluate = async (fn: (...args: any[]) => any, ...args: any[]) => {
+      if (args.length === 1 && typeof args[0] === 'string' && args[0].includes('getAirportCityList')) throw new Error('network down');
+      return originalEvaluate(fn, ...args);
+    };
+    await expect(querySchedulePage(fixture.page, '北京首都', '2026-12-16', ['666权益卡航班'], new AbortController().signal, {}))
+      .rejects.toMatchObject({ code: 'schedule_network_failure' });
+  });
+
   it('returns to the search page with goto when history cannot provide it', async () => {
     const fixture = sessionFixture();
     const session: any = { initialized: true, directory: { status: 200, body: { success: true, data: { sortObj: { airportList: [{ displayName: '北京首都', code: 'PEK' }] } } } } };

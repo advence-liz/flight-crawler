@@ -239,12 +239,17 @@ async function prepareSearchPage(page: any, session: SchedulePageSession, signal
 
 async function loadAirportDirectory(page: any, session: SchedulePageSession): Promise<{ status: number; body: any }> {
   if (session.directory) return session.directory;
-  const directory = await page.evaluate(async (url: string) => {
-    const response = await fetch(url);
-    let body: any = null;
-    try { body = await response.json(); } catch { /* invalid_json handled below */ }
-    return { status: response.status, body };
-  }, AIRPORT_DIRECTORY_URL);
+  let directory: { status: number; body: any };
+  try {
+    directory = await page.evaluate(async (url: string) => {
+      const response = await fetch(url);
+      let body: any = null;
+      try { body = await response.json(); } catch { /* invalid_json handled below */ }
+      return { status: response.status, body };
+    }, AIRPORT_DIRECTORY_URL);
+  } catch {
+    throw new ScheduleError('network_failure', 'schedule_network_failure');
+  }
   if (!directory || typeof directory.status !== 'number' || !directory.body) throw new Error('invalid_airports');
   session.directory = directory;
   return directory;
