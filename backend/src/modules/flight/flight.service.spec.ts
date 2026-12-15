@@ -147,6 +147,21 @@ describe('atomic flight snapshot replacement (SQLite)', () => {
     expect(await cache.count()).toBe(1);
   });
 
+  it('does not register raw airport codes returned as flight destinations', async () => {
+    await replace('北京首都', date, [
+      row({ flightNo: 'HU1234', destination: '长沙黄花' }),
+      row({ flightNo: 'GX8967', destination: 'ZZH' }),
+    ]);
+    expect(await airports.findOneBy({ name: 'ZZH' })).toBeNull();
+    expect(await airports.findOneBy({ name: '长沙黄花' })).not.toBeNull();
+    expect((await flights.find()).map(flight => flight.destination).sort()).toEqual(['ZZH', '长沙黄花']);
+  });
+
+  it('does not register raw airport codes when saving discovered flights', async () => {
+    await service.saveFlights([row({ flightNo: 'GX8967', destination: 'ZZH' })]);
+    expect(await airports.findOneBy({ name: 'ZZH' })).toBeNull();
+  });
+
   it('rolls back when airport discovery fails', async () => {
     await db.query(`CREATE TRIGGER reject_airport BEFORE INSERT ON airports
       WHEN NEW.name = '长沙黄花' BEGIN SELECT RAISE(ABORT, 'fixture airport rejected'); END`);
