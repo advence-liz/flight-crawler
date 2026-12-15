@@ -7,7 +7,8 @@ import { promisify } from 'node:util';
 
 const repo = 'advence-liz/flight-crawler';
 const runLink = id => `https://github.com/${repo}/actions/runs/${id}`;
-const publication = '发布 db 和首页快照到 data 分支';
+const crawlStep = '爬取并立即独立审计（仅 origin 内部两次尝试，不重跑整轮）';
+const publication = '最终覆盖门禁并发布 db 和首页快照到 data 分支';
 const deploy = '触发 Render 重新构建部署';
 const exec = promisify(execFile);
 const row = (name, status, evidence) => ({ name, status, evidence });
@@ -15,8 +16,7 @@ const time = value => typeof value === 'string' ? Date.parse(value.includes('T')
 
 export function auditRows(run, commitDate, source, served) {
   const stages = run?.steps ?? [];
-  const discovery = stages.find(step => step.name.startsWith('发现机场'));
-  const crawl = stages.find(step => step.name.startsWith('爬取（'));
+  const crawl = stages.find(step => step.name === crawlStep);
   const publish = stages.find(step => step.name === publication);
   const render = stages.find(step => step.name === deploy);
   const done = run?.status === 'completed';
@@ -29,7 +29,7 @@ export function auditRows(run, commitDate, source, served) {
   const stage = (name, step) => row(name, !done || step?.conclusion === 'skipped' ? 'not_run'
     : step?.conclusion === 'success' ? 'passed' : 'failed', `${step?.name ?? name}: ${step?.conclusion ?? 'no completed step'}`);
   const crawler = !done ? row('crawler', 'not_run', `latest run ${run?.status ?? 'missing'}`)
-    : discovery?.conclusion !== 'success' ? stage('crawler', discovery) : stage('crawler', crawl);
+    : stage('crawler', crawl);
   const data = stage('data-publish', publish);
   if (data.status === 'passed' && !associated) {
     data.status = 'failed';
