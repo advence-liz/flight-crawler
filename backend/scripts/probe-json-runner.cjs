@@ -12,7 +12,7 @@ const ORIGINS = [
   '重庆江北', '西安', '三亚', '昆明', '南京', '青岛', '武汉', '郑州',
 ];
 const CARD_TYPES = ['666权益卡航班', '2666权益卡航班'];
-const QUERY_DEADLINE_MS = 60000;
+const QUERY_DEADLINE_MS = 120000;
 
 function usageError(message) {
   console.error(`probe-json-runner: ${message}`);
@@ -73,31 +73,46 @@ async function main() {
   const startedMs = performance.now();
   const results = [];
   try {
-    await Promise.all(tasks.map(async task => {
-      const queryController = new AbortController();
-      const queryTimer = setTimeout(() => queryController.abort(), QUERY_DEADLINE_MS);
-      const gateSignal = new AbortController().signal;
-      const queryStart = performance.now();
-      let context;
-      const result = { ...task };
-      try {
-        await gate.run(async () => {
-          context = await browser.createBrowserContext();
-          const page = await context.newPage();
-          const flights = await querySchedulePage(page, task.origin, task.date, CARD_TYPES, queryController.signal);
-          result.ok = true;
-          result.flightCount = flights.length;
-        }, gateSignal);
-      } catch (error) {
-        result.ok = false;
-        result.error = errorSummary(error);
-      } finally {
-        clearTimeout(queryTimer);
-        result.ms = Math.round(performance.now() - queryStart);
-        if (context) await context.close().catch(() => {});
-        results.push(result);
+    // Match production's bounded 16 worker callers instead of admitting all probe
+    // tasks into the gate at once (which would report synthetic queue-full failures).
+    const workerCount = Math.min(tasks.length, 16);
+    let nextTask = 0;
+    const worker = async () => {
+      while (true) {
+        const index = nextTask++;
+        if (index >= tasks.length) return;
+        const task = tasks[index];
+        const gateSignal = new AbortController().signal;
+        const queryStart = performance.now();
+        let context;
+        const result = { ...task };
+        try {
+          await gate.run(async () => {
+            const operationStart = performance.now();
+            const queryController = new AbortController();
+            const queryTimer = setTimeout(() => queryController.abort(), QUERY_DEADLINE_MS);
+            try {
+              context = await browser.createBrowserContext();
+              const page = await context.newPage();
+              const flights = await querySchedulePage(page, task.origin, task.date, CARD_TYPES, queryController.signal);
+              result.ok = true;
+              result.flightCount = flights.length;
+            } finally {
+              clearTimeout(queryTimer);
+              result.opMs = Math.round(performance.now() - operationStart);
+            }
+          }, gateSignal);
+        } catch (error) {
+          result.ok = false;
+          result.error = errorSummary(error);
+        } finally {
+          result.ms = Math.round(performance.now() - queryStart);
+          if (context) await context.close().catch(() => {});
+          results.push(result);
+        }
       }
-    }));
+    };
+    await Promise.all(Array.from({ length: workerCount }, worker));
   } finally {
     await browser.close().catch(() => {});
   }
@@ -123,13 +138,19 @@ async function main() {
       p95: percentile(success.map(row => row.ms), 0.95),
       max: success.length ? Math.max(...success.map(row => row.ms)) : null,
     },
+    operationMs: {
+      median: percentile(success.map(row => row.opMs ?? row.ms), 0.5),
+      p95: percentile(success.map(row => row.opMs ?? row.ms), 0.95),
+      max: success.length ? Math.max(...success.map(row => row.opMs ?? row.ms)) : null,
+    },
     failureCodes,
     results,
   };
   const lines = [
     `${failed.length ? 'FAIL' : 'PASS'} json-runner-probe queries=${count} concurrency=${concurrency}`
       + ` success=${success.length} failed=${failed.length} elapsedMs=${elapsedMs}`,
-    `successMs median=${report.successMs.median ?? 'n/a'} p95=${report.successMs.p95 ?? 'n/a'} max=${report.successMs.max ?? 'n/a'}`,
+    `successMs median=${report.successMs.median ?? 'n/a'} p95=${report.successMs.p95 ?? 'n/a'} max=${report.successMs.max ?? 'n/a'}`
+      + ` operationMs=${report.operationMs.median ?? 'n/a'}/${report.operationMs.p95 ?? 'n/a'}/${report.operationMs.max ?? 'n/a'}`,
     `failureCodes=${JSON.stringify(failureCodes)}`,
     ...results.map(row => `${row.index}] ${row.origin} ${row.date} ${row.ok ? `ok flights=${row.flightCount}` : `FAIL ${row.error.name}/${row.error.code}: ${row.error.message}`} ms=${row.ms}`),
   ];

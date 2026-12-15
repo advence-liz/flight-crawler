@@ -262,7 +262,7 @@ export class CrawlerService implements OnApplicationBootstrap {
     const controller = new AbortController();
     this.activeJsonQueries.add(controller);
     let timedOut = false;
-    const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 45000);
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     let context: any;
     let closing: Promise<void> | undefined;
     let disconnected = false;
@@ -281,6 +281,9 @@ export class CrawlerService implements OnApplicationBootstrap {
     if (!browser.connected) disconnect();
     const operation = async () => {
       controller.signal.throwIfAborted();
+      // Start the per-query deadline only after the shared gate grants a slot; queue wait
+      // must not consume the query budget or cascade timeouts under runner load.
+      deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 120000);
       context = await browser.createBrowserContext();
       if (controller.signal.aborted) {
         void closeContext();
@@ -309,7 +312,7 @@ export class CrawlerService implements OnApplicationBootstrap {
         disconnected || !browser.connected ? 'schedule_browser_disconnected' : timedOut ? 'schedule_query_timeout'
           : controller.signal.aborted ? 'schedule_query_aborted' : knownCode);
     } finally {
-      clearTimeout(deadline);
+      if (deadline) clearTimeout(deadline);
       browser.off('disconnected', disconnect);
       controller.signal.removeEventListener('abort', abort);
       closeContext();
@@ -2409,7 +2412,7 @@ export class CrawlerService implements OnApplicationBootstrap {
             if (code === 'schedule_browser_disconnected' && taskBrowser && attempt < 2 && !this.stopRequested) await restart(taskBrowser);
             if (code === 'schedule_query_failed') break;
             if (code === 'CRAWL_VALIDATION_FAILURE' || code?.startsWith('SQLITE_CONSTRAINT')) break;
-            if (scheduleStrategy() === 'json' && !['schedule_network_failure', 'schedule_http_transient', 'schedule_query_timeout', 'schedule_browser_disconnected'].includes(code ?? '')) break;
+            if (scheduleStrategy() === 'json' && !['schedule_network_failure', 'schedule_http_transient', 'schedule_query_timeout', 'schedule_browser_disconnected', 'SQLITE_BUSY', 'SQLITE_LOCKED'].includes(code ?? '')) break;
             if (attempt < 2 && !this.stopRequested) await delay(2000);
           }
         }

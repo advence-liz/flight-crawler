@@ -15,6 +15,8 @@ function pageFixture(spec: typeof cases[number]) {
   let selected: string | undefined;
   let queries = 0;
   const cards: string[] = [];
+  let defaultTimeout: number | undefined;
+  const gotoOptions: any[] = [];
   const rows = spec.options.map(option => {
     const spans = option.labels.map(text => ({ textContent: text, getBoundingClientRect: () => ({ height: 1 }), click: () => { selected = option.code; } }));
     return { textContent: option.labels.join(''), querySelectorAll: () => spans, querySelector: () => ({ textContent: option.labels.join('') }),
@@ -35,7 +37,8 @@ function pageFixture(spec: typeof cases[number]) {
     try { return fn(...args); } finally { (global as any).document = previous; }
   };
   const page = Object.assign(new EventEmitter(), {
-    setDefaultTimeout() {}, setViewport: async () => {}, goto: async () => {}, waitForSelector: async () => {},
+    setDefaultTimeout(ms: number) { defaultTimeout = ms; }, setViewport: async () => {},
+    goto: async (_url: string, options?: any) => { gotoOptions.push(options); }, waitForSelector: async () => {},
     waitForResponse: async () => ({ status: () => 200, json: async () => ({ success: true, data: { sortObj: { airportList: spec.aliases } } }) }),
     waitForFunction: async (fn: (...args: any[]) => any, _options: any, ...args: any[]) => {
       if (!evaluate(fn, ...args)) throw new Error('airport_option_timeout');
@@ -53,7 +56,8 @@ function pageFixture(spec: typeof cases[number]) {
       }] } }) });
     },
   });
-  return { page, selected: () => selected, queries: () => queries };
+  return { page, selected: () => selected, queries: () => queries,
+    navigation: () => ({ defaultTimeout, goto: gotoOptions[0] }) };
 }
 
 it.each(cases)('selects $origin by its IATA-linked full airport row, not an exact span', async spec => {
@@ -62,6 +66,12 @@ it.each(cases)('selects $origin by its IATA-linked full airport row, not an exac
     .resolves.toEqual([expect.objectContaining({ origin: spec.origin, cardType: '666权益卡航班,2666权益卡航班' })]);
   expect(fixture.selected()).toBe(spec.code);
   expect(fixture.queries()).toBe(1);
+});
+
+it('waits for the app bundle/network to settle before interacting on slow runners', async () => {
+  const fixture = pageFixture(cases[0]);
+  await querySchedulePage(fixture.page, cases[0].origin, '2026-12-14', ['666权益卡航班', '2666权益卡航班'], new AbortController().signal);
+  expect(fixture.navigation()).toEqual({ defaultTimeout: 30000, goto: { waitUntil: 'networkidle2', timeout: 45000 } });
 });
 
 it('prefers specific airport aliases over the shared city label', () => {

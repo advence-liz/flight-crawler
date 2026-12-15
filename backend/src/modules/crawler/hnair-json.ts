@@ -206,16 +206,18 @@ export async function querySchedulePage(page: any, origin: string, date: string,
   if (!cards.length || new Set(cards).size !== cards.length) throw new Error('invalid_cards');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw new Error('invalid_date');
   signal.throwIfAborted();
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(30000);
   await page.setViewport({ width: 390, height: 844 });
-  const airportCode = waitForAirportSelection(page, origin, signal)
+  const airportCode = waitForAirportSelection(page, origin, signal, 45000)
     .then((selection: AirportSelection) => ({ ...selection, error: undefined }), (error: unknown) => ({ code: undefined, aliases: [], error }));
-  await page.goto('https://m.hnair.com/hnams/plusMember/ableAirlineQuery', { waitUntil: 'domcontentloaded', timeout: 30000 });
+  // Wait for the mobile app bundle/network to settle before clicking; domcontentloaded
+  // can race the JS handlers on slower CI runners and silently skip the airport request.
+  await page.goto('https://m.hnair.com/hnams/plusMember/ableAirlineQuery', { waitUntil: 'networkidle2', timeout: 45000 });
   await page.waitForSelector('.dep-box');
   await page.click('.dep-box');
   const airport = await airportCode;
   if (airport.error) throw airport.error;
-  await page.waitForFunction(airportOptionIndex, { timeout: 10000 }, airport.aliases, airport.code);
+  await page.waitForFunction(airportOptionIndex, { timeout: 30000 }, airport.aliases, airport.code);
   signal.throwIfAborted();
   const selected = await page.evaluate(airportOptionIndex, airport.aliases, airport.code, true);
   if (!selected) throw new Error('missing_airport_option');
@@ -235,5 +237,5 @@ export async function querySchedulePage(page: any, origin: string, date: string,
     }, card);
   }
   signal.throwIfAborted();
-  return mapSchedule(await readSchedule(page, () => page.click('::-p-text(查询航班)'), { orig: airport.code!, fltDate: date.replace(/-/g, ''), rightsType: cards }, { signal }));
+  return mapSchedule(await readSchedule(page, () => page.click('::-p-text(查询航班)'), { orig: airport.code!, fltDate: date.replace(/-/g, ''), rightsType: cards }, { signal, timeoutMs: 30000 }));
 }
