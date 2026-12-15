@@ -208,12 +208,14 @@ export async function querySchedulePage(page: any, origin: string, date: string,
   signal.throwIfAborted();
   page.setDefaultTimeout(30000);
   await page.setViewport({ width: 390, height: 844 });
-  const airportCode = waitForAirportSelection(page, origin, signal, 45000)
-    .then((selection: AirportSelection) => ({ ...selection, error: undefined }), (error: unknown) => ({ code: undefined, aliases: [], error }));
   // Wait for the mobile app bundle/network to settle before clicking; domcontentloaded
   // can race the JS handlers on slower CI runners and silently skip the airport request.
   await page.goto('https://m.hnair.com/hnams/plusMember/ableAirlineQuery', { waitUntil: 'networkidle2', timeout: 45000 });
   await page.waitForSelector('.dep-box');
+  // Attach the airport response listener after navigation so navigation time does not
+  // consume the interaction/API budget.
+  const airportCode = waitForAirportSelection(page, origin, signal, 45000)
+    .then((selection: AirportSelection) => ({ ...selection, error: undefined }), (error: unknown) => ({ code: undefined, aliases: [], error }));
   await page.click('.dep-box');
   const airport = await airportCode;
   if (airport.error) throw airport.error;
