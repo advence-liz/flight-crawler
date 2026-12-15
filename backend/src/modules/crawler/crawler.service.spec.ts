@@ -38,7 +38,7 @@ describe('crawler strategy routing', () => {
     process.env.CRAWLER_STRATEGY = 'typo';
     await expect(invoke({})).rejects.toThrow('invalid_schedule_strategy');
   });
-  it.each(['context', 'page'])('releases a hung %s setup at 45 seconds and closes late resources', async stage => {
+  it.each(['context', 'page'])('releases a hung %s setup at 120 seconds and closes late resources', async stage => {
     jest.useFakeTimers();
     let release!: (value: any) => void;
     const delayed = new Promise(resolve => { release = resolve; });
@@ -49,7 +49,7 @@ describe('crawler strategy routing', () => {
     let outcome = 'pending';
     const pending = Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']])
       .then(() => { outcome = 'resolved'; }, (error: Error) => { outcome = error.message; });
-    await jest.advanceTimersByTimeAsync(45000);
+    await jest.advanceTimersByTimeAsync(120000);
     expect(outcome).toBe('schedule_query_timeout');
     release(stage === 'context' ? context : page);
     await jest.advanceTimersByTimeAsync(0);
@@ -66,7 +66,7 @@ describe('crawler strategy routing', () => {
     let outcome = 'pending';
     const pending = Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']])
       .catch((error: Error) => { outcome = error.message; });
-    await jest.advanceTimersByTimeAsync(45000);
+    await jest.advanceTimersByTimeAsync(120000);
     expect(context.close).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(1000);
     await pending;

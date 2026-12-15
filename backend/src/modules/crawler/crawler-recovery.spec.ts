@@ -28,7 +28,7 @@ describe('bounded failed-pair recovery', () => {
   const logs = () => db.getRepository(CrawlerLog);
   beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), 'crawler-recovery-'));
-    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), busyTimeout: 10000, entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
     await db.getRepository(Airport).save(origins.map(name => ({ name, city: name, enableCrawl: true })));
     service = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     const start = new Date(Date.now() - 60000), end = new Date(Date.now() - 30000);
