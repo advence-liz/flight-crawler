@@ -1,0 +1,74 @@
+name: json-canary
+
+# 只读的 JSON 上游探针：在 GitHub runner 上用正式 querySchedulePage + JsonQueryGate
+# 少量查询真实航班接口，定位 runner 环境下的稳定性问题。不写数据库、不发布快照。
+"on":
+  workflow_dispatch:
+    inputs:
+      count:
+        description: '查询数量（1-200）'
+        type: string
+        default: '16'
+      concurrency:
+        description: '并发上限（1/2/4）'
+        type: choice
+        options: ['4', '2', '1']
+        default: '4'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: 缓存 puppeteer 的 Chromium 下载
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/puppeteer
+          key: puppeteer-chromium-${{ hashFiles('backend/package-lock.json') }}
+
+      - name: 安装后端依赖
+        working-directory: backend
+        timeout-minutes: 12
+        run: |
+          for attempt in 1 2; do
+            echo "▶ npm ci 第 $attempt 次尝试"
+            if timeout 300 npm ci; then
+              exit 0
+            fi
+            echo "::warning::第 $attempt 次 npm ci 失败/超时"
+          done
+          echo "::error::npm ci 连续两次失败/超时"
+          exit 1
+
+      - name: 构建后端
+        working-directory: backend
+        run: npm run build
+
+      - name: 运行只读 JSON 探针
+        run: |
+          node backend/scripts/probe-json-runner.cjs \
+            --count "${{ inputs.count }}" \
+            --concurrency "${{ inputs.concurrency }}" \
+            --report "$RUNNER_TEMP/json-canary.json"
+
+      - name: 留存探针报告
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: json-canary-${{ github.run_id }}
+          retention-days: 14
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/json-canary.json
