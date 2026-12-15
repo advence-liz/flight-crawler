@@ -55,6 +55,9 @@ function makeSource(CrawlerService) {
     for (const controller of crawler.activeJsonQueries) controller.abort();
     if (launching) { try { await launching; } catch { /* Failed launch has no browser. */ } }
     if (!browser) return;
+    if (typeof crawler.closeJsonSessionsForBrowser === 'function') {
+      try { await crawler.closeJsonSessionsForBrowser(browser); } catch { /* browser close below still runs */ }
+    }
     const child = browser.process();
     // Kill a stuck Chromium, but still await close and source workers; never abandon a raced promise.
     const kill = setTimeout(() => { if (child && child.exitCode === null) child.kill('SIGKILL'); }, 5000);

@@ -8,7 +8,7 @@ const puppeteer = (() => { try { return require('puppeteer'); } catch { return n
 import * as fs from 'fs';
 import * as path from 'path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { querySchedulePage, scheduleStrategy, ScheduleError, airportOptionIndex, waitForAirportSelection, isScheduleRequest, matchesScheduleRequest, parseSchedule, AirportSelection } from './hnair-json';
+import { querySchedulePage, scheduleStrategy, ScheduleError, airportOptionIndex, waitForAirportSelection, isScheduleRequest, matchesScheduleRequest, parseSchedule, AirportSelection, SchedulePageSession } from './hnair-json';
 import { JsonQueryGate, JSON_QUERY_CONCURRENCY, JSON_QUERY_START_INTERVAL_MS } from './json-query-gate';
 import { FlightService } from '../flight/flight.service';
 import { RouteService } from '../route/route.service';
@@ -19,6 +19,86 @@ import {
   CrawlerTaskType,
   CrawlerTaskStatus
 } from './entities/crawler-log.entity';
+
+type JsonPageEntry = {
+  context?: any;
+  page?: any;
+  session: SchedulePageSession;
+  busy: boolean;
+  closing?: Promise<void>;
+};
+
+const jsonPagePools = new WeakMap<object, Map<any, JsonPageEntry[]>>();
+
+function jsonPoolFor(owner: object): Map<any, JsonPageEntry[]> {
+  let pool = jsonPagePools.get(owner);
+  if (!pool) { pool = new Map(); jsonPagePools.set(owner, pool); }
+  return pool;
+}
+
+function closeJsonEntry(entry: JsonPageEntry): Promise<void> {
+  if (!entry.context) return Promise.resolve();
+  if (!entry.closing) {
+    entry.closing = Promise.resolve().then(() => entry.context.close()).then(() => undefined, () => undefined);
+  }
+  return entry.closing;
+}
+
+function removeJsonEntry(owner: object, browser: any, entry: JsonPageEntry): void {
+  const pool = jsonPoolFor(owner);
+  const list = pool.get(browser);
+  if (!list) return;
+  const index = list.indexOf(entry);
+  if (index !== -1) list.splice(index, 1);
+  if (!list.length) pool.delete(browser);
+}
+
+function releaseJsonEntry(owner: object, browser: any, entry: JsonPageEntry): void {
+  entry.busy = false;
+  const pool = jsonPoolFor(owner);
+  const list = pool.get(browser);
+  if (list) { if (!list.includes(entry)) list.push(entry); }
+  else pool.set(browser, [entry]);
+}
+
+function takeIdleJsonEntry(owner: object, browser: any): JsonPageEntry | undefined {
+  const pool = jsonPoolFor(owner);
+  // Concurrent date tasks own separate browsers; only prune entries from
+  // browsers that have disconnected. Tasks explicitly close their own pool.
+  for (const [ownerBrowser, entries] of pool) {
+    if (ownerBrowser === browser || ownerBrowser?.connected !== false) continue;
+    pool.delete(ownerBrowser);
+    for (const entry of entries) void closeJsonEntry(entry);
+  }
+  const entries = pool.get(browser);
+  if (!entries) return undefined;
+  for (const entry of [...entries]) {
+    if (entry.busy) continue;
+    if (browser?.connected === false || entry.page?.isClosed?.()) {
+      removeJsonEntry(owner, browser, entry);
+      void closeJsonEntry(entry);
+      continue;
+    }
+    entry.busy = true;
+    return entry;
+  }
+  return undefined;
+}
+
+async function closeJsonSessionsForBrowser(owner: object, browser: any): Promise<void> {
+  const pool = jsonPoolFor(owner);
+  const entries = pool.get(browser) ?? [];
+  pool.delete(browser);
+  await Promise.all(entries.map(async entry => {
+    const closing = closeJsonEntry(entry);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([closing, new Promise<void>(resolve => { timer = setTimeout(resolve, 1000); })]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }));
+}
 
 @Injectable()
 export class CrawlerService implements OnApplicationBootstrap {
@@ -233,9 +313,16 @@ export class CrawlerService implements OnApplicationBootstrap {
    */
   private async closeBrowser(): Promise<void> {
     if (this.browser) {
-      await this.browser.close();
+      const browser = this.browser;
       this.browser = null;
+      await closeJsonSessionsForBrowser(this, browser);
+      await browser.close();
     }
+  }
+
+  /** Explicit cleanup hook for CLI wrappers that own an external browser. */
+  private async closeJsonSessionsForBrowser(browser: any): Promise<void> {
+    await closeJsonSessionsForBrowser(this, browser);
   }
 
   /**
@@ -263,13 +350,8 @@ export class CrawlerService implements OnApplicationBootstrap {
     this.activeJsonQueries.add(controller);
     let timedOut = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
-    let context: any;
-    let closing: Promise<void> | undefined;
+    let entry: JsonPageEntry | undefined;
     let disconnected = false;
-    const closeContext = (): Promise<void> | undefined => {
-      if (context && !closing) closing = context.close().catch(() => {});
-      return closing;
-    };
     const disconnect = () => { disconnected = true; controller.abort(); };
     let abort!: () => void;
     const cancelled = new Promise<never>((_, reject) => {
@@ -284,21 +366,32 @@ export class CrawlerService implements OnApplicationBootstrap {
       // Start the per-query deadline only after the shared gate grants a slot; queue wait
       // must not consume the query budget or cascade timeouts under runner load.
       deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 120000);
-      context = await browser.createBrowserContext();
-      if (controller.signal.aborted) {
-        void closeContext();
-        controller.signal.throwIfAborted();
+      const reused = takeIdleJsonEntry(this, browser);
+      if (reused) {
+        entry = reused;
+      } else {
+        entry = { session: {}, busy: true };
+        const context = await browser.createBrowserContext();
+        entry.context = context;
+        if (controller.signal.aborted) {
+          void closeJsonEntry(entry);
+          controller.signal.throwIfAborted();
+        }
+        const page = await context.newPage();
+        entry.page = page;
+        if (controller.signal.aborted) {
+          void closeJsonEntry(entry);
+          controller.signal.throwIfAborted();
+        }
       }
-      const page = await context.newPage();
-      if (controller.signal.aborted) {
-        void page.close().catch(() => {});
-        controller.signal.throwIfAborted();
-      }
-      return querySchedulePage(page, origin, date, cardTypes, controller.signal);
+      return querySchedulePage(entry.page, origin, date, cardTypes, controller.signal, entry.session);
     };
+    let succeeded = false;
     try {
       this.jsonQueryGate ??= CrawlerService.createJsonQueryGate();
-      return await this.jsonQueryGate.run(() => Promise.race([operation(), cancelled]), controller.signal);
+      const flights = await this.jsonQueryGate.run(() => Promise.race([operation(), cancelled]), controller.signal);
+      succeeded = true;
+      return flights;
     } catch (error) {
       if (error instanceof ScheduleError && error.code === 'schedule_upstream_rejected') {
         this.stopRequested = true;
@@ -315,13 +408,18 @@ export class CrawlerService implements OnApplicationBootstrap {
       if (deadline) clearTimeout(deadline);
       browser.off('disconnected', disconnect);
       controller.signal.removeEventListener('abort', abort);
-      closeContext();
-      if (closing) {
-        let cleanupDeadline: ReturnType<typeof setTimeout>;
-        try {
-          await Promise.race([closing, new Promise<void>(resolve => { cleanupDeadline = setTimeout(resolve, 1000); })]);
-        } finally {
-          clearTimeout(cleanupDeadline!);
+      if (entry) {
+        if (succeeded && browser.connected !== false) {
+          releaseJsonEntry(this, browser, entry);
+        } else {
+          removeJsonEntry(this, browser, entry);
+          const closing = closeJsonEntry(entry);
+          let cleanupDeadline: ReturnType<typeof setTimeout>;
+          try {
+            await Promise.race([closing, new Promise<void>(resolve => { cleanupDeadline = setTimeout(resolve, 1000); })]);
+          } finally {
+            clearTimeout(cleanupDeadline!);
+          }
         }
       }
       this.activeJsonQueries.delete(controller);
@@ -1680,9 +1778,14 @@ export class CrawlerService implements OnApplicationBootstrap {
     // The owning worker releases the lock only after all queries have drained.
 
     // 关闭旧版单浏览器（如果有）
+    const pool = jsonPoolFor(this);
+    const pooled = [...pool.values()].flat();
+    pool.clear();
+    for (const entry of pooled) void closeJsonEntry(entry);
     if (this.browser) {
-      await this.browser.close().catch(() => {});
+      const browser = this.browser;
       this.browser = null;
+      await browser.close().catch(() => {});
     }
     if (wasRunning && taskId !== null) {
       await this.crawlerLogRepository.update(taskId, { status: CrawlerTaskStatus.FAILED, errorMessage: '已请求停止，等待当前查询退出；禁止发布' });
@@ -2433,7 +2536,10 @@ export class CrawlerService implements OnApplicationBootstrap {
       await this.completeCrawlerLog(logId, false, { airportCount: airports.length, details: details(), errorMessage: '日期任务执行失败，禁止发布' });
       throw error;
     } finally {
-      if (browser) await browser.close().catch(() => {});
+      if (browser) {
+        await closeJsonSessionsForBrowser(this, browser);
+        await browser.close().catch(() => {});
+      }
     }
   }
 

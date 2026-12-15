@@ -73,43 +73,70 @@ async function main() {
   const startedMs = performance.now();
   const results = [];
   try {
-    // Match production's bounded 16 worker callers instead of admitting all probe
-    // tasks into the gate at once (which would report synthetic queue-full failures).
-    const workerCount = Math.min(tasks.length, 16);
+    // One bounded worker per gate slot reuses a warm page across queries, mirroring
+    // production's date-task browser reuse without synthetic queue-full failures.
+    const workerCount = Math.min(tasks.length, concurrency);
     let nextTask = 0;
     const worker = async () => {
-      while (true) {
-        const index = nextTask++;
-        if (index >= tasks.length) return;
-        const task = tasks[index];
-        const gateSignal = new AbortController().signal;
-        const queryStart = performance.now();
-        let context;
-        const result = { ...task };
+      let context;
+      let page;
+      let session;
+      const closeSession = async () => {
+        const closing = context;
+        context = undefined; page = undefined; session = undefined;
+        if (!closing) return;
+        let timer;
         try {
-          await gate.run(async () => {
-            const operationStart = performance.now();
-            const queryController = new AbortController();
-            const queryTimer = setTimeout(() => queryController.abort(), QUERY_DEADLINE_MS);
-            try {
-              context = await browser.createBrowserContext();
-              const page = await context.newPage();
-              const flights = await querySchedulePage(page, task.origin, task.date, CARD_TYPES, queryController.signal);
-              result.ok = true;
-              result.flightCount = flights.length;
-            } finally {
-              clearTimeout(queryTimer);
-              result.opMs = Math.round(performance.now() - operationStart);
-            }
-          }, gateSignal);
-        } catch (error) {
-          result.ok = false;
-          result.error = errorSummary(error);
-        } finally {
-          result.ms = Math.round(performance.now() - queryStart);
-          if (context) await context.close().catch(() => {});
-          results.push(result);
+          await Promise.race([
+            closing.close().catch(() => {}),
+            new Promise(resolve => { timer = setTimeout(resolve, 1000); }),
+          ]);
+        } finally { clearTimeout(timer); }
+      };
+      try {
+        while (true) {
+          const index = nextTask++;
+          if (index >= tasks.length) return;
+          const task = tasks[index];
+          const gateSignal = new AbortController().signal;
+          const queryStart = performance.now();
+          const result = { ...task, reusedPage: false };
+          let failed = false;
+          try {
+            await gate.run(async () => {
+              const operationStart = performance.now();
+              const queryController = new AbortController();
+              const queryTimer = setTimeout(() => queryController.abort(), QUERY_DEADLINE_MS);
+              try {
+                if (!page) {
+                  context = await browser.createBrowserContext();
+                  page = await context.newPage();
+                  session = {};
+                } else {
+                  result.reusedPage = true;
+                }
+                const flights = await querySchedulePage(page, task.origin, task.date, CARD_TYPES, queryController.signal, session);
+                result.ok = true;
+                result.flightCount = flights.length;
+              } catch (error) {
+                failed = true;
+                throw error;
+              } finally {
+                clearTimeout(queryTimer);
+                result.opMs = Math.round(performance.now() - operationStart);
+              }
+            }, gateSignal);
+          } catch (error) {
+            result.ok = false;
+            result.error = errorSummary(error);
+          } finally {
+            result.ms = Math.round(performance.now() - queryStart);
+            if (failed || !result.ok) await closeSession();
+            results.push(result);
+          }
         }
+      } finally {
+        await closeSession();
       }
     };
     await Promise.all(Array.from({ length: workerCount }, worker));
@@ -152,7 +179,7 @@ async function main() {
     `successMs median=${report.successMs.median ?? 'n/a'} p95=${report.successMs.p95 ?? 'n/a'} max=${report.successMs.max ?? 'n/a'}`
       + ` operationMs=${report.operationMs.median ?? 'n/a'}/${report.operationMs.p95 ?? 'n/a'}/${report.operationMs.max ?? 'n/a'}`,
     `failureCodes=${JSON.stringify(failureCodes)}`,
-    ...results.map(row => `${row.index}] ${row.origin} ${row.date} ${row.ok ? `ok flights=${row.flightCount}` : `FAIL ${row.error.name}/${row.error.code}: ${row.error.message}`} ms=${row.ms}`),
+    ...results.map(row => `${row.index}] ${row.origin} ${row.date} ${row.ok ? `ok flights=${row.flightCount}` : `FAIL ${row.error.name}/${row.error.code}: ${row.error.message}`} ms=${row.ms}${row.reusedPage ? ' reused' : ''}`),
   ];
   const text = lines.join('\n');
   console.log(text);
