@@ -38,6 +38,15 @@ test('production daily crawl opts into the JSON strategy in shared job env', () 
   assert.match(job, /^\s+CRAWLER_STRATEGY:\s*['"]?json['"]?\s*(?:#.*)?$/m);
 });
 
+test('production daily crawl audits accuracy and stability before publishing', () => {
+  const workflow = readFileSync(resolve(root, '.github/workflows/daily-crawl.yml'), 'utf8');
+  const auditStep = workflow.indexOf('audit-crawl-health.cjs');
+  const publishStep = workflow.indexOf('最终覆盖门禁并发布 db 和首页快照到 data 分支');
+  assert(auditStep > 0 && publishStep > auditStep);
+  assert.match(workflow, /--closed --expect-strategy json --previous "\$PREVIOUS_DB"/);
+  assert.match(workflow, /name: crawl-health-\$\{\{ github\.run_id \}\}/);
+});
+
 test('production backend build excludes test specs so optional puppeteer is not compiled', () => {
   const config = JSON.parse(readFileSync(resolve(root, 'backend/tsconfig.build.json'), 'utf8'));
   assert.equal(config.extends, './tsconfig.json');

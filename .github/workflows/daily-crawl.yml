@@ -301,6 +301,24 @@ jobs:
             test ! -e "$DB$suffix" || { echo "::error::后端未关闭或快照未 checkpoint"; exit 1; }
           done
 
+      - name: 审计本轮数据准确性与稳定性
+        if: ${{ github.event.inputs.skip_crawl != 'true' }}
+        env:
+          TASK_ID: ${{ steps.refresh.outputs.recovery_task_id || steps.refresh.outputs.task_id }}
+          PREVIOUS_DB: ${{ github.workspace }}/.crawl-data/backend/data/flight-crawler.db
+        run: |
+          node backend/scripts/audit-crawl-health.cjs backend/data/flight-crawler.db "$TASK_ID" \
+            --closed --expect-strategy json --previous "$PREVIOUS_DB" --report "$RUNNER_TEMP/crawl-health.json"
+
+      - name: 留存本轮爬取健康报告
+        if: ${{ github.event.inputs.skip_crawl != 'true' && always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: crawl-health-${{ github.run_id }}
+          retention-days: 30
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/crawl-health.json
+
       - name: 从本轮 SQLite 生成公开首页快照
         if: ${{ github.event.inputs.skip_crawl != 'true' }}
         working-directory: backend

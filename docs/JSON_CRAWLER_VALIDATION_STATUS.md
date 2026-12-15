@@ -28,6 +28,18 @@
 - 下一次生产 JSON 全量爬取将核对：3,480 组合覆盖（0 failed/unqueried）、耗时与查询尝试、data 分支发布与 Render 服务快照一致、入库航班行完整性与卡型/日期分布；
 - 持续观察后续 daily-crawl 的覆盖率、错误/重试、耗时和数据准确性，并在 `snapshot-audit`、`production-readonly` 等只读回归中复核线上快照。
 
+## 持续准确性与稳定性审计
+
+生产 `daily-crawl` 在关闭快照之后、覆盖门禁发布之前只读运行 `backend/scripts/audit-crawl-health.cjs`，不修改航班库：
+
+- 核对本轮 `executionPlan.strategy` 确为 `json`（恢复任务继承同一 job env）；
+- 汇总覆盖率、查询尝试/重试、错误码、整轮耗时、worker 任务延迟和吞吐；
+- 逐行检查航班号、起降时间、权益卡 token 与布尔标记、计划日期范围、重复行、每对 origin/date 的入库数量与爬取日志是否一致；
+- 与上一版 `data` 分支快照比较航班总量与日期区间；
+- 原始三字码目的地、机场表未知目的地作为非阻断 warning 记录，供准确性问题排查。
+
+每次运行的审计摘要写入 GitHub Step Summary，并留存 `crawl-health-<run_id>` artifact 30 天。结构准确性存在 fatal 问题或策略不是 `json` 时禁止发布，线上继续保留上一版快照。
+
 ## 历史全量验证数据（修复前，仅作基线）
 
 验证代码为 main 提交 `0d89125d543aa97c9698787670e8f26ffdb9a55e`（[PR #46](https://github.com/advence-liz/flight-crawler/pull/46)），调用正式 `initializeRefreshFlightsByDateRange`。

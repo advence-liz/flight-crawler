@@ -2025,6 +2025,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       estimatedTime: string;
       totalAirports: number;
       airportList: string[];
+      strategy: 'dom' | 'json';
       taskList: Array<{
         taskId: number;
         date: string;
@@ -2081,6 +2082,7 @@ export class CrawlerService implements OnApplicationBootstrap {
           estimatedTime: '无',
           totalAirports: 0,
           airportList: [],
+          strategy: scheduleStrategy(),
           taskList: [],
         },
       };
@@ -2115,6 +2117,7 @@ export class CrawlerService implements OnApplicationBootstrap {
       estimatedTime,
       totalAirports: airports.length,
       airportList: airportNames,
+      strategy: scheduleStrategy(),
       dateConcurrency: CrawlerService.scheduleConcurrency().dateConcurrency,
       airportConcurrency: CrawlerService.scheduleConcurrency().airportConcurrency,
       maxQueryConcurrency: CrawlerService.scheduleConcurrency().maxQueryConcurrency,
