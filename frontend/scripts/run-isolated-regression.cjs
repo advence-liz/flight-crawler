@@ -1,39 +1,107 @@
-const { spawnSync } = require('node:child_process');
 const { appendFileSync } = require('node:fs');
 const { resolve } = require('node:path');
-const { browserSuites, assertDisposableDatabase, stepStatus } = require('./regression-coverage.cjs');
+const {
+  browserSuites, browserSuiteRequirementsFor, regressionContractTests,
+  assertDisposableDatabase,
+} = require('./regression-coverage.cjs');
+const { unitWorkers, e2eWorkers } = require('../../scripts/test-workers.cjs');
+const { runStep, runPool, printResult, stopChildren } = require('../../scripts/step-runner.cjs');
 
 const root = resolve(__dirname, '../..');
-const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'CI', 'LANG', 'PUPPETEER_EXECUTABLE_PATH', 'XDG_CACHE_HOME']
+const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'CI', 'LANG', 'PUPPETEER_EXECUTABLE_PATH', 'XDG_CACHE_HOME',
+  'FLIGHT_UNIT_WORKERS', 'FLIGHT_E2E_WORKERS']
   .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
 Object.assign(env, { DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false', FLIGHT_IGNORE_ENV_FILE: 'true', VITE_API_BASE_URL: '/api' });
-const rows = [];
-function step(name, args, { ready = true, nodeEnv = 'test' } = {}) {
-  const started = performance.now();
-  const result = ready ? spawnSync(args[0], args.slice(1), { cwd: root, env: { ...env, NODE_ENV: nodeEnv }, stdio: 'inherit', timeout: 180_000 }) : undefined;
-  const status = stepStatus(result);
-  rows.push({ name, status, ms: Math.round(performance.now() - started) });
-  if (result?.error) console.error(`${name}: ${result.error.code ?? 'spawn failed'}`);
-  return status === 'passed';
+
+function rowOf(result) {
+  return { name: result.name, status: result.status, ms: result.ms };
 }
 
-let dbReady = false;
-try { env.TEST_TRIP_AI_DATABASE_URL = assertDisposableDatabase(process.env.TEST_TRIP_AI_DATABASE_URL); dbReady = true; }
-catch (error) { console.error(`PostgreSQL preflight: ${error.message}`); }
-step('project-portability-contracts', ['npm', 'run', 'test:contracts']);
-step('regression-contracts', [process.execPath, '--test', 'frontend/scripts/friendly-links.test.cjs', 'frontend/scripts/trip-streaming.test.cjs', 'frontend/scripts/trip-agent-ux.test.cjs', 'frontend/scripts/trip-cost.test.cjs', 'frontend/scripts/database-budget.test.cjs', 'frontend/scripts/history-retention.test.cjs', 'frontend/scripts/password-auth.test.cjs', 'frontend/scripts/regression-coverage.test.cjs', 'frontend/scripts/regression-mcp.test.mjs',
-  'frontend/scripts/regression-snapshot.test.mjs', 'frontend/scripts/regression-production-auth.test.mjs', 'frontend/scripts/trip-regression-workflow.test.mjs']);
-const backend = step('backend-build', ['npm', '--prefix', 'backend', 'run', 'build']);
-// Vite's --mode does not override NODE_ENV; serve the same React build as production.
-const frontend = step('frontend-build', ['npm', '--prefix', 'frontend', 'run', 'build'], { nodeEnv: 'production' });
-step('backend-tests-postgres', ['npm', '--prefix', 'backend', 'test', '--', '--runInBand'], { ready: dbReady });
-step('password-auth-postgres', [process.execPath, '--test', 'backend/auth/site-password.test.cjs'], { ready: backend && dbReady });
-for (const [name, script] of browserSuites) {
-  step(name, [process.execPath, `frontend/scripts/${script}`], { ready: frontend
-    && (!['trip-assistant-ui', 'trip-streaming-ui', 'trip-costs-ui'].includes(name) || backend) && (!['database-budget', 'history-retention', 'user-management', 'oauth-local-provider', 'password-auth-ui', 'trip-costs-ui'].includes(name) || (backend && dbReady)) });
+function notRun(name) {
+  return { name, status: 'not_run', ms: 0 };
 }
-const summary = '\n| Isolated check | Status | Time (ms) |\n|---|---|---:|\n'
-  + rows.map(row => `| ${row.name} | ${row.status} | ${row.ms} |`).join('\n') + '\n';
-console.log(summary);
-if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
-if (rows.some(row => row.status !== 'passed')) process.exitCode = 1;
+
+async function main() {
+  const workers = { unit: unitWorkers(process.env), e2e: e2eWorkers(process.env) };
+  env.FLIGHT_UNIT_WORKERS = String(workers.unit);
+  env.FLIGHT_E2E_WORKERS = String(workers.e2e);
+  console.log(`Test workers: unit=${workers.unit} e2e=${workers.e2e}`);
+  const rows = [];
+  let dbReady = false;
+  try { env.TEST_TRIP_AI_DATABASE_URL = assertDisposableDatabase(process.env.TEST_TRIP_AI_DATABASE_URL); dbReady = true; }
+  catch (error) { console.error(`PostgreSQL preflight: ${error.message}`); }
+
+  const stageOne = [
+    { name: 'project-portability-contracts', args: ['npm', 'run', 'test:contracts'], nodeEnv: 'test' },
+    { name: 'regression-contracts', args: [process.execPath, '--test', ...regressionContractTests], nodeEnv: 'test' },
+    { name: 'backend-build', args: ['npm', '--prefix', 'backend', 'run', 'build'], nodeEnv: 'test' },
+    // Vite's --mode does not override NODE_ENV; serve the same React build as production.
+    { name: 'frontend-build', args: ['npm', '--prefix', 'frontend', 'run', 'build'], nodeEnv: 'production' },
+  ].map((task, index) => ({ ...task, index }));
+  const first = await runPool(stageOne, {
+    concurrency: 4,
+    execute: async task => {
+      const result = await runStep(task.name, task.args, { cwd: root, env: { ...env, NODE_ENV: task.nodeEnv }, timeout: 180_000 });
+      printResult(result);
+      return result;
+    },
+  });
+  for (const result of first) rows.push(rowOf(result));
+  const backend = first.find(result => result.name === 'backend-build').status === 'passed';
+  const frontend = first.find(result => result.name === 'frontend-build').status === 'passed';
+
+  const stageTwo = [
+    { name: 'backend-tests-unit', args: ['npm', '--prefix', 'backend', 'run', 'test:unit'], ready: true },
+    { name: 'backend-tests-postgres', args: ['npm', '--prefix', 'backend', 'run', 'test:postgres'], ready: dbReady },
+    { name: 'password-auth-postgres', args: [process.execPath, '--test', 'backend/auth/site-password.test.cjs'], ready: backend && dbReady },
+  ].map((task, index) => ({ ...task, index }));
+  const second = await runPool(stageTwo, {
+    concurrency: 3,
+    execute: async task => {
+      if (!task.ready) return notRun(task.name);
+      const result = await runStep(task.name, task.args, { cwd: root, env: { ...env, NODE_ENV: 'test' }, timeout: 180_000 });
+      printResult(result);
+      return result;
+    },
+  });
+  for (const result of second) rows.push(rowOf(result));
+
+  const suites = browserSuites.map(([name, script], index) => {
+    const requirements = browserSuiteRequirementsFor(name);
+    const ready = frontend && (!requirements.needsBackend || backend) && (!requirements.needsDatabase || dbReady);
+    return { index, name, script, group: requirements.group, ready };
+  });
+  const browserTasks = suites.filter(suite => suite.ready).map(suite => ({
+    index: suite.index, name: suite.name, script: suite.script, group: suite.group,
+  }));
+  const browserResults = await runPool(browserTasks, {
+    concurrency: workers.e2e,
+    execute: async task => {
+      const result = await runStep(task.name, [process.execPath, `frontend/scripts/${task.script}`], {
+        cwd: root, env: { ...env, NODE_ENV: 'test' }, timeout: 180_000,
+      });
+      printResult(result);
+      return result;
+    },
+  });
+  for (const suite of suites) {
+    const result = suite.ready ? browserResults[suite.index] : undefined;
+    rows.push(result ? rowOf(result) : notRun(suite.name));
+  }
+
+  const summary = '\n| Isolated check | Status | Time (ms) |\n|---|---|---:|\n'
+    + rows.map(row => `| ${row.name} | ${row.status} | ${row.ms} |`).join('\n') + '\n';
+  console.log(summary);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+  if (rows.some(row => row.status !== 'passed')) process.exitCode = 1;
+}
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => { stopChildren(); process.exit(signal === 'SIGINT' ? 130 : 143); });
+}
+
+main().catch(error => {
+  console.error(error.message);
+  stopChildren();
+  process.exitCode = 1;
+});
