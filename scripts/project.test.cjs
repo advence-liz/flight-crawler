@@ -32,6 +32,12 @@ test('production uses the same backend build entry as isolated regression', () =
   assert(regression.includes("['npm', '--prefix', 'backend', 'run', 'build']"));
 });
 
+test('production daily crawl opts into the JSON strategy in shared job env', () => {
+  const workflow = readFileSync(resolve(root, '.github/workflows/daily-crawl.yml'), 'utf8');
+  const job = workflow.split('crawl-and-publish:')[1].split('steps:')[0];
+  assert.match(job, /^\s+CRAWLER_STRATEGY:\s*['"]?json['"]?\s*(?:#.*)?$/m);
+});
+
 test('production backend build excludes test specs so optional puppeteer is not compiled', () => {
   const config = JSON.parse(readFileSync(resolve(root, 'backend/tsconfig.build.json'), 'utf8'));
   assert.equal(config.extends, './tsconfig.json');

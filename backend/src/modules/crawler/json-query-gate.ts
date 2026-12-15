@@ -4,7 +4,12 @@ import { ScheduleError } from './hnair-json';
 export const JSON_QUERY_CONCURRENCY = 4;
 export const JSON_QUERY_START_INTERVAL_MS = 550;
 
-function wait(milliseconds: number, signal: AbortSignal): Promise<void> {
+export interface JsonQueryGateClock {
+  now(): number;
+  sleep(milliseconds: number, signal: AbortSignal): Promise<void>;
+}
+
+function sleep(milliseconds: number, signal: AbortSignal): Promise<void> {
   if (milliseconds <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const cleanup = () => { clearTimeout(timer); signal.removeEventListener('abort', abort); };
@@ -14,6 +19,9 @@ function wait(milliseconds: number, signal: AbortSignal): Promise<void> {
     if (signal.aborted) abort();
   });
 }
+
+// Monotonic time avoids wall-clock jumps; waitUntil also rechecks early timer wakeups.
+const defaultClock: JsonQueryGateClock = { now: () => performance.now(), sleep };
 
 type Waiter = { grant: () => void; reject: (error: Error) => void };
 
@@ -25,12 +33,27 @@ export class JsonQueryGate {
   private nextStart = 0;
   private readonly waiters: Waiter[] = [];
 
-  constructor(private readonly intervalMs = 2000, private readonly maxQueued = 16, private readonly maxActive = 1) {
+  constructor(
+    private readonly intervalMs = 2000,
+    private readonly maxQueued = 16,
+    private readonly maxActive = 1,
+    private readonly clock: JsonQueryGateClock = defaultClock,
+  ) {
     if (![1, 2, JSON_QUERY_CONCURRENCY].includes(maxActive)) throw new Error('invalid_schedule_concurrency');
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 0
       || (maxActive === 2 && intervalMs < 1000)
       || (maxActive === JSON_QUERY_CONCURRENCY && intervalMs < JSON_QUERY_START_INTERVAL_MS)) throw new Error('invalid_schedule_interval');
     if (!Number.isSafeInteger(maxQueued) || maxQueued < 0 || maxQueued > 16) throw new Error('invalid_schedule_queue');
+  }
+
+  private async waitUntil(deadline: number, signal: AbortSignal): Promise<void> {
+    while (true) {
+      signal.throwIfAborted();
+      const remaining = deadline - this.clock.now();
+      if (remaining <= 0) return;
+      // Ceil plus the recheck loop keeps early timer wakeups from shortening the interval.
+      await this.clock.sleep(Math.ceil(remaining), signal);
+    }
   }
 
   private async acquire(signal: AbortSignal): Promise<void> {
@@ -54,32 +77,35 @@ export class JsonQueryGate {
     });
   }
 
-  private async spaceParallelStart(signal: AbortSignal): Promise<void> {
-    const previous = this.startTail;
-    let release!: () => void;
-    this.startTail = new Promise<void>(resolve => { release = resolve; });
-    try {
-      await previous;
-      if (this.blocked) throw new Error('schedule_batch_rejected');
-      await wait(Math.max(0, this.nextStart - Date.now()), signal);
-      signal.throwIfAborted();
-      this.nextStart = Date.now() + this.intervalMs;
-    } finally { release(); }
+  private async waitForStart(signal: AbortSignal): Promise<void> {
+    await this.waitUntil(this.nextStart, signal);
+    signal.throwIfAborted();
+    if (this.blocked) throw new Error('schedule_batch_rejected');
   }
 
   async run<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
     await this.acquire(signal);
     try {
       if (this.blocked) throw new Error('schedule_batch_rejected');
-      if (this.maxActive > 1) await this.spaceParallelStart(signal);
-      else {
-        const cooldown = Math.max(0, this.nextStart - Date.now());
-        if (cooldown > 0) await wait(cooldown, signal);
-        signal.throwIfAborted();
-        this.nextStart = Date.now() + this.intervalMs;
+      let result!: Promise<T>;
+      if (this.maxActive > 1) {
+        const previous = this.startTail;
+        let release!: () => void;
+        this.startTail = new Promise<void>(resolve => { release = resolve; });
+        try {
+          await previous;
+          if (this.blocked) throw new Error('schedule_batch_rejected');
+          await this.waitForStart(signal);
+          // Record the deadline immediately before entering the operation, before other waiters proceed.
+          this.nextStart = this.clock.now() + this.intervalMs;
+          result = operation();
+        } finally { release(); }
+      } else {
+        await this.waitForStart(signal);
+        this.nextStart = this.clock.now() + this.intervalMs;
+        result = operation();
       }
-      if (this.blocked) throw new Error('schedule_batch_rejected');
-      return await operation();
+      return await result;
     } catch (error) {
       if (error instanceof ScheduleError && error.code === 'schedule_upstream_rejected') {
         this.blocked = true;

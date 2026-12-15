@@ -49,6 +49,8 @@ jobs:
       # 空集必须有成功查询证据；保持页面等待比例，避免页面尚未渲染就判空。
       # 真要提速得改成事件驱动等待（等接口响应而不是睡固定时长），那是独立改造。
       CRAWL_WAIT_SCALE: '1'
+      # 生产爬取统一走已验证的 JSON 调度；放在 job env 让后端进程和恢复 CLI 一致继承。
+      CRAWLER_STRATEGY: json
     steps:
       - uses: actions/checkout@v4
 
