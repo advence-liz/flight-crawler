@@ -19,7 +19,7 @@ git ls-remote origin refs/heads/data
 
 爬取日志、`data` 分支更新和构建细节见 `docs/DATA_REFRESH.md`、`.github/workflows/daily-crawl.yml` 和 `render-build.sh`。构建取不到 `data` 时会回退到仓库自带快照，因此部署 `live` 不等于航班数据已更新。
 
-每次 daily-crawl 完成后先看本轮 `审计本轮数据准确性与稳定性` 步骤与 `crawl-health-<run_id>` artifact：核对 `strategy=json`、`accuracy fatal=0`、fatal/warning 异常样本、耗时与 `previous` 对比。只读复核可用：
+每次 daily-crawl 完成后先看本轮 `审计本轮数据准确性与稳定性` 步骤与 `crawl-health-<run_id>` artifact：核对 `strategy=json`、`accuracy fatal=0`、fatal/warning 异常样本、耗时（恢复任务的 `effectiveDurationMs`/`span` 覆盖 donor 到恢复结束）与 `previous` 对比。只读复核可用：
 
 ```sh
 node backend/scripts/audit-crawl-health.cjs backend/data/flight-crawler.db <taskId> \
