@@ -61,7 +61,7 @@ npm test
 
 `npm run test:affected` 默认根据 `git diff HEAD`（含未跟踪文件）选择直接变更测试、Jest 相关单测、fixture 引用、模块对应的浏览器套件和契约检查；分支相对主干的改动用 `--base origin/main`。支持 `--unit-only`、`--e2e-only`、`--no-checks` 和 `--dry-run`；无法映射的应用源码会保守回退全量浏览器套件并打印提示。E2E 前按需构建，必要时同样启动临时 PostgreSQL；它只用于快速反馈，交付前仍运行 `npm test`。
 
-`npm test` 并行运行契约/构建、后端 unit/PostgreSQL 测试和浏览器 suite，并用 `FLIGHT_UNIT_WORKERS`、`FLIGHT_E2E_WORKERS` 限制工作池（默认按 CPU 数取有限并发）。测试会创建不挂载数据卷的临时 PostgreSQL 16 容器，只发布到 127.0.0.1，结束后删除。测试账号使用仅容器内有效的 trust 认证，不是生产账号。已有专用测试库时，可通过进程环境注入 `TEST_TRIP_AI_DATABASE_URL`；只接受 127.0.0.1 上名为 `flight_regression_test`、不带 options 的库。不要指向个人或共享业务库。
+`npm test` 并行运行契约/构建、后端 unit/PostgreSQL 测试和浏览器 suite，并在 8 核及以上默认启用流水线重叠（`FLIGHT_TEST_PIPELINE=0/1` 可开关），让不访问数据库的浏览器 suite 与后端测试并行、数据库 suite 等 PostgreSQL 测试结束后运行。用 `FLIGHT_UNIT_WORKERS`、`FLIGHT_E2E_WORKERS` 限制工作池（默认按 CPU 数取有限并发）。测试会创建不挂载数据卷的临时 PostgreSQL 16 容器，只发布到 127.0.0.1，结束后删除。测试账号使用仅容器内有效的 trust 认证，不是生产账号。已有专用测试库时，可通过进程环境注入 `TEST_TRIP_AI_DATABASE_URL`；只接受 127.0.0.1 上名为 `flight_regression_test`、不带 options 的库。不要指向个人或共享业务库。
 
 详见 [测试技能](../.claude/skills/flight-crawler-test/SKILL.md)。新 smoke 要注册覆盖清单，模块修改先加失败测试；日常启动成功不能替代数据库集成、OAuth 回调和会话回归。
 

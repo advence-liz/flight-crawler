@@ -275,15 +275,15 @@ async function regression() {
       database = `postgresql://postgres@${address}/flight_regression_test`;
       await until(() => databaseReady(database), 30000, 'disposable PostgreSQL TCP query');
     }
-    const workers = Object.fromEntries(['FLIGHT_UNIT_WORKERS', 'FLIGHT_E2E_WORKERS']
+    const forwarded = Object.fromEntries(['FLIGHT_UNIT_WORKERS', 'FLIGHT_E2E_WORKERS', 'FLIGHT_TEST_PIPELINE']
       .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
-    const env = { ...safeEnv(), ...workers, TEST_TRIP_AI_DATABASE_URL: assertDisposableDatabase(database),
+    const env = { ...safeEnv(), ...forwarded, TEST_TRIP_AI_DATABASE_URL: assertDisposableDatabase(database),
       PUPPETEER_EXECUTABLE_PATH: browserPath() };
     await run(process.execPath, ['frontend/scripts/run-isolated-regression.cjs'], { env, timeout: 900000 });
   } finally { await cleanup(); cleanups.delete(cleanup); }
 }
 async function main() {
-  const explicit = Object.fromEntries(['PUPPETEER_EXECUTABLE_PATH', 'TEST_TRIP_AI_DATABASE_URL', 'FLIGHT_UNIT_WORKERS', 'FLIGHT_E2E_WORKERS']
+  const explicit = Object.fromEntries(['PUPPETEER_EXECUTABLE_PATH', 'TEST_TRIP_AI_DATABASE_URL', 'FLIGHT_UNIT_WORKERS', 'FLIGHT_E2E_WORKERS', 'FLIGHT_TEST_PIPELINE']
     .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
   process.env = { ...safeEnv(), ...explicit };
   assertRuntime();

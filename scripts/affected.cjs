@@ -322,6 +322,10 @@ function planChecks(changed = [], { noChecks = false, exists = () => true } = {}
   return checks;
 }
 
+function filterCoveredChecks(checks, { frontendBuild = false } = {}) {
+  return frontendBuild ? checks.filter(check => check.name !== 'typecheck:frontend') : checks;
+}
+
 function cleanEnv(source = process.env, { nodeEnv = 'test' } = {}) {
   const { safeEnv } = require('./project.cjs');
   const env = { ...safeEnv(source) };
@@ -510,11 +514,12 @@ async function main(argv = process.argv.slice(2)) {
     readFile: readRepoFile, exists: repoExists,
   });
   if (related.failed) plan.fallbacks.push(`Jest related-test discovery failed; running all backend specs: ${related.error}`);
-  const checks = planChecks(changed, { noChecks: args['no-checks'], exists: repoExists });
   const activeUnit = !args['e2e-only'];
   const activeE2E = !args['unit-only'];
   const buildFrontend = activeE2E && plan.needsFrontendBuild;
   const buildBackend = activeE2E && plan.needsBackendBuild;
+  const checks = filterCoveredChecks(planChecks(changed, { noChecks: args['no-checks'], exists: repoExists }),
+    { frontendBuild: buildFrontend });
   if (args['dry-run']) {
     console.log(describePlan(plan, checks, args, workers));
     return;
@@ -642,7 +647,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 }
 
 module.exports = {
-  parseAffectedArgs, planAffected, planChecks, cleanEnv, changedFilesFromGit,
+  parseAffectedArgs, planAffected, planChecks, filterCoveredChecks, cleanEnv, changedFilesFromGit,
   mapFrontendSourceE2E, mapBackendSourceE2E, discoverBackendSpecs, discoverNodeTestCatalog,
   backendRelatedSpecs, startDisposableDatabase, rootContractTests, postgresSpecPaths,
 };

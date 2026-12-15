@@ -20,4 +20,12 @@ function e2eWorkers(env = process.env, options = {}) {
   return resolveWorkers(env.FLIGHT_E2E_WORKERS, { cap: 3, envName: 'FLIGHT_E2E_WORKERS', ...options });
 }
 
-module.exports = { resolveWorkers, unitWorkers, e2eWorkers };
+function pipelineEnabled(env = process.env, { cpus = cpuCount() } = {}) {
+  const value = env.FLIGHT_TEST_PIPELINE;
+  if (value === undefined) return cpus >= 8;
+  if (value === '1' || value === 'true') return true;
+  if (value === '0' || value === 'false') return false;
+  throw new Error('FLIGHT_TEST_PIPELINE must be 1 or 0');
+}
+
+module.exports = { resolveWorkers, unitWorkers, e2eWorkers, pipelineEnabled };

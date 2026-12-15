@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  parseAffectedArgs, planAffected, planChecks, cleanEnv,
+  parseAffectedArgs, planAffected, planChecks, filterCoveredChecks, cleanEnv,
   mapFrontendSourceE2E, mapBackendSourceE2E, rootContractTests, postgresSpecPaths,
 } = require('./affected.cjs');
 const { browserSuites, regressionContractTests } = require('../frontend/scripts/regression-coverage.cjs');
@@ -186,6 +186,17 @@ test('default checks target changed packages and lint without mutating files', (
 
   assert.deepEqual(planChecks(['backend/src/modules/flight/flight.service.ts'], { noChecks: true }), []);
   assert.deepEqual(planChecks([]), []);
+});
+
+test('a pending frontend build already covers frontend typecheck', () => {
+  const checks = planChecks(['frontend/src/pages/UsageGuide.tsx']);
+  assert.deepEqual(filterCoveredChecks(checks, { frontendBuild: false }).map(check => check.name),
+    ['typecheck:frontend', 'lint:frontend-changed']);
+  assert.deepEqual(filterCoveredChecks(checks, { frontendBuild: true }).map(check => check.name),
+    ['lint:frontend-changed']);
+  const backendChecks = planChecks(['backend/src/modules/flight/flight.service.ts']);
+  assert.deepEqual(filterCoveredChecks(backendChecks, { frontendBuild: true }).map(check => check.name),
+    ['typecheck:backend', 'lint:backend-changed']);
 });
 
 test('test subprocess environments exclude credentials, model flags and Node injection', () => {
