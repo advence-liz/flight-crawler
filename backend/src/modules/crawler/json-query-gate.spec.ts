@@ -145,3 +145,44 @@ describe('JSON queries have a shared bounded serial gate', () => {
     expect(query).not.toHaveBeenCalled();
   });
 });
+
+class ManualClock {
+  nowValue = 1000;
+  readonly sleeps: number[] = [];
+  constructor(private readonly earlyBy: number) {}
+  now = () => this.nowValue;
+  sleep = async (milliseconds: number) => {
+    this.sleeps.push(milliseconds);
+    this.nowValue += milliseconds > this.earlyBy ? milliseconds - this.earlyBy : milliseconds;
+  };
+}
+
+const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+describe('JSON gate interval guard uses a monotonic deadline and rechecks wakeups', () => {
+  it.each([1, 4])('never starts before the monotonic interval when timers fire early (slots=%i)', async slots => {
+    const clock = new ManualClock(40);
+    const wall = jest.spyOn(Date, 'now').mockReturnValueOnce(50_000).mockReturnValue(49_000);
+    try {
+      const gate = new JsonQueryGate(550, 16, slots, clock);
+      const starts: number[] = [];
+      const releases: Array<() => void> = [];
+      const signal = new AbortController().signal;
+      const pending = Array.from({ length: slots + 1 }, () => gate.run(() => {
+        starts.push(clock.now());
+        return new Promise<void>(resolve => releases.push(resolve));
+      }, signal));
+      await settle();
+      expect(starts).toHaveLength(slots);
+      expect(starts.slice(1).every((start, index) => start - starts[index] >= 550)).toBe(true);
+      releases[0]();
+      await settle();
+      await settle();
+      expect(starts).toHaveLength(slots + 1);
+      expect(starts.at(-1)! - starts.at(-2)!).toBeGreaterThanOrEqual(550);
+      expect(clock.sleeps.some(sleep => sleep < 550)).toBe(true);
+      releases.forEach(release => release());
+      await Promise.all(pending);
+    } finally { wall.mockRestore(); }
+  });
+});
