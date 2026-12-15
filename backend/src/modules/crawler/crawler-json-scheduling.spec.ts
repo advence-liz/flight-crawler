@@ -98,6 +98,40 @@ describe('formal JSON scheduling stays globally bounded at four queries', () => 
     expect(service.isCrawlerRunning).toBe(false);
   });
 
+  it('starts each query deadline only after the shared gate grants a slot', async () => {
+    const { service } = fixture();
+    jest.mocked(querySchedulePage).mockImplementation(async (_page, _origin, _date, _cards, signal) => {
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => { clearTimeout(timer); signal.removeEventListener('abort', abort); };
+        const abort = () => { cleanup(); reject(new Error('aborted')); };
+        const timer = setTimeout(() => { cleanup(); resolve(); }, 20000);
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+      });
+      return [];
+    });
+    // Four waves of 4 queries at 20s each: the last wave waits 60s in the gate queue,
+    // longer than the 45s per-query deadline, but must not fail before it starts.
+    const pending = service.initializeRefreshFlightsByDateRange(options);
+    await jest.advanceTimersByTimeAsync(100000);
+    const result = await pending;
+    expect(result.success).toBe(true);
+    expect(querySchedulePage).toHaveBeenCalledTimes(16);
+    expect(service.flightService.replaceFlightsByOriginAndDate).toHaveBeenCalledTimes(16);
+  });
+
+  it('retries a transient SQLITE_BUSY replacement once in JSON mode', async () => {
+    jest.useRealTimers();
+    const { service } = fixture(['北京首都']);
+    jest.mocked(querySchedulePage).mockResolvedValue([]);
+    jest.mocked(service.flightService.replaceFlightsByOriginAndDate)
+      .mockRejectedValueOnce(Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }))
+      .mockResolvedValueOnce({ deleted: 0, saved: 0 });
+    const result = await service.initializeRefreshFlightsByDateRange({ startDate: dates[0], endDate: dates[0] });
+    expect(result.success).toBe(true);
+    expect(service.flightService.replaceFlightsByOriginAndDate).toHaveBeenCalledTimes(2);
+  }, 10000);
+
   it('also fills four slots for cold airport discovery through the same real JSON gate', async () => {
     const { service, starts, peak } = fixture();
     const pending = service.executeDiscoverAirportsBackground(1, 1, ['北京首都', '深圳', '大连', '伊犁伊宁'], [dates[0]]);

@@ -33,6 +33,7 @@ import { winstonConfig } from './config/logger.config';
       database: process.env.DB_DATABASE || './data/flight-crawler.db',
       entities: [__dirname + '/**/*.entity{.ts,.js}'],
       synchronize: true, // 生产环境应设为 false
+      busyTimeout: 10000,
       logging: process.env.NODE_ENV === 'development',
     }),
 

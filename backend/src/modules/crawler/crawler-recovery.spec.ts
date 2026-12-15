@@ -28,7 +28,7 @@ describe('bounded failed-pair recovery', () => {
   const logs = () => db.getRepository(CrawlerLog);
   beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), 'crawler-recovery-'));
-    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), busyTimeout: 10000, entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
     await db.getRepository(Airport).save(origins.map(name => ({ name, city: name, enableCrawl: true })));
     service = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     const start = new Date(Date.now() - 60000), end = new Date(Date.now() - 30000);
@@ -274,6 +274,7 @@ describe('recovery CLI contract without a dist build or source access', () => {
     await new Promise(resolve => setImmediate(resolve));
     expect(active).toBe(3);
     expect(puppeteer.launch).toHaveBeenCalledTimes(1);
+    expect(puppeteer.launch.mock.calls[0][0]).toMatchObject({ protocolTimeout: 180000 });
     controller.abort();
     await source.stop();
     expect((await settled).every(result => result.status === 'rejected')).toBe(true);

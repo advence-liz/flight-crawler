@@ -144,8 +144,9 @@ describe('JSON schedule: real Chrome, fully intercepted network, disposable SQLi
       }
       assert.equal(posts, 1);
       assert.equal(crawler.activeJsonQueries.size, 0);
-      assert.equal(browser.browserContexts().length, 1);
-      for (const context of contexts) assert.equal(context.closed, true);
+      // Successful queries keep their warm context for reuse; failures discard it.
+      assert.equal(browser.browserContexts().length, fixture.count === undefined ? 1 : 2);
+      for (const context of contexts) assert.equal(context.closed, fixture.count === undefined);
     } finally { browser.createBrowserContext = originalContext; for (const context of contexts) await context.close().catch(() => {}); }
   });
   for (const mode of ['timeout', 'cancel', 'close']) it(`reader ${mode}: removes listeners`, async () => {

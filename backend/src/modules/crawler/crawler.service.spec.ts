@@ -38,7 +38,7 @@ describe('crawler strategy routing', () => {
     process.env.CRAWLER_STRATEGY = 'typo';
     await expect(invoke({})).rejects.toThrow('invalid_schedule_strategy');
   });
-  it.each(['context', 'page'])('releases a hung %s setup at 45 seconds and closes late resources', async stage => {
+  it.each(['context', 'page'])('releases a hung %s setup at 120 seconds and closes late resources', async stage => {
     jest.useFakeTimers();
     let release!: (value: any) => void;
     const delayed = new Promise(resolve => { release = resolve; });
@@ -49,7 +49,7 @@ describe('crawler strategy routing', () => {
     let outcome = 'pending';
     const pending = Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']])
       .then(() => { outcome = 'resolved'; }, (error: Error) => { outcome = error.message; });
-    await jest.advanceTimersByTimeAsync(45000);
+    await jest.advanceTimersByTimeAsync(120000);
     expect(outcome).toBe('schedule_query_timeout');
     release(stage === 'context' ? context : page);
     await jest.advanceTimersByTimeAsync(0);
@@ -66,7 +66,7 @@ describe('crawler strategy routing', () => {
     let outcome = 'pending';
     const pending = Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']])
       .catch((error: Error) => { outcome = error.message; });
-    await jest.advanceTimersByTimeAsync(45000);
+    await jest.advanceTimersByTimeAsync(120000);
     expect(context.close).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(1000);
     await pending;
@@ -87,7 +87,66 @@ describe('crawler strategy routing', () => {
     await jest.advanceTimersByTimeAsync(0);
     expect(outcome).toBe('schedule_browser_disconnected');
   });
-  it.each([false, true])('preserves the completed query outcome when cleanup disconnects the browser: failure=%s', async failure => {
+  it('reuses a warm JSON context on success and discards it after failure', async () => {
+    const page = { close: jest.fn().mockResolvedValue(undefined), isClosed: () => false };
+    const context = { newPage: jest.fn().mockResolvedValue(page), close: jest.fn().mockResolvedValue(undefined) };
+    const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn().mockResolvedValue(context) });
+    const service = { browser, activeJsonQueries: new Set() };
+    const query = jest.spyOn(json, 'querySchedulePage');
+    const run = () => Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']]);
+    query.mockResolvedValue([]);
+    await expect(run()).resolves.toEqual([]);
+    await expect(run()).resolves.toEqual([]);
+    expect(browser.createBrowserContext).toHaveBeenCalledTimes(1);
+    expect(context.newPage).toHaveBeenCalledTimes(1);
+    expect(context.close).not.toHaveBeenCalled();
+    expect(query.mock.calls[1][5]).toBe(query.mock.calls[0][5]);
+    query.mockRejectedValueOnce(new Error('private signed URL'));
+    await expect(run()).rejects.toThrow(/^schedule_query_failed$/);
+    expect(context.close).toHaveBeenCalledTimes(1);
+    const nextPage = { close: jest.fn().mockResolvedValue(undefined), isClosed: () => false };
+    const nextContext = { newPage: jest.fn().mockResolvedValue(nextPage), close: jest.fn().mockResolvedValue(undefined) };
+    browser.createBrowserContext.mockResolvedValueOnce(nextContext);
+    query.mockResolvedValueOnce([]);
+    await expect(run()).resolves.toEqual([]);
+    expect(browser.createBrowserContext).toHaveBeenCalledTimes(2);
+    expect(nextContext.newPage).toHaveBeenCalledTimes(1);
+    expect(service.activeJsonQueries.size).toBe(0);
+  });
+  it('treats a Puppeteer protocol timeout as a retryable query timeout', async () => {
+    const page = { close: jest.fn().mockResolvedValue(undefined), isClosed: () => false };
+    const context = { newPage: jest.fn().mockResolvedValue(page), close: jest.fn().mockResolvedValue(undefined) };
+    const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn().mockResolvedValue(context) });
+    const service = { browser, activeJsonQueries: new Set() };
+    const error = new Error("Runtime.callFunctionOn timed out. Increase the 'protocolTimeout' setting");
+    error.name = 'ProtocolError';
+    jest.spyOn(json, 'querySchedulePage').mockRejectedValueOnce(error);
+    await expect(Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']]))
+      .rejects.toMatchObject({ message: 'schedule_query_timeout', code: 'schedule_query_timeout' });
+    expect(context.close).toHaveBeenCalledTimes(1);
+  });
+  it('keeps pooled sessions separate across concurrent date-task browsers', async () => {
+    const makeBrowser = () => {
+      const page = { close: jest.fn().mockResolvedValue(undefined), isClosed: () => false };
+      const context = { newPage: jest.fn().mockResolvedValue(page), close: jest.fn().mockResolvedValue(undefined) };
+      return Object.assign(new EventEmitter(), { connected: true, context, createBrowserContext: jest.fn().mockResolvedValue(context) });
+    };
+    const first = makeBrowser();
+    const second = makeBrowser();
+    const service = { browser: first, activeJsonQueries: new Set() };
+    const query = jest.spyOn(json, 'querySchedulePage').mockResolvedValue([]);
+    const run = (browser: any) => Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班'], browser]);
+    await expect(run(first)).resolves.toEqual([]);
+    await expect(run(second)).resolves.toEqual([]);
+    await expect(run(first)).resolves.toEqual([]);
+    await expect(run(second)).resolves.toEqual([]);
+    expect(first.createBrowserContext).toHaveBeenCalledTimes(1);
+    expect(second.createBrowserContext).toHaveBeenCalledTimes(1);
+    expect(first.context.close).not.toHaveBeenCalled();
+    expect(second.context.close).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(4);
+  });
+  it('preserves the completed query failure when cleanup disconnects the browser', async () => {
     const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn() });
     const context = {
       newPage: jest.fn().mockResolvedValue({}),
@@ -95,26 +154,9 @@ describe('crawler strategy routing', () => {
     };
     browser.createBrowserContext.mockResolvedValue(context);
     const service = { browser, activeJsonQueries: new Set() };
-    const query = jest.spyOn(json, 'querySchedulePage');
-    if (failure) query.mockRejectedValue(new Error('http_failure'));
-    else query.mockResolvedValue([]);
-    const pending = Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']]);
-    if (failure) await expect(pending).rejects.toThrow(/^schedule_query_failed$/);
-    else await expect(pending).resolves.toEqual([]);
-    expect(context.close).toHaveBeenCalledTimes(1);
-    expect(service.activeJsonQueries.size).toBe(0);
-  });
-  it.each([false, true])('closes isolated JSON context on success/failure=%s', async failure => {
-    const page = { close: jest.fn().mockResolvedValue(undefined) };
-    const context = { newPage: jest.fn().mockResolvedValue(page), close: jest.fn().mockResolvedValue(undefined) };
-    const browser = Object.assign(new EventEmitter(), { connected: true, createBrowserContext: jest.fn().mockResolvedValue(context) });
-    const service = { browser, activeJsonQueries: new Set() };
-    const query = jest.spyOn(json, 'querySchedulePage');
-    if (failure) query.mockRejectedValue(new Error('private signed URL'));
-    else query.mockResolvedValue([]);
-    const pending = Reflect.apply((CrawlerService.prototype as any)['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']]);
-    if (failure) await expect(pending).rejects.toThrow(/^schedule_query_failed$/);
-    else await expect(pending).resolves.toEqual([]);
+    jest.spyOn(json, 'querySchedulePage').mockRejectedValue(new Error('http_failure'));
+    await expect(Reflect.apply(CrawlerService.prototype['crawlJsonFlightsByDate'], service, ['北京首都', '2026-12-16', ['666权益卡航班']]))
+      .rejects.toThrow(/^schedule_query_failed$/);
     expect(context.close).toHaveBeenCalledTimes(1);
     expect(service.activeJsonQueries.size).toBe(0);
   });
@@ -146,6 +188,7 @@ describe('daily browser recovery', () => {
     const pending = Reflect.apply(CrawlerService.prototype['executeDailyTask'], service, ['2026-12-16', ['北京首都', '深圳', '上海浦东'], 1]);
     await jest.advanceTimersByTimeAsync(2000);
     const result = await pending;
+    expect(launch.mock.calls[0][0]).toMatchObject({ protocolTimeout: 180000 });
     if (errorCode === 'schedule_browser_disconnected') {
       expect(launch).toHaveBeenCalledTimes(2);
       expect(service.crawlSinglePageWithBrowser).toHaveBeenCalledTimes(6);
