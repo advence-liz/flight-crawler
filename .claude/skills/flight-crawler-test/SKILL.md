@@ -30,6 +30,7 @@ npm --prefix backend test -- --runInBand --testPathPattern='trip-telemetry|trip-
 
 5. 新机验收运行 [快速开始中的容器链路](../../../docs/QUICK_START.md)。它从无 node_modules、无构建、无个人 HOME/凭证的 Linux 环境安装并启动浏览器与本地数据库；仅通过已安装工作区的测试不算冷启动。
 6. 生产回归通过 [Flight regression 工作流](../../../.github/workflows/flight-regression.yml) 选择独立 lane。只读健康不等于持 Token MCP 通过；OAuth entry 不等于真实 GitHub 授权；隔离 OAuth 只模拟供应商网络，应用回调/会话/数据库是真实的。付费模型仅在明确授权后运行独立 Trip 工作流，不增加或重置生产预算来强行跑通。
+7. `production-mcp` 是需要专用 `sxf_` fixture Token 的可选手动 lane；本仓库有意不长期配置 `production-mcp-regression` environment 的 `FLIGHT_REGRESSION_MCP_TOKEN`，未配置时不计为线上回归缺口。`production-readonly` 已覆盖匿名 `/api/mcp` 401、AI 状态和快照新鲜度，完整隔离回归覆盖 MCP 工具、Token 与额度逻辑。仅在改动 MCP 鉴权、额度、工具返回或部署环境变量后，临时在 `/#/user-management` 给专用回归用户发放 Token、写入该 environment secret 手动跑一次，完成后撤销或轮换 Token。
 
 ## 上下文加载与模型选择分开验收
 
