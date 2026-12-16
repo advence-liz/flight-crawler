@@ -72,6 +72,14 @@ export class FlightMcpQuota implements OnModuleDestroy {
           user_id uuid NOT NULL REFERENCES flight_mcp_users (id), day date NOT NULL,
           calls integer NOT NULL CHECK (calls > 0), PRIMARY KEY (user_id, day)
         );
+        CREATE TABLE IF NOT EXISTS flight_site_guest_daily_chat (
+          guest_id uuid NOT NULL, day date NOT NULL,
+          calls integer NOT NULL CHECK (calls > 0), PRIMARY KEY (guest_id, day)
+        );
+        CREATE TABLE IF NOT EXISTS flight_site_guest_ip_daily_chat (
+          ip_hash text NOT NULL CHECK (ip_hash ~ '^[0-9a-f]{64}$'), day date NOT NULL,
+          calls integer NOT NULL CHECK (calls > 0), PRIMARY KEY (ip_hash, day)
+        );
       `).catch((error: unknown) => { this.ready = undefined; throw error; });
       await this.ready;
       return await pool.query<T>(sql, params);
@@ -170,6 +178,36 @@ export class FlightMcpQuota implements OnModuleDestroy {
         WHERE flight_site_daily_chat.calls < $2::int RETURNING calls
     `, [id, limit]);
     return rowCount === 1;
+  }
+
+  // Anonymous guests have no account row: admission is bounded atomically by both a signed
+  // device cookie identity and a privacy-preserving hash of the client network address.
+  async reserveGuestChat(guestId: string, ipHash: string, guestLimit: number, ipLimit: number): Promise<'admitted' | 'guest_quota' | 'ip_quota'> {
+    const { rows: [result] } = await this.query<{ guest_inserted: boolean; ip_inserted: boolean; guest_allowed: boolean; ip_allowed: boolean }>(`
+      WITH existing AS MATERIALIZED (
+        SELECT
+          COALESCE((SELECT calls FROM flight_site_guest_daily_chat WHERE guest_id = $1::uuid AND day = ${BEIJING_DAY}), 0) < $2::int AS guest_allowed,
+          COALESCE((SELECT calls FROM flight_site_guest_ip_daily_chat WHERE ip_hash = $3 AND day = ${BEIJING_DAY}), 0) < $4::int AS ip_allowed
+      ), guest AS (
+        INSERT INTO flight_site_guest_daily_chat (guest_id, day, calls)
+        SELECT $1::uuid, ${BEIJING_DAY}, 1 FROM existing WHERE guest_allowed AND ip_allowed AND $2::int > 0 AND $4::int > 0
+        ON CONFLICT (guest_id, day) DO UPDATE SET calls = flight_site_guest_daily_chat.calls + 1
+          WHERE flight_site_guest_daily_chat.calls < $2::int
+        RETURNING 1
+      ), ip AS (
+        INSERT INTO flight_site_guest_ip_daily_chat (ip_hash, day, calls)
+        SELECT $3, ${BEIJING_DAY}, 1 FROM guest
+        ON CONFLICT (ip_hash, day) DO UPDATE SET calls = flight_site_guest_ip_daily_chat.calls + 1
+          WHERE flight_site_guest_ip_daily_chat.calls < $4::int
+        RETURNING 1
+      )
+      SELECT EXISTS (SELECT 1 FROM guest) AS guest_inserted, EXISTS (SELECT 1 FROM ip) AS ip_inserted,
+        (SELECT guest_allowed FROM existing) AS guest_allowed, (SELECT ip_allowed FROM existing) AS ip_allowed
+    `, [guestId, guestLimit, ipHash, ipLimit]);
+    if (result.guest_inserted && result.ip_inserted) return 'admitted';
+    if (!result.guest_allowed) return 'guest_quota';
+    if (!result.ip_allowed) return 'ip_quota';
+    return result.guest_inserted ? 'ip_quota' : 'guest_quota';
   }
 
   async setActive(id: string, active: boolean) {

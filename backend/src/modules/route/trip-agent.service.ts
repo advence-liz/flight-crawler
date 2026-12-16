@@ -80,7 +80,7 @@ export class TripAgentService {
       const latest = requestSchema.parse(input).messages.at(-1)!.content;
       if (!reply.memoryChanges && (hasMemoryConsent(latest, latest)
         || /已(?:经)?(?:为你|帮你)?(?:记住|忘记|清除|删除|保存.*(?:偏好|记忆))|\b(?:remembered|forgotten|saved).*(?:preferences?|memor)/i.test(reply.text))) {
-        throw new BadGatewayException('长期偏好尚未更新，请使用正式会话并明确需要记住或忘记的旅行偏好');
+        throw new BadGatewayException(allowMemory ? '长期偏好尚未更新，请使用正式会话并明确需要记住或忘记的旅行偏好' : '当前入口不支持长期记忆，请登录后使用正式会话');
       }
       if (emit && nativeText && !/^\s*(?:[\[{]|```)/.test(reply.text)) {
         const text = chunks.join('');

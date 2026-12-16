@@ -3,7 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { DataSource } from 'typeorm';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Flight } from '../flight/entities/flight.entity';
 import { Airport } from '../flight/entities/airport.entity';
 import { beijingNow, DAY_MS } from './ai-trip-intent';
@@ -97,6 +97,31 @@ describe('flight MCP over Streamable HTTP', () => {
     expect((await fetch(regression)).status).toBe(401);
     expect((await fetch(regression, { headers: { cookie: 'verified=admin' } })).status).toBe(401);
     expect((await fetch(regression, { headers: { authorization: `Bearer ${mcpKey}` } })).status).toBe(401);
+  });
+
+  (quotaDb ? it : it.skip)('atomically limits guest chats per signed guest and per network hash', async () => {
+    const store = app.get(FlightMcpQuota);
+    const other = new FlightMcpQuota();
+    try {
+      const guestId = randomUUID();
+      const ipHash = randomBytes(32).toString('hex');
+      const parallel = await Promise.all(Array.from({ length: 5 }, (_, i) =>
+        (i % 2 ? other : store).reserveGuestChat(guestId, ipHash, 3, 10)));
+      expect(parallel.filter(result => result === 'admitted')).toHaveLength(3);
+      expect(parallel.filter(result => result === 'guest_quota')).toHaveLength(2);
+      expect(await store.reserveGuestChat(guestId, ipHash, 3, 10)).toBe('guest_quota');
+      const network = randomBytes(32).toString('hex');
+      const results = [];
+      for (let i = 0; i < 4; i++) results.push(await other.reserveGuestChat(randomUUID(), network, 3, 3));
+      expect(results).toEqual(['admitted', 'admitted', 'admitted', 'ip_quota']);
+      const deniedGuest = randomUUID();
+      expect(await store.reserveGuestChat(deniedGuest, network, 3, 3)).toBe('ip_quota');
+      const { rows: [count] } = await pool!.query(`SELECT
+        (SELECT calls FROM ${quotaSchema}.flight_site_guest_ip_daily_chat WHERE ip_hash = $1) AS ip_calls,
+        (SELECT COUNT(*)::int FROM ${quotaSchema}.flight_site_guest_daily_chat WHERE guest_id = $2) AS denied_guest_rows`, [network, deniedGuest]);
+      expect(count.ip_calls).toBe(3);
+      expect(count.denied_guest_rows).toBe(0);
+    } finally { await other.onModuleDestroy(); }
   });
 
   (quotaDb ? it : it.skip)('atomically limits regression to six turns across ledger instances', async () => {

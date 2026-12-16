@@ -74,3 +74,12 @@ test('tool activity expands running/failed work and collapses completed work wit
   const failed = renderToStaticMarkup(React.createElement(Activity, { steps: [{ ...steps[0], status: 'failed' }] }));
   assert.match(failed, /<details[^>]*open=""/); assert.match(failed, /未完成/);
 });
+
+test('guest assistant discloses quota, temporary session and no durable personal memory', () => {
+  const source = readFileSync(resolve(__dirname, '../src/components/GuestTripAgent.tsx'), 'utf8');
+  for (const text of [
+    '游客体验', '每天 {guestDailyMessages} 次体验', '不保存长期偏好，不提供跨设备历史',
+    '游客模式每天最多', '临时对话绑定当前浏览器，不提供个人长期记忆',
+  ]) assert.ok(source.includes(text), `missing guest disclosure: ${text}`);
+  assert.doesNotMatch(source, /getTripConversationSessions|saveTripPlan|resetTripConversation|updateTripSession/);
+});

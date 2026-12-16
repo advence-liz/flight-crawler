@@ -66,6 +66,11 @@ export const getTripConversationSessions = (offset = 0, signal?: AbortSignal, fi
 };
 export const sendTripMessage = (message: TripConversationTurn['message'] & { sessionId?: string | null }, signal?: AbortSignal) =>
   request<TripConversationTurn & { sessionId: string }>(tripConversation, 'POST', message, 65_000, signal);
+const guestTripConversation = '/routes/ai-trip/guest/conversation';
+export const getGuestTripConversation = (signal?: AbortSignal) =>
+  request<TripConversationPage>(guestTripConversation, 'GET', undefined, 15_000, signal);
+export const sendGuestTripMessage = (message: TripConversationTurn['message'] & { sessionId?: string | null }, signal?: AbortSignal) =>
+  request<TripConversationTurn & { sessionId: string }>(guestTripConversation, 'POST', message, 65_000, signal);
 export const resetTripConversation = () => request<void>(tripConversation, 'DELETE');
 const sessionPath = (id: string) => `/routes/ai-trip/conversations/${encodeURIComponent(id)}`;
 export const resumeTripConversation = (id: string, signal?: AbortSignal) =>

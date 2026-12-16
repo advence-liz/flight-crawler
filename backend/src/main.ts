@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { WINSTON_MODULE_NEST_PROVIDER } from 'nest-winston';
 import { AppModule } from './app.module';
@@ -6,7 +7,10 @@ import { crawlerCiSocket } from './modules/crawler/crawler-ci.guard';
 import { SiteAuthService } from './modules/route/site-auth.service';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Render terminates TLS in front of the app; trust its single forwarding hop for the
+  // client address used by anonymous guest network quotas.
+  app.set('trust proxy', 1);
 
   // 使用 Winston 作为全局日志记录器
   app.useLogger(app.get(WINSTON_MODULE_NEST_PROVIDER));

@@ -31,6 +31,14 @@ export function formatNanoCny(value: number | null | undefined) {
   return `¥${(value / 1e9).toFixed(6)}`;
 }
 
+export function costActorLabel(userId: string) {
+  return userId.startsWith('guest:') ? `游客 ${userId.slice(6, 14)}…` : `${userId.slice(0, 12)}…`;
+}
+
+export function costSourceLabel(source: 'user' | 'regression', userId: string) {
+  return source === 'regression' ? '回归测试' : userId.startsWith('guest:') ? '游客' : '用户';
+}
+
 export function questionCostText(cost: TripQuestionCost | undefined) {
   if (!cost) return '';
   if (cost.status !== 'settled') {

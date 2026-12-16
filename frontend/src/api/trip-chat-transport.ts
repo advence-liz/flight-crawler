@@ -1,5 +1,5 @@
 import type { ChatTransport, UIMessage, UIMessageChunk } from 'ai';
-import { getTripConversation, sendTripMessage, SiteRequestError, type TripConversationTurn } from './site-auth';
+import { getGuestTripConversation, getTripConversation, sendGuestTripMessage, sendTripMessage, SiteRequestError, type TripConversationTurn } from './site-auth';
 import type { TripAgentReply } from './ai-trip';
 import type { TripProcessStep } from '../components/TripToolActivity';
 
@@ -23,7 +23,8 @@ export function restoreTripMessages(turns: TripConversationTurn[]): TripChatUiMe
 }
 
 type Result = TripConversationTurn & { sessionId: string };
-type Dependencies = { fetch: typeof fetch; send: typeof sendTripMessage; get?: typeof getTripConversation };
+type Dependencies = { fetch: typeof fetch; send: typeof sendTripMessage; get?: typeof getTripConversation;
+  paths?: { stream?: string; replay?: string }; replay?: boolean };
 class StreamInterrupted extends Error {}
 class ReplayUnavailable extends StreamInterrupted {}
 const MAX_EVENT = 2 * 1024 * 1024;
@@ -151,13 +152,14 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
             signal.throwIfAborted();
             if (cancelled) throw new Error('已停止等待');
             begin(); emit({ type: 'data-trip-progress', id: 'trip-progress', data: { stage: 'recovering' } });
-            if (allowReplay) {
+            if (allowReplay && dependencies.replay !== false) {
               // Bounded GET-only reconnect, scoped to the request and its persisted actual session.
+              const replay = dependencies.paths?.replay ?? '/api/routes/ai-trip/conversation/requests';
               for (let attempt = 0; attempt < 2 && !complete; attempt++) {
                 const params = new URLSearchParams({ after: String(cursor) });
                 if (actualSession) params.set('sessionId', actualSession);
                 try {
-                  const response = await dependencies.fetch(`/api/routes/ai-trip/conversation/requests/${encodeURIComponent(input.id)}/stream?${params}`, {
+                  const response = await dependencies.fetch(`${replay}/${encodeURIComponent(input.id)}/stream?${params}`, {
                     method: 'GET', credentials: 'same-origin', cache: 'no-store', signal, headers: { Accept: 'text/event-stream' },
                   }).catch(() => { throw new StreamInterrupted('回放连接中断'); });
                   await consume(response);
@@ -182,7 +184,7 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
           try {
             let response: Response | undefined;
             try {
-              response = await dependencies.fetch('/api/routes/ai-trip/conversation/stream', {
+              response = await dependencies.fetch(dependencies.paths?.stream ?? '/api/routes/ai-trip/conversation/stream', {
                 method: 'POST', credentials: 'same-origin', cache: 'no-store', signal,
                 headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(input),
               });
@@ -216,3 +218,5 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
 }
 
 export const tripChatTransport = createTripChatTransport({ fetch: (...args) => fetch(...args), send: sendTripMessage, get: getTripConversation });
+export const guestTripChatTransport = createTripChatTransport({ fetch: (...args) => fetch(...args), send: sendGuestTripMessage,
+  get: getGuestTripConversation, replay: false, paths: { stream: '/api/routes/ai-trip/guest/conversation/stream' } });

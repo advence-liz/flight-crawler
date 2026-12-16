@@ -20,13 +20,20 @@ function Layout() {
   const location = useLocation();
   const [drawerVisible, setDrawerVisible] = useState(false);
   const [tripAgentEnabled, setTripAgentEnabled] = useState(false);
+  const [guestTripEnabled, setGuestTripEnabled] = useState(false);
+  const [guestDailyMessages, setGuestDailyMessages] = useState(0);
   const [assistantContainer, setAssistantContainer] = useState<HTMLDivElement | null>(null);
   const accountSession = useSiteSession();
   const { session, options } = accountSession;
   useEffect(() => {
     try { localStorage.removeItem('admin_token'); } catch { /* Old storage is optional. */ }
     let active = true;
-    getAiTripStatus().then(({ chatEnabled }) => { if (active) setTripAgentEnabled(chatEnabled === true); }).catch(() => {});
+    getAiTripStatus().then(status => {
+      if (!active) return;
+      setTripAgentEnabled(status.chatEnabled === true);
+      setGuestTripEnabled(status.guestEnabled === true);
+      setGuestDailyMessages(typeof status.guestDailyMessages === 'number' ? status.guestDailyMessages : 0);
+    }).catch(() => {});
     return () => { active = false; };
   }, []);
   const isMobile = !useBreakpoint().md;
@@ -117,7 +124,8 @@ function Layout() {
           <a key={href} href={href} target="_blank" rel="noopener noreferrer">{label}</a>
         ))}
       </Footer>
-      <TripAgentHost signedIn={signedIn} enabled={tripAgentEnabled} pageContainer={assistantContainer} />
+      <TripAgentHost signedIn={signedIn} enabled={tripAgentEnabled} guestEnabled={guestTripEnabled}
+        guestDailyMessages={guestDailyMessages} pageContainer={assistantContainer} />
     </AntLayout>
   );
 }

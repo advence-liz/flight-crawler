@@ -40,4 +40,5 @@ export interface TripAgentReply {
   unverifiedConstraints?: string[];
 }
 
-export const getAiTripStatus = () => api.get<unknown, { chatEnabled?: boolean }>('/routes/ai-trip/status');
+export type AiTripStatus = { enabled?: boolean; chatEnabled?: boolean; streamingEnabled?: boolean; guestEnabled?: boolean; guestDailyMessages?: number };
+export const getAiTripStatus = () => api.get<unknown, AiTripStatus>('/routes/ai-trip/status');

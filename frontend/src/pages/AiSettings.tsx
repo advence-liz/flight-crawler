@@ -77,7 +77,7 @@ export default function AiSettingsPage() {
       {saved && <Alert type="success" showIcon message="设置已保存，新对话请求将在数秒内采用新设置。" />}
       <Card title="网站行程助手" extra={<Switch aria-label="网站行程助手" checked={settings.chat}
         disabled={pending} onChange={value => void change({ chat: value })} />}>
-        关闭后不再接受新对话请求，不删除历史，不影响普通航班查询。
+        关闭后不再接受新对话请求（含游客体验），不删除历史，不影响普通航班查询。
       </Card>
       <Card title="普通账号每日对话上限">
         <Space wrap><InputNumber aria-label="普通账号每日对话上限" min={0} max={100} precision={0} value={daily}
@@ -85,6 +85,7 @@ export default function AiSettingsPage() {
           <Button disabled={pending || daily === null || daily === settings.dailyMessages || !Number.isInteger(daily) || daily < 0 || daily > 100}
             onClick={() => { if (daily !== null) void change({ dailyMessages: daily }); }}>保存额度</Button></Space>
         <p>当前 {settings.dailyMessages} 次／人，按北京时间零点重置。设为 0 暂停普通账号的对话；管理员仍受全站模型预算约束。</p>
+        <p>游客体验另有匿名限流：每设备每天 20 次、每网络每天 60 次；与普通账号共用全站每日模型预算。</p>
       </Card>
       <Card title="全站每日模型预算">
         {usage ? <>

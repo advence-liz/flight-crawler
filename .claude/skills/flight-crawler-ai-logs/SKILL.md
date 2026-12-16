@@ -17,7 +17,7 @@ description: 随心飞行程助手日志与 LLM 运维：查 Langfuse Japan Trac
 
 ## 维护：凭证在 Render，日常开关在网站
 
-- DeepSeek：生产走官方 `https://api.deepseek.com` 和 `deepseek-flash`，并使用持久金额账本。`DEEPSEEK_API_KEY` 经 Render 后端 Environment 管理；部署配置名见 [`backend/.env.example`](../../../backend/.env.example)。`GET /api/routes/ai-trip/status` 只查可用性，不调用模型。站内开关、普通账号每日次数和全站金额走管理员「AI 设置」。
+- DeepSeek：生产走官方 `https://api.deepseek.com` 和 `deepseek-flash`，并使用持久金额账本。`DEEPSEEK_API_KEY` 经 Render 后端 Environment 管理；部署配置名见 [`backend/.env.example`](../../../backend/.env.example)。`GET /api/routes/ai-trip/status` 只查可用性，不调用模型。站内开关、普通账号每日次数和全站金额走管理员「AI 设置」。游客体验复用同一开关和全站预算，按设备每天 20 次、网络每天 60 次匿名限流，成本明细在按用户统计中标记为游客。
 - Langfuse：在 Japan 项目 Settings → API Keys 轮换密钥，经 Render 后端 Environment 注入 `LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY` 和 `LANGFUSE_BASE_URL=https://jp.cloud.langfuse.com`。部署后在「AI 设置」启用观测；只看到「后端已配置密钥」不代表上报成功，要回读一条已授权的测试 Trace。上线对话诊断前核对云端项目访问权限和数据保留期限；应用不替 Langfuse 自动清理数据，不承诺未实际配置的保留天数。
 - Prompt：仅管理网站助手的 `trip-chat-system`，选 Text 类型并用 `production` 标签，保留 `{{beijing_date}}` 和 `{{previous_criteria}}`。远端关闭或回退时使用内置模板；独立意图解析器不受该开关控制。轮换密钥、修改生产设置、发布 prompt 或发起付费测试需另行明确授权。
 
