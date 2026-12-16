@@ -48,6 +48,10 @@ Render 构建入口为 [render-build.sh](../render-build.sh)，它在构建时�
 
 `npm test` 包含真实 PostgreSQL 恢复/竞态测试与真实 Nest/浏览器账号流程；供应商网络使用本地 fixture。真实 GitHub 正向授权与邮箱归属找回仍须指定测试身份单独验收，fixture 与线上负向测试不能替代它。
 
+## 游客体验复用网站认证配置
+
+未登录访客在 `SITE_AUTH_ENABLED=true`、已有 `SITE_AUTH_SECRET` 和 `SITE_AUTH_ORIGIN` 且全站 AI 开关开启时，可以看到「体验行程助手」。服务端签发 `Path=/api/routes/ai-trip/guest` 的 HttpOnly、SameSite=Lax 匿名 Cookie，并用其 HMAC 后的网络地址做辅助限流；在 `FLIGHT_MCP_QUOTA_DATABASE_URL` 中新增 `flight_site_guest_daily_chat` 与 `flight_site_guest_ip_daily_chat` 两张计数表，不保存原始 IP。默认每设备每天 20 次、每网络每天 60 次，按北京时间切日；单后端实例最多同时 1 个游客请求。游客不读取或写入长期个人偏好，不开放会话列表、重命名、归档、删除或历史恢复接口，仍通过正式会话去重、Langfuse 脱敏规则和全站模型金额账本归因；管理员「AI 设置」的 `chat` 开关和全站预算为 0 会立即停止新的游客调用。部署入口已为 Render 单层代理设置 `trust proxy`，若调整代理层数需同步复核网络限流。
+
 ## 数据库容量监控与 checkpoint 清理默认按生产日程运行
 
 管理员页面 `/#/database-budget` 显示本 PostgreSQL 数据库的大小、占用最大的表、每日采样和有限历史的线性增长预测；共享连接用途合并显示。它不是 Neon 项目/分支总量或账单，CU-hours 与出网显示不可用，应另查平台 Usage。预算阈值是应用配置，不是服务商额度或阻止写入的硬闸门；不能据此保证免费运营永不超限。

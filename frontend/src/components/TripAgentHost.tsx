@@ -5,15 +5,17 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import styles from './TripAgentHost.module.css';
 
 const TripAgent = lazy(() => import('./TripAgent'));
+const GuestTripAgent = lazy(() => import('./GuestTripAgent'));
 
-type Props = { signedIn: boolean; enabled: boolean; pageContainer: HTMLDivElement | null };
+type Props = { signedIn: boolean; enabled: boolean; guestEnabled: boolean; guestDailyMessages: number; pageContainer: HTMLDivElement | null };
 
-export default function TripAgentHost({ signedIn, enabled, pageContainer }: Props) {
+export default function TripAgentHost({ signedIn, enabled, guestEnabled, guestDailyMessages, pageContainer }: Props) {
   const location = useLocation();
   const navigate = useNavigate();
   const isPage = location.pathname === '/trip-agent';
   const [started, setStarted] = useState(false);
   const [open, setOpen] = useState(false);
+  const [guestOpen, setGuestOpen] = useState(false);
   const [floatingContainer, setFloatingContainer] = useState<HTMLDivElement | null>(null);
   const previousPage = useRef('/destination');
   const dialog = useRef<HTMLElement>(null);
@@ -30,7 +32,24 @@ export default function TripAgentHost({ signedIn, enabled, pageContainer }: Prop
   }, [isPage, signedIn]);
   useEffect(() => { if (open && !isPage) dialog.current?.focus(); }, [open, isPage]);
 
-  if (!signedIn) return null;
+  if (!signedIn) {
+    if (!guestEnabled) return null;
+    return <>
+      {!isPage && <Button className={styles.launcher} type="primary" shape="round" icon={<AimOutlined />}
+        aria-label="打开游客行程助手" aria-expanded={guestOpen} onClick={() => setGuestOpen(value => !value)}>
+        体验行程助手
+      </Button>}
+      <section id="floating-guest-trip-agent" role={guestOpen ? 'dialog' : undefined} aria-modal="false" aria-label="游客行程助手"
+        className={styles.window} hidden={!guestOpen} onKeyDown={event => { if (event.key === 'Escape') setGuestOpen(false); }}>
+        <header className={styles.heading}><strong><AimOutlined />行程助手 · 游客体验</strong><div>
+          <Button type="text" icon={<CloseOutlined />} aria-label="收起游客行程助手" title="收起" onClick={() => setGuestOpen(false)} />
+        </div></header>
+        <div className={styles.body}>{guestOpen && <Suspense fallback={<div className={styles.loading} role="status"><Spin />正在加载行程助手…</div>}>
+          <GuestTripAgent enabled={enabled} guestDailyMessages={guestDailyMessages} />
+        </Suspense>}</div>
+      </section>
+    </>;
+  }
   const close = () => { setOpen(false); launcher.current?.focus(); };
   const minimize = () => { setStarted(true); setOpen(true); navigate(previousPage.current); };
   const expand = () => { setOpen(false); navigate('/trip-agent'); };

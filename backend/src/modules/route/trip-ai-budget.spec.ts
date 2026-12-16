@@ -181,7 +181,8 @@ const connectionString = process.env.TEST_TRIP_AI_DATABASE_URL;
 
   beforeAll(async () => {
     process.env = { ...originalEnv, NODE_ENV: 'test', TRIP_AI_ENABLED: 'true', DEEPSEEK_API_KEY: 'fake-provider-key',
-      SITE_AUTH_ENABLED: 'true', TRIP_AI_BUDGET_DATABASE_URL: connectionString, DEEPSEEK_MODEL: 'deepseek-flash',
+      SITE_AUTH_ENABLED: 'true', SITE_AUTH_SECRET: 'budget-guest-secret-'.padEnd(48, 'g'), SITE_AUTH_ORIGIN: 'http://127.0.0.1:5173',
+      FLIGHT_MCP_QUOTA_DATABASE_URL: connectionString, TRIP_AI_BUDGET_DATABASE_URL: connectionString, DEEPSEEK_MODEL: 'deepseek-flash',
       DEEPSEEK_BASE_URL: 'https://api.deepseek.com', DB_DATABASE: ':memory:', CRAWLER_ENABLED: 'false' };
     pool = new Pool({ connectionString });
     const { AppModule } = jest.requireActual<typeof import('../../app.module')>('../../app.module');
@@ -243,6 +244,32 @@ const connectionString = process.env.TEST_TRIP_AI_DATABASE_URL;
     expect((await nativeFetch(`${http}/api/flights/cities`)).status).toBe(200);
   });
 
+  it('applies the same global model budget to guest conversations and records them in the ledger', async () => {
+    const provider = jest.mocked(globalThis.fetch).mockResolvedValueOnce(completion('请问你从哪里出发？', usage));
+    const guestOrigin = 'http://127.0.0.1:5173';
+    const guestRequest = (body: object) => nativeFetch(`${http}/api/routes/ai-trip/guest/conversation`, {
+      method: 'POST', headers: { origin: guestOrigin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const first = await guestRequest({ id: 'guest-budget-1', text: '周末想出去玩', sessionId: null });
+    expect(first.status).toBe(200);
+    expect(first.headers.get('set-cookie')).toMatch(/^sx_trip_guest=/);
+    expect((await first.json()).reply).toEqual({ text: '请问你从哪里出发？' });
+    const { rows: [attempt] } = await pool.query(`SELECT source, user_id, question_id, state FROM trip_ai_attempts
+      WHERE user_id LIKE 'guest:%' ORDER BY started_at DESC LIMIT 1`);
+    expect(attempt).toMatchObject({ source: 'user', state: 'settled' });
+    expect(attempt.user_id).toMatch(/^guest:[0-9a-f-]{36}$/);
+    expect(attempt.question_id).toMatch(/^[a-f0-9]{64}$/);
+    const costs = await (await request('costs')).json();
+    expect(costs.users.find((row: { userId: string }) => row.userId === attempt.user_id)).toMatchObject({ questionCount: 1 });
+    process.env.TRIP_AI_DAILY_LIMIT_CNY = '0';
+    try {
+      const blocked = await guestRequest({ id: 'guest-budget-2', text: '再查一次', sessionId: null });
+      expect(blocked.status).toBe(429);
+      expect(await blocked.json()).toMatchObject({ code: 'TRIP_AI_DAILY_BUDGET' });
+      expect(provider).toHaveBeenCalledTimes(1);
+    } finally { delete process.env.TRIP_AI_DAILY_LIMIT_CNY; }
+  });
+
   it('reports and enforces the configured CNY limit instead of the default', async () => {
     process.env.TRIP_AI_DAILY_LIMIT_CNY = '3.25';
     try {
@@ -292,7 +319,7 @@ const connectionString = process.env.TEST_TRIP_AI_DATABASE_URL;
   it('never sends an official request without a budget DB or with a production gateway', async () => {
     process.env.TRIP_AI_BUDGET_DATABASE_URL = '';
     try {
-      expect(await (await request('status')).json()).toEqual({ enabled: false, chatEnabled: false, streamingEnabled: false });
+      expect(await (await request('status')).json()).toEqual({ enabled: false, chatEnabled: false, streamingEnabled: false, guestEnabled: false, guestDailyMessages: 0 });
       expect((await request('chat', chat)).status).toBe(503);
       expect((await request('interpret', interpret)).status).toBe(503);
       process.env.NODE_ENV = 'production';

@@ -159,3 +159,20 @@ test('completed recovery refuses a different current session even if message ID 
     ? fixture([envelope(1, { type: 'start', sessionId: 'expected-session' })]).response : new Response('{}', { status: 404 }),
     get: async () => ({ sessionId: 'another-session', turns: [final] }), send: async () => { throw new Error('no fallback'); } })), /会话已切换/);
 });
+
+test('guest transport uses guest stream endpoint and recovers only from guest history', async () => {
+  const calls = [];
+  const chunks = await collect(createTripChatTransport({
+    fetch: async (url, options) => {
+      calls.push([url, options.method]);
+      if (options.method === 'POST') return fixture([envelope(1, { type: 'text-delta', delta: '初步' })]).response;
+      throw new Error('guest replay endpoint must not be queried');
+    },
+    replay: false,
+    paths: { stream: '/api/routes/ai-trip/guest/conversation/stream' },
+    get: async () => ({ sessionId: final.sessionId, turns: [final] }),
+    send: async () => { throw new Error('must not POST fallback'); },
+  }));
+  assert.deepEqual(calls, [['/api/routes/ai-trip/guest/conversation/stream', 'POST']]);
+  assert.equal(chunks.find(c => c.type === 'data-flight-search').data.text, final.reply.text);
+});

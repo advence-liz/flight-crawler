@@ -22,6 +22,14 @@ test('shows small CNY amounts without rounding a positive fee to free', () => {
   assert.equal(formatNanoCny(1), '<¥0.000001');
   for (const invalid of [null, -1, NaN, Infinity, 1.5]) assert.equal(formatNanoCny(invalid), '—');
 });
+test('admin cost labels separate anonymous guests from ordinary accounts', () => {
+  const { costActorLabel, costSourceLabel } = load('../src/api/trip-cost.ts');
+  assert.match(costActorLabel('guest:12345678-aaaa-bbbb-cccc-1234567890ab'), /^游客 12345678…$/);
+  assert.equal(costActorLabel('member-1234567890'), 'member-12345…');
+  assert.equal(costSourceLabel('user', 'guest:12345678-aaaa-bbbb-cccc-1234567890ab'), '游客');
+  assert.equal(costSourceLabel('user', 'member-123'), '用户');
+  assert.equal(costSourceLabel('regression', 'trip-regression:1:1'), '回归测试');
+});
 test('unknown and pending question costs never look like a complete settled cost', () => {
   const { questionCostText } = load('../src/api/trip-cost.ts');
   assert.match(questionCostText({ estimatedNanoCny: 2200000, accountedNanoCny: 4400000, attempts: 2, status: 'settled' }), /本次估算 ¥0.002200.*2 次模型调用/);
@@ -48,7 +56,7 @@ test('financial components stay on admin routes and ordinary surfaces have no co
   const app = readFileSync(resolve(__dirname, '../src/App.tsx'), 'utf8');
   assert.match(app, /path="ai-settings" element=\{<AdminRoute><AiSettings \/><\/AdminRoute>\}/);
   assert.match(app, /path="user-management" element=\{<AdminRoute><UserManagement \/><\/AdminRoute>\}/);
-  for (const file of ['../src/pages/Account.tsx', '../src/components/TripAgent.tsx']) {
+  for (const file of ['../src/pages/Account.tsx', '../src/components/TripAgent.tsx', '../src/components/GuestTripAgent.tsx']) {
     assert.doesNotMatch(readFileSync(resolve(__dirname, file), 'utf8'), /getTripCosts|TripCostStatistics|questionCostText|formatNanoCny/);
   }
   assert.doesNotMatch(readFileSync(resolve(__dirname, '../src/api/site-auth.ts'), 'utf8'), /costs\/me|getOwnTripCosts/);

@@ -39,6 +39,7 @@ const state = Annotation.Root({
   summary: Annotation<string>(),
   summaryThrough: Annotation<SummaryAnchor | undefined>(),
   pendingMemory: Annotation<PersonalMemoryChanges | null>(),
+  guest: Annotation<boolean>(),
 });
 const MAX_TURNS = 5;
 const SCHEMA_LOCK = 'suixinfei-trip-conversation-schema-v1';
@@ -56,7 +57,7 @@ export class TripConversationService implements OnModuleDestroy {
   private createGraph(saver: BaseCheckpointSaver, store: BaseStore, archive: TripConversationHistory) {
     const personal = new TripPersonalMemory(store);
     return new StateGraph(state)
-      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, historyCount = 0, summary = '', summaryThrough }, config: RunnableConfig) => {
+      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, historyCount = 0, summary = '', summaryThrough, guest = false }, config: RunnableConfig) => {
         if (!incoming) throw new BadRequestException('请提供一条有效的对话消息');
         const text = (items: Turn[]): ContextMessage[] => items.flatMap(({ message, reply }) => [
           { role: 'user' as const, content: message.text }, { role: 'assistant' as const, content: reply.text },
@@ -71,15 +72,16 @@ export class TripConversationService implements OnModuleDestroy {
             this.agent.summarize(prior, batch, { sessionId: traceSession, turn: traceTurn }, signal));
           summaryThrough = { sequence, messageId: older.at(-1)!.message.id };
         }
-        const personalMemory = await personal.read(thread);
+        const personalMemory = guest ? {} : await personal.read(thread);
         const emit = this.events.getStore();
         const request = { messages: modelContext([...text(recent), { role: 'user', content: incoming.text }], summary), previous,
           ...(Object.keys(personalMemory).length ? { personalMemory } : {}),
           ...(summary ? { summary } : {}), ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) };
         const trace = { sessionId: traceSession, turn: traceTurn };
-        const { memoryChanges, ...reply } = await (emit ? this.agent.chat(request, trace, undefined, true, emit)
-          : this.agent.chat(request, trace, undefined, true));
-        return { incoming: null, pendingMemory: memoryChanges ?? null, turns: [...recent, { message: incoming, reply }], summary, summaryThrough, historyCount: historyCount + 1,
+        const allowMemory = !guest;
+        const { memoryChanges, ...reply } = await (emit ? this.agent.chat(request, trace, undefined, allowMemory, emit)
+          : this.agent.chat(request, trace, undefined, allowMemory));
+        return { incoming: null, pendingMemory: guest ? null : memoryChanges ?? null, turns: [...recent, { message: incoming, reply }], summary, summaryThrough, historyCount: historyCount + 1,
           previous: reply.criteria ?? previous, unverifiedConstraints: reply.unverifiedConstraints ?? unverifiedConstraints };
       })
       .addEdge(START, 'answer')
@@ -165,7 +167,7 @@ export class TripConversationService implements OnModuleDestroy {
   }
 
   private async finishMemory(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string, snapshot: Partial<typeof state.State>) {
-    if (!snapshot.pendingMemory) return;
+    if (snapshot.guest || !snapshot.pendingMemory) return;
     await context.personal.apply(thread, snapshot.pendingMemory);
     await context.graph.updateState({ configurable: { thread_id: thread } }, { pendingMemory: null }, 'answer');
     snapshot.pendingMemory = null;
@@ -293,7 +295,7 @@ export class TripConversationService implements OnModuleDestroy {
     return (await this.sendMessage(accountId, input, reserve)).turn;
   }
 
-  async sendMessage(accountId: string, input: unknown, reserve: () => Promise<void>, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void) {
+  async sendMessage(accountId: string, input: unknown, reserve: () => Promise<void>, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void, guest = false) {
     const parsed = messageSchema.safeParse(input);
     if (!parsed.success) throw new BadRequestException('请提供一条有效的对话消息');
     const thread = this.config(accountId).configurable.thread_id;
@@ -305,18 +307,18 @@ export class TripConversationService implements OnModuleDestroy {
       try {
         const result = await running.promise;
         emit?.({ type: 'start', sessionId: result.sessionId });
-        if (envelope) await this.performMessage(accountId, parsed.data, reserve, undefined, envelope);
+        if (envelope) await this.performMessage(accountId, parsed.data, reserve, undefined, envelope, guest);
         return result;
       } finally { running.waiters--; }
     }
     if (this.pending.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
-    const operation = () => this.performMessage(accountId, parsed.data, reserve, emit, envelope);
+    const operation = () => this.performMessage(accountId, parsed.data, reserve, emit, envelope, guest);
     const promise = emit ? this.events.run(emit, operation) : operation();
     this.pending.set(thread, { input: parsed.data, promise, waiters: 0 });
     try { return await promise; } finally { this.pending.delete(thread); }
   }
 
-  private async performMessage(accountId: string, input: z.infer<typeof messageSchema>, reserve: () => Promise<void>, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void) {
+  private async performMessage(accountId: string, input: z.infer<typeof messageSchema>, reserve: () => Promise<void>, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void, guest = false) {
     const context = await this.getStore();
     const config = this.config(accountId);
     const thread = config.configurable.thread_id;
@@ -385,7 +387,7 @@ export class TripConversationService implements OnModuleDestroy {
       };
       const run = async () => {
         emit?.({ type: 'start', sessionId });
-        const result = await context.graph.invoke({ incoming, traceSession: sessionId,
+        const result = await context.graph.invoke({ incoming, traceSession: sessionId, guest,
           historyCount: snapshot.historyCount ?? snapshot.traceTurn ?? snapshot.turns?.length ?? 0,
           traceTurn: (snapshot.traceTurn ?? snapshot.turns?.length ?? 0) + 1 }, config);
         await this.finishMemory(context, thread, result);
@@ -409,7 +411,13 @@ export class TripConversationService implements OnModuleDestroy {
       } catch (error) {
         await queue;
         if (owner) {
-          const frame = await context.journal.append(key, owner, { type: 'error', message: failure ? '回复恢复暂不可用，请查看会话历史；不要重复发送问题' : '行程助手暂时无法回答，请查看会话历史；不要重复发送问题' });
+          const response = error instanceof HttpException ? error.getResponse() : undefined;
+          const safeHttpMessage = typeof response === 'string' ? response
+            : response && typeof response === 'object' && 'message' in response && typeof response.message === 'string'
+              ? response.message : error instanceof HttpException ? error.message : undefined;
+          const message = failure ? '回复恢复暂不可用，请查看会话历史；不要重复发送问题'
+            : safeHttpMessage || '行程助手暂时无法回答，请查看会话历史；不要重复发送问题';
+          const frame = await context.journal.append(key, owner, { type: 'error', message });
           if (frame) envelope?.(frame);
         }
         throw error;

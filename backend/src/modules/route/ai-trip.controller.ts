@@ -11,6 +11,9 @@ import { TripAgentService } from './trip-agent.service';
 import { TripConversationService } from './trip-conversation.service';
 import { TripSettings } from './trip-settings';
 import { TripSseWriter } from './trip-stream';
+import {
+  GUEST_DAILY_MESSAGES, GUEST_IP_DAILY_MESSAGES, assertGuestOrigin, guestConfig, guestIpHash, guestOwner, resolveGuest,
+} from './trip-guest';
 
 @Controller('routes/ai-trip')
 export class AiTripController {
@@ -29,6 +32,39 @@ export class AiTripController {
     if (!chat || !this.model.enabled()) throw new ServiceUnavailableException('行程助手未启用');
     if (!isAdmin && (dailyMessages === 0 || !await this.access.reserveChat(id, dailyMessages))) {
       throw new HttpException('今日行程助手额度已用完，北京时间零点重置。', 429);
+    }
+  }
+
+  private async requireChatEnabled() {
+    const { chat } = await this.settings.runtime();
+    if (!chat || !this.model.enabled()) throw new ServiceUnavailableException('行程助手未启用');
+  }
+
+  private guestIdentity(req: Request, response?: Response, write = false) {
+    const guest = resolveGuest(req);
+    if (write) assertGuestOrigin(req, guest.config);
+    if (response && guest.cookie) response.setHeader('Set-Cookie', guest.cookie);
+    return guest.id;
+  }
+
+  private guestInFlight = 0;
+
+  private async guestSlot<T>(run: () => Promise<T>): Promise<T> {
+    if (this.guestInFlight >= 1) throw new HttpException('游客体验正在忙，请稍后重试。', 429);
+    this.guestInFlight++;
+    try { return await run(); } finally { this.guestInFlight--; }
+  }
+
+  private async reserveGuest(guestId: string, req: Request) {
+    await this.requireChatEnabled();
+    const config = guestConfig();
+    if (!config) throw new ServiceUnavailableException('游客体验未启用');
+    const result = await this.access.reserveGuestChat(guestId, guestIpHash(req, config), GUEST_DAILY_MESSAGES, GUEST_IP_DAILY_MESSAGES);
+    if (result === 'guest_quota') {
+      throw new HttpException(`游客今日 ${GUEST_DAILY_MESSAGES} 次体验额度已用完，请明天再试或登录后继续。`, 429);
+    }
+    if (result === 'ip_quota') {
+      throw new HttpException('当前网络今日游客体验次数已用完，请明天再试或登录后继续。', 429);
     }
   }
 
@@ -101,6 +137,10 @@ export class AiTripController {
     const { id, isAdmin } = await this.auth.user(req, true);
     // Unsupported transport is a pre-accept response: safe same-ID JSON fallback.
     if (!this.model.streamingEnabled()) throw new HttpException('流式行程助手未启用', 501);
+    await this.streamMessage(id, input, () => this.reserveChat(id, isAdmin), response, false);
+  }
+
+  private async streamMessage(owner: string, input: unknown, reserve: () => Promise<void>, response: Response, guest: boolean) {
     response.status(200);
     response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     response.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
@@ -109,14 +149,44 @@ export class AiTripController {
     response.flushHeaders();
     let terminal = false;
     try {
-      await this.conversation.sendMessage(id, input, () => this.reserveChat(id, isAdmin), undefined, frame => {
+      await this.conversation.sendMessage(owner, input, reserve, undefined, frame => {
         terminal ||= frame.event.type === 'result' || frame.event.type === 'error';
         writer.emit(frame);
-      });
+      }, guest);
     } catch {
       // This is a transport notice, NOT a fabricated journal event/cursor.
       if (!terminal) writer.emit({ code: 'STREAM_UNAVAILABLE', message: '回复恢复暂不可用，请查看会话历史；不要重复发送问题' });
     } finally { writer.finish(); }
+  }
+
+  @Get('guest/conversation')
+  @Header('Cache-Control', 'no-store')
+  async guestConversation(@Req() req: Request, @Res({ passthrough: true }) response: Response) {
+    const guestId = this.guestIdentity(req, response);
+    return this.conversation.page(guestOwner(guestId), {});
+  }
+
+  @Post('guest/conversation')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async guestSend(@Req() req: Request, @Body() input: unknown, @Res({ passthrough: true }) response: Response) {
+    const guestId = this.guestIdentity(req, response, true);
+    return this.guestSlot(async () => {
+      const result = await this.conversation.sendMessage(guestOwner(guestId), input,
+        () => this.reserveGuest(guestId, req), undefined, undefined, true);
+      return { ...result.turn, sessionId: result.sessionId };
+    });
+  }
+
+  @Post('guest/conversation/stream')
+  @HttpCode(200)
+  async guestStream(@Req() req: Request, @Body() input: unknown, @Res() response: Response) {
+    const guestId = this.guestIdentity(req, response, true);
+    await this.guestSlot(async () => {
+      await this.requireChatEnabled();
+      if (!this.model.streamingEnabled()) throw new HttpException('流式行程助手未启用', 501);
+      await this.streamMessage(guestOwner(guestId), input, () => this.reserveGuest(guestId, req), response, true);
+    });
   }
 
   @Get('conversation/requests/:requestId/stream')
@@ -197,9 +267,12 @@ export class AiTripController {
   }
 
   @Get('status')
+  @Header('Cache-Control', 'no-store')
   async status() {
     const enabled = this.model.enabled() && (await this.settings.runtime()).chat;
-    return { enabled, chatEnabled: enabled, streamingEnabled: enabled && this.model.streamingEnabled() };
+    const guestEnabled = enabled && Boolean(guestConfig());
+    return { enabled, chatEnabled: enabled, streamingEnabled: enabled && this.model.streamingEnabled(),
+      guestEnabled, guestDailyMessages: guestEnabled ? GUEST_DAILY_MESSAGES : 0 };
   }
 
   @UseGuards(AdminGuard)

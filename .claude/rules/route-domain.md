@@ -12,4 +12,6 @@ paths: "backend/src/modules/route/**,backend/auth/**,frontend/src/pages/Trip*.ts
 - Langfuse 观测开启时可记录脱敏后的对话、工具条件和精简结果；先在属性写入前脱敏，再经 SDK mask 复核，不采集认证信息、账号资料或错误原文。规则脱敏不是匿名化保证，疑似姓名或详细地址的文本应省略；云端访问权限与保留期单独管理。随机会话标识不是账号 ID。源码：[telemetry](../../backend/src/modules/route/trip-telemetry.ts)、[脱敏边界](../../backend/src/modules/route/trip-diagnostics.ts)。
 - 实验规则图不调用模型；规则和 AI 排名使用同批候选，AI 重试不重跑规则图，不写正式对话。源码：[trip lab](../../backend/src/modules/route/trip-lab.ts)。
 
+- 游客体验仅面向未登录问答：复用 `SITE_AUTH_ENABLED/SECRET/ORIGIN` 签发 HttpOnly 签名匿名 Cookie，使用网络地址 HMAC 做每日设备 20 次/网络 60 次原子限流和单实例并发 1；不读不写长期个人偏好，不开放会话管理、删除或恢复历史接口，仍经过正式会话去重、全站金额预算与账本归因。关闭全站 `chat` 开关或全站预算为 0 会同时停止游客调用。源码：[guest boundary](../../backend/src/modules/route/trip-guest.ts)、[controller](../../backend/src/modules/route/ai-trip.controller.ts)、[quota](../../backend/src/modules/route/flight-mcp-quota.ts)。
+
 测试选择和真实效果验收走 [测试技能](../skills/flight-crawler-test/SKILL.md) 与 [AI 开发技能](../skills/flight-crawler-ai-dev/SKILL.md)。

@@ -62,6 +62,31 @@ it('corrects and forgets durable preferences without changing saved old conversa
   } finally { await service.onModuleDestroy(); }
 });
 
+it('keeps guest threads free of personal memory reads and writes while preserving dedup and quota', async () => {
+  const { service, chat } = setup();
+  chat.mockReset().mockResolvedValueOnce({ text: '找到长沙', criteria: { origin: '上海', card: '666' } }).mockResolvedValue({ text: '继续' });
+  const account = `guest:${randomUUID()}`;
+  const reserve = jest.fn().mockResolvedValue(undefined);
+  const context = await service['getStore']();
+  const thread = service['config'](account).configurable.thread_id;
+  await context.personal.apply(thread, { origin: '上海' });
+  try {
+    const first = await service.sendMessage(account, { id: 'guest-1', text: '周末从上海出发' }, reserve, undefined, undefined, true);
+    expect(chat.mock.calls[0][0]).not.toHaveProperty('personalMemory');
+    expect(chat.mock.calls[0][3]).toBe(false);
+    await expect(service.sendMessage(account, { id: 'guest-1', text: '周末从上海出发' }, reserve, undefined, undefined, true)).resolves.toEqual(first);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(chat).toHaveBeenCalledTimes(1);
+    chat.mockResolvedValueOnce({ text: '游客回答', memoryChanges: { origin: '北京' } });
+    const second = await service.sendMessage(account, { id: 'guest-2', text: '继续' }, reserve, undefined, undefined, true);
+    expect(second.turn.reply).toEqual({ text: '游客回答' });
+    expect(await context.personal.read(thread)).toEqual({ origin: '上海' });
+    expect(chat.mock.calls[1][0]).not.toHaveProperty('personalMemory');
+    expect(chat.mock.calls[1][3]).toBe(false);
+    expect(reserve).toHaveBeenCalledTimes(2);
+  } finally { await service.onModuleDestroy(); }
+});
+
 it('does not confirm failed memory writes or repeat successful writes on completed-message retries', async () => {
   const { service, chat } = setup();
   const account = randomUUID();
