@@ -1,0 +1,486 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+.page > :global(.ant-card) {
+  margin-bottom: 0;
+}
+
+/* ─── Page intro ─────────────────────────────────────────── */
+.intro {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+  padding: 4px 2px 2px;
+}
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.title {
+  margin: 0;
+  color: var(--label);
+  font-size: clamp(24px, 2.6vw, 32px);
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: -0.02em;
+}
+.subtitle {
+  margin-top: 6px;
+  color: var(--label-2);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.introMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: var(--fill-subtle);
+  color: var(--label-2);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* ─── Search card ────────────────────────────────────────── */
+.searchCard {
+  border-radius: var(--radius-lg);
+}
+.searchCard :global(.ant-card-body) {
+  padding: 20px;
+}
+.searchCard :global(.ant-form-item) {
+  margin-bottom: 0;
+}
+.searchCard :global(.ant-form-item-label > label) {
+  color: var(--label);
+  font-size: 13px;
+  font-weight: 600;
+}
+.searchCard :global(.ant-form-item-label > label::after) {
+  display: none;
+}
+.searchCard :global(.ant-select),
+.searchCard :global(.ant-picker) {
+  width: 100%;
+}
+.searchButton {
+  min-height: 40px;
+  font-weight: 600;
+}
+
+/* ─── Loading / empty states ─────────────────────────────── */
+.stateCard {
+  border-radius: var(--radius-lg);
+}
+.stateCard :global(.ant-card-body) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 220px;
+  padding: 32px 20px;
+  text-align: center;
+}
+.stateHint {
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* ─── Results summary ────────────────────────────────────── */
+.resultsCard {
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+}
+.resultsCard :global(.ant-card-body) {
+  padding: 0;
+}
+.summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--separator);
+}
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.statLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.statValue {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  color: var(--label);
+  font-size: 26px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+.statValue small {
+  color: var(--label-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+.statGreen { color: var(--green-text); }
+.statOrange { color: var(--orange-text); }
+.statMuted { color: var(--label-2); }
+.statPending {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--green-text);
+  font-size: 14px;
+  font-weight: 500;
+}
+.statHintPending {
+  color: var(--label-2);
+  font-size: 13px;
+}
+.summaryAction {
+  justify-self: end;
+}
+.alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 20px 0;
+}
+.resultsTabs {
+  padding: 0 20px 4px;
+}
+.resultsTabs :global(.ant-tabs-nav) {
+  margin-bottom: 0;
+}
+.tableWrap {
+  padding: 0 20px 16px;
+}
+.mobileList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 0 16px;
+}
+.emptyTab {
+  padding: 40px 16px;
+  color: var(--label-2);
+  font-size: 14px;
+  text-align: center;
+}
+
+/* ─── Table cells ────────────────────────────────────────── */
+.cityCell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cityName {
+  color: var(--label);
+  font-size: 15px;
+  font-weight: 600;
+}
+.cellStack {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.45;
+}
+.countPrimary {
+  color: var(--accent-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.countSuccess {
+  color: var(--green-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.countTransfer {
+  color: var(--orange-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.cellMeta {
+  margin-left: 6px;
+  color: var(--label-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.cellDates {
+  color: var(--label-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.emptyDash {
+  color: var(--label-3);
+  font-size: 13px;
+}
+.tableActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.tableActions :global(.ant-btn-link) {
+  padding-inline: 8px;
+}
+.transferLink {
+  color: var(--orange-text) !important;
+}
+
+/* ─── Mobile destination card ────────────────────────────── */
+.destCard {
+  padding: 16px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.destHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.destCity {
+  margin: 0;
+  color: var(--label);
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.destTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.legs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+.leg {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.leg + .leg {
+  padding-top: 10px;
+  border-top: 1px solid var(--separator);
+}
+.legLabel {
+  color: var(--label-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+.legCount {
+  justify-self: end;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.legDates {
+  grid-column: 1 / -1;
+  color: var(--label-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.legRoute {
+  grid-column: 1 / -1;
+  color: var(--label-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.cardTypes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 10px;
+}
+.cardActions {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+.cardActions > :global(.ant-btn) {
+  flex: 1;
+  min-height: 40px;
+}
+.transferPrimary {
+  background: var(--orange-text) !important;
+  border-color: var(--orange-text) !important;
+}
+.transferPrimary:hover {
+  background: #9a4500 !important;
+  border-color: #9a4500 !important;
+}
+
+/* ─── Transfer / detail modals ───────────────────────────── */
+.modalTitle {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.modalTitleIcon { color: var(--orange-text); }
+.modalTitleIconGreen { color: var(--green-text); }
+.routeSectionTitle {
+  margin: 0 0 8px;
+  color: var(--orange-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+.routeSectionTitleMuted {
+  margin: 16px 0 8px;
+  color: var(--label-2);
+  font-size: 14px;
+  font-weight: 600;
+}
+.routeCard {
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+.routeCardOrange { border-color: #f2d2ac; background: var(--orange-fill); }
+.routeCardBlue { border-color: #c8e0fb; background: var(--accent-fill); }
+.routeHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 10px;
+}
+.routeMeta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--label-2);
+  font-size: 12px;
+}
+.routeDuration {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.routeScore {
+  color: var(--label-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.routeSegments {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.segment {
+  min-width: 168px;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.segmentRoute {
+  margin-bottom: 2px;
+  color: var(--label);
+  font-weight: 600;
+}
+.segmentTimes {
+  color: var(--label-2);
+}
+.segmentDuration {
+  color: var(--label-2);
+  font-size: 12px;
+}
+.layover {
+  padding: 0 4px;
+  color: var(--orange-text);
+  font-size: 12px;
+  text-align: center;
+  line-height: 1.4;
+}
+.emptyNote {
+  padding: 32px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--label-2);
+  font-size: 14px;
+  text-align: center;
+}
+.detailSectionTitle {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.detailSectionTitleOutbound { color: var(--accent-text); }
+.detailSectionTitleReturn { color: var(--green-text); }
+.detailCount {
+  color: var(--label-2);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+@media (max-width: 767px) {
+  .page { gap: 12px; }
+  .intro { align-items: flex-start; }
+  .introMeta { display: none; }
+  .searchCard :global(.ant-card-body) { padding: 16px; }
+  .searchButton { min-height: 48px; font-size: 16px; }
+  .summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 12px;
+    padding: 16px;
+  }
+  .statValue { font-size: 24px; }
+  .summaryAction { grid-column: 1 / -1; justify-self: stretch; }
+  .summaryAction > :global(.ant-btn) { width: 100%; min-height: 40px; }
+  .alerts { padding: 10px 16px 0; }
+  .resultsTabs { padding: 0 12px 2px; }
+  .tableWrap { padding: 0 12px 12px; }
+  .cardActions > :global(.ant-btn) { min-height: 44px; }
+  .routeCard { padding: 10px 12px; }
+  .segment { min-width: 0; flex: 1 1 100%; }
+}
+@media (max-width: 420px) {
+  .title { font-size: 24px; }
+}

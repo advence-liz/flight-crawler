@@ -1155,7 +1155,7 @@ function DataManagement() {
                                     <tr key={row.key} style={{ borderBottom: '1px solid #f0f0f0' }}>
                                       {!isArray && <td style={{ padding: '3px 8px', border: '1px solid #e0e0e0' }}>{row.airport}</td>}
                                       <td style={{ padding: '3px 8px', border: '1px solid #e0e0e0' }}>{row.date}</td>
-                                      <td style={{ padding: '3px 8px', textAlign: 'right', border: '1px solid #e0e0e0', color: row.count > 0 ? '#3f8600' : '#999', fontWeight: row.count > 0 ? 600 : 400 }}>
+                                      <td style={{ padding: '3px 8px', textAlign: 'right', border: '1px solid #e0e0e0', color: row.count > 0 ? 'var(--green-text)' : 'var(--label-2)', fontWeight: row.count > 0 ? 600 : 400 }}>
                                         {row.count}
                                       </td>
                                       <td style={{ padding: '3px 8px', textAlign: 'center', border: '1px solid #e0e0e0' }}>
@@ -1184,7 +1184,7 @@ function DataManagement() {
                             <Tag color="blue">预计耗时：{details.executionPlan.estimatedTime}</Tag>
                           </div>
                           {details.executionPlan.dateRange && (
-                            <div style={{ fontSize: 12, color: '#666' }}>
+                            <div style={{ fontSize: 12, color: 'var(--label-2)' }}>
                               日期范围：{details.executionPlan.dateRange[0]} ~ {details.executionPlan.dateRange[details.executionPlan.dateRange.length - 1]}
                             </div>
                           )}

@@ -23,6 +23,7 @@ import {
   ClockCircleOutlined,
   RightOutlined,
   ArrowRightOutlined,
+  AimOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
@@ -165,12 +166,12 @@ function RouteTimeline({ route, color = 'blue' }: RouteTimelineProps) {
               <Tag color="purple" style={{ fontSize: 10 }}>{cardLabelOf(seg.cardType)}</Tag>
             )}
             <span style={{ fontWeight: 500 }}>{seg.origin}</span>
-            <ArrowRightOutlined style={{ fontSize: 10, color: '#999' }} />
+            <ArrowRightOutlined style={{ fontSize: 10, color: 'var(--label-2)' }} />
             <span style={{ fontWeight: 500 }}>{seg.destination}</span>
           </Space>
           <div style={{ color: '#888', fontSize: 12, marginTop: 2 }}>
             {formatDate(seg.departureTime)} → {formatDate(seg.arrivalTime)}
-            <span style={{ marginLeft: 8, color: '#bbb' }}>({formatDuration(seg.duration)})</span>
+            <span style={{ marginLeft: 8, color: 'var(--label-2)' }}>({formatDuration(seg.duration)})</span>
           </div>
         </div>
       ),
@@ -206,7 +207,7 @@ function RoundTripCard({ result, index }: RoundTripCardProps) {
 
   const header = (
     <Space size={4} wrap>
-      <span style={{ color: '#666', fontSize: 12 }}>#{index}</span>
+      <span style={{ color: 'var(--label-2)', fontSize: 12 }}>#{index}</span>
       {result.noLeaveNeeded
         ? <Tag color="success" style={{ margin: 0 }}>不请假</Tag>
         : <Tag color="warning" style={{ margin: 0 }}>请 {result.leaveDays} 天</Tag>
@@ -884,6 +885,11 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
 
   return (
     <div>
+      <header className="pageIntro">
+        <p className="pageEyebrow"><AimOutlined aria-hidden="true" /> 随心飞 · 行程规划</p>
+        <h1 className="pageTitle">比较怎么飞，找到最省假的行程</h1>
+        <p className="pageSubtitle">选择出发地、日期范围和目的地；目的地留空可按出行窗口探索所有可往返城市。</p>
+      </header>
       {staleFlightData && (
         <Alert type="warning" showIcon style={{ marginBottom: 16 }}
           message="航班数据已超过 24 小时未更新"
@@ -983,7 +989,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
         <div style={{ textAlign: 'center', padding: 40 }}>
           <CuteLoader text={mode === 'explore' ? '正在发现可往返目的地...' : '正在规划路线...'} />
           {slowHint && (
-            <div style={{ marginTop: 12, color: '#999', fontSize: 13 }}>
+            <div style={{ marginTop: 12, color: 'var(--label-2)', fontSize: 13 }}>
               数据正在加载，首次打开会稍慢一些，请稍候…
             </div>
           )}
@@ -1009,7 +1015,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
               ))}
             </Space>
           )}
-          <div style={{ marginBottom: 12, color: '#666' }}>
+          <div style={{ marginBottom: 12, color: 'var(--label-2)' }}>
             共找到 <strong>{exploreTotal ?? exploreResults.length}</strong> 个可往返目的地
             {exploreTotal && exploreTotal > exploreResults.length
               ? `，这里是最值得去的 ${exploreResults.length} 个（按请假成本优先排序）`
@@ -1034,7 +1040,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
       {!loading && mode === 'plan' && hasPlanResults && (
         <div>
           <div style={{
-            marginBottom: 12, color: '#666', display: 'flex',
+            marginBottom: 12, color: 'var(--label-2)', display: 'flex',
             justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap',
           }}>
             <span>
@@ -1101,7 +1107,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
                       style={{ height: '100%' }}
                       title={
                         <Space>
-                          <span style={{ color: '#666', fontSize: 12 }}>#{idx + 1}</span>
+                          <span style={{ color: 'var(--label-2)', fontSize: 12 }}>#{idx + 1}</span>
                           {route.transferCount === 0
                             ? <Tag color="green" style={{ margin: 0 }}>直飞</Tag>
                             : <Tag color="blue" style={{ margin: 0 }}>{route.transferCount} 次中转</Tag>
@@ -1137,7 +1143,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
 
       {/* 数据说明：海航给的是计划时刻，座位随时可能没了 */}
       {searched && dataFreshness && (
-        <div style={{ marginTop: 20, paddingTop: 10, borderTop: '1px solid #f0f0f0', color: '#bbb', fontSize: 11, lineHeight: 1.8 }}>
+        <div style={{ marginTop: 20, paddingTop: 10, borderTop: '1px solid var(--separator)', color: 'var(--label-2)', fontSize: 12, lineHeight: 1.8 }}>
           航班数据更新于 {freshnessLabel(dataFreshness)}，为海航「随心飞」公开班表快照；实际余票请以海航 App 实时查询为准。
         </div>
       )}

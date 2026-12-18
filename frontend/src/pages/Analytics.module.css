@@ -5,7 +5,7 @@
 .total { font-variant-numeric: tabular-nums; line-height: 1.8; }
 .total strong { white-space: nowrap; }
 .page section { margin-block: 24px; min-width: 0; }
-.page section > p, .note { color: rgba(0, 0, 0, .65); }
+.page section > p, .note { color: var(--label-2); }
 .note { margin-top: 28px; line-height: 1.8; }
 .page :global(.ant-table-wrapper) { max-width: 100%; }
 @media (max-width: 480px) {
