@@ -13,12 +13,12 @@ import {
   Modal,
   Row,
   Col,
-  Statistic,
   Spin,
   Tabs,
   Badge,
   Alert,
   Grid,
+  Empty,
 } from 'antd';
 import {
   SearchOutlined,
@@ -27,6 +27,8 @@ import {
   AimOutlined,
   NodeIndexOutlined,
   ClockCircleOutlined,
+  InfoCircleOutlined,
+  CompassOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -47,6 +49,7 @@ import { PRESET_CITIES, mergeOriginOptions } from '@/utils/cities';
 import { formatFlightTime } from '@/utils/datetime';
 import { readSnapshot, writeSnapshot, snapshotKey, formatAge } from '@/utils/snapshot-cache';
 import CuteLoader from '@/components/CuteLoader';
+import styles from './DestinationQuery.module.css';
 
 const { RangePicker } = DatePicker;
 
@@ -70,22 +73,27 @@ interface DestinationCardProps {
   onPlan: (city: string) => void;
 }
 
+function bestRouteSummary(routes: RouteResult[]): string | null {
+  const best = routes.filter(x => x.transferCount > 0)[0];
+  if (!best) return null;
+  const via = best.segments.slice(0, -1).map(s => s.destination).join('、');
+  return `经 ${via} · ${Math.floor(best.totalDuration / 60)}h${best.totalDuration % 60}m`;
+}
+
 function DestinationCard({ row, onShowDetail, onShowTransferRoutes, onPlan }: DestinationCardProps) {
   const city = row.kind === 'direct' ? row.dest.destination : row.item.city;
   const isDirect = row.kind === 'direct';
   const isTransferRT = row.kind === 'transfer-rt';
   const isTransferOW = row.kind === 'transfer-ow';
+  const transferSummary = isTransferRT
+    ? [bestRouteSummary(row.item.outboundRoutes), bestRouteSummary(row.item.returnRoutes)]
+    : isTransferOW ? [bestRouteSummary(row.item.routes)] : [];
 
   return (
-    <Card
-      size="small"
-      style={{ marginBottom: 12 }}
-      bodyStyle={{ padding: '12px 16px' }}
-    >
-      {/* 标题行 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <Space size={4}>
-          <strong style={{ fontSize: 16 }}>{city}</strong>
+    <article className={styles.destCard}>
+      <header className={styles.destHead}>
+        <h3 className={styles.destCity}>{city}</h3>
+        <div className={styles.destTags}>
           {isDirect && row.dest.hasReturn && (
             <Tag color="success" icon={<SwapOutlined />} style={{ margin: 0 }}>往返</Tag>
           )}
@@ -98,131 +106,86 @@ function DestinationCard({ row, onShowDetail, onShowTransferRoutes, onPlan }: De
           {isTransferOW && (
             <Tag color="orange" icon={<NodeIndexOutlined />} style={{ margin: 0 }}>中转单程</Tag>
           )}
-        </Space>
-      </div>
+        </div>
+      </header>
 
-      {/* 航班信息 */}
-      <div style={{ marginBottom: 8 }}>
+      <div className={styles.legs}>
         {isDirect ? (
           <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-              <span style={{ color: '#666', fontSize: 13 }}>✈ 去程</span>
-              <span style={{ color: '#1677ff', fontWeight: 500 }}>
+            <div className={styles.leg}>
+              <span className={styles.legLabel}>✈ 去程</span>
+              <span className={`${styles.legCount} ${styles.countPrimary}`}>
                 {row.dest.flightCount} 班 · {row.dest.availableDates.length} 天
               </span>
-            </div>
-            <div style={{ fontSize: 11, color: '#bbb', marginBottom: 6 }}>
-              {row.dest.availableDates[0]} ~ {row.dest.availableDates[row.dest.availableDates.length - 1]}
+              <span className={styles.legDates}>
+                {row.dest.availableDates[0]} ~ {row.dest.availableDates[row.dest.availableDates.length - 1]}
+              </span>
             </div>
             {row.dest.hasReturn && (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <span style={{ color: '#666', fontSize: 13 }}>↩ 返程</span>
-                  <span style={{ color: '#52c41a', fontWeight: 500 }}>
-                    {row.dest.returnFlightCount} 班 · {row.dest.returnAvailableDates?.length} 天
-                  </span>
-                </div>
-                <div style={{ fontSize: 11, color: '#bbb' }}>
+              <div className={styles.leg}>
+                <span className={styles.legLabel}>↩ 返程</span>
+                <span className={`${styles.legCount} ${styles.countSuccess}`}>
+                  {row.dest.returnFlightCount} 班 · {row.dest.returnAvailableDates?.length} 天
+                </span>
+                <span className={styles.legDates}>
                   {row.dest.returnAvailableDates?.[0]} ~ {row.dest.returnAvailableDates?.[row.dest.returnAvailableDates.length - 1]}
-                </div>
-              </>
+                </span>
+              </div>
             )}
           </>
         ) : (
           <>
+            <div className={styles.leg}>
+              <span className={styles.legLabel}>✈ 去程</span>
+              <span className={`${styles.legCount} ${styles.countTransfer}`}>
+                {isTransferRT ? row.item.outboundCount : row.item.routeCount} 条方案
+              </span>
+              {transferSummary[0] && <span className={styles.legRoute}>{transferSummary[0]}</span>}
+            </div>
             {isTransferRT && (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <span style={{ color: '#666', fontSize: 13 }}>✈ 去程</span>
-                  <span style={{ color: '#fa8c16', fontWeight: 500 }}>
-                    {row.item.outboundCount} 条方案
-                  </span>
-                </div>
-                {(() => {
-                  const routes = row.item.outboundRoutes.filter((x: any) => x.transferCount > 0);
-                  const best = routes[0];
-                  return best ? (
-                    <div style={{ fontSize: 11, color: '#999', marginBottom: 6 }}>
-                      经 {best.segments.slice(0, -1).map((s: any) => s.destination).join('、')} · {Math.floor(best.totalDuration / 60)}h{best.totalDuration % 60}m
-                    </div>
-                  ) : null;
-                })()}
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <span style={{ color: '#666', fontSize: 13 }}>↩ 返程</span>
-                  <span style={{ color: '#fa8c16', fontWeight: 500 }}>
-                    {row.item.returnCount} 条方案
-                  </span>
-                </div>
-                {(() => {
-                  const routes = row.item.returnRoutes.filter((x: any) => x.transferCount > 0);
-                  const best = routes[0];
-                  return best ? (
-                    <div style={{ fontSize: 11, color: '#999' }}>
-                      经 {best.segments.slice(0, -1).map((s: any) => s.destination).join('、')} · {Math.floor(best.totalDuration / 60)}h{best.totalDuration % 60}m
-                    </div>
-                  ) : null;
-                })()}
-              </>
-            )}
-            {isTransferOW && (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <span style={{ color: '#666', fontSize: 13 }}>✈ 去程</span>
-                  <span style={{ color: '#fa8c16', fontWeight: 500 }}>
-                    {row.item.routeCount} 条方案
-                  </span>
-                </div>
-                {(() => {
-                  const routes = row.item.routes.filter((x: any) => x.transferCount > 0);
-                  const best = routes[0];
-                  return best ? (
-                    <div style={{ fontSize: 11, color: '#999' }}>
-                      经 {best.segments.slice(0, -1).map((s: any) => s.destination).join('、')} · {Math.floor(best.totalDuration / 60)}h{best.totalDuration % 60}m
-                    </div>
-                  ) : null;
-                })()}
-              </>
+              <div className={styles.leg}>
+                <span className={styles.legLabel}>↩ 返程</span>
+                <span className={`${styles.legCount} ${styles.countTransfer}`}>
+                  {row.item.returnCount} 条方案
+                </span>
+                {transferSummary[1] && <span className={styles.legRoute}>{transferSummary[1]}</span>}
+              </div>
             )}
           </>
         )}
       </div>
 
-      {/* 权益卡标签 */}
-      {isDirect && (
-        <div style={{ marginBottom: 8 }}>
-          <Space size={2}>
-            {row.dest.cardTypes.map(type => (
-              <Tag key={type} color={type === '666权益卡航班' ? 'blue' : 'green'} style={{ margin: 0, fontSize: 11 }}>
-                {type.replace('权益卡航班', '')}
-              </Tag>
-            ))}
-          </Space>
+      {isDirect && row.dest.cardTypes.length > 0 && (
+        <div className={styles.cardTypes}>
+          {row.dest.cardTypes.map(type => (
+            <Tag key={type} color={type === '666权益卡航班' ? 'blue' : 'green'} style={{ margin: 0, fontSize: 12 }}>
+              {type.replace('权益卡航班', '')}
+            </Tag>
+          ))}
         </div>
       )}
 
-      {/* 操作按钮 */}
-      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+      <footer className={styles.cardActions}>
         {isDirect && (
-          <Button type="primary" size="small" style={{ flex: 1 }} onClick={() => onShowDetail(row.dest)}>
+          <Button type="primary" onClick={() => onShowDetail(row.dest)}>
             查看详情
           </Button>
         )}
         {(isTransferRT || isTransferOW) && (
           <Button
             type="primary"
-            size="small"
-            style={{ flex: 1, background: '#fa8c16', borderColor: '#fa8c16' }}
+            className={styles.transferPrimary}
             icon={<NodeIndexOutlined />}
             onClick={() => onShowTransferRoutes(city)}
           >
             中转方案
           </Button>
         )}
-        <Button size="small" style={{ flex: 1 }} icon={<AimOutlined />} onClick={() => onPlan(city)}>
+        <Button icon={<AimOutlined />} onClick={() => onPlan(city)}>
           行程规划
         </Button>
-      </div>
-    </Card>
+      </footer>
+    </article>
   );
 }
 
@@ -250,11 +213,14 @@ function loadLandingPreview() {
 function DestinationQuery() {
   const [landingPreview] = useState(loadLandingPreview);
   const [form] = Form.useForm();
+  const watchedOrigin = Form.useWatch('origin', form);
+  const originLabel = (typeof watchedOrigin === 'string' && watchedOrigin) || getDefaultOrigin();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const screens = useBreakpoint();
   const isMobile = !screens.md; // < 768px
   const [loading, setLoading] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
   const [destinations, setDestinations] = useState<DestinationResult[]>(() => landingPreview?.result.destinations ?? []);
   const [snapshotAge, setSnapshotAge] = useState<number | null>(() => landingPreview ? Date.now() - Date.parse(landingPreview.crawledAt) : null);
   const initialPreview = useRef(landingPreview);
@@ -380,12 +346,15 @@ function DestinationQuery() {
     setLoading(!hasSnapshot);
     setEnrichingReturn(hasSnapshot && snapshot === saved);
 
+    let hasResult = hasSnapshot;
+
     // The complete lookup is one small response (and has a server cache). Use the
     // one-way endpoint only as a fallback, not as a prerequisite on every search.
     try {
       const result = await queryDestinations({ ...queryParams, includeReturn: true }, signal);
       if (signal.aborted) return;
       setDestinations(result.destinations);
+      hasResult = true;
       setSnapshotAge(null);
       setOriginCookie(values.origin);
       writeSnapshot(snapshotK, result.destinations);
@@ -399,6 +368,7 @@ function DestinationQuery() {
           const result = await queryDestinations({ ...queryParams, includeReturn: false }, signal);
           if (signal.aborted) return;
           setDestinations(result.destinations);
+          hasResult = true;
           setOriginCookie(values.origin);
           message.warning('返程信息加载失败，仅显示去程数据');
         } catch {
@@ -408,6 +378,7 @@ function DestinationQuery() {
       }
     } finally {
       if (!signal.aborted) {
+        setHasSearched(hasResult);
         setEnrichingReturn(false);
         setLoading(false);
       }
@@ -520,34 +491,34 @@ function DestinationQuery() {
   const unifiedColumns: ColumnsType<UnifiedRow> = [
     {
       title: '目的地',
-      width: 120,
+      width: 140,
       sorter: (a, b) => getCity(a).localeCompare(getCity(b)),
       render: (_, r) => {
         const city = getCity(r);
         if (r.kind === 'direct') {
           return (
-            <Space size={4}>
-              <strong>{city}</strong>
+            <div className={styles.cityCell}>
+              <span className={styles.cityName}>{city}</span>
               {r.dest.hasReturn
                 ? <Tag color="success" icon={<SwapOutlined />} style={{ margin: 0 }}>往返</Tag>
                 : <Tag icon={<ArrowRightOutlined />} style={{ margin: 0 }}>单程</Tag>
               }
-            </Space>
+            </div>
           );
         }
         return (
-          <Space size={4}>
-            <strong>{city}</strong>
+          <div className={styles.cityCell}>
+            <span className={styles.cityName}>{city}</span>
             <Tag color="orange" icon={<NodeIndexOutlined />} style={{ margin: 0 }}>
               {r.kind === 'transfer-rt' ? '中转往返' : '中转单程'}
             </Tag>
-          </Space>
+          </div>
         );
       },
     },
     {
       title: '去程',
-      width: 140,
+      width: 160,
       sorter: (a, b) => {
         const ca = a.kind === 'direct' ? a.dest.flightCount : (a.kind === 'transfer-rt' ? a.item.outboundCount : a.item.routeCount);
         const cb = b.kind === 'direct' ? b.dest.flightCount : (b.kind === 'transfer-rt' ? b.item.outboundCount : b.item.routeCount);
@@ -556,12 +527,14 @@ function DestinationQuery() {
       render: (_, r) => {
         if (r.kind === 'direct') {
           return (
-            <div>
-              <span style={{ color: '#1677ff', fontWeight: 500 }}>{r.dest.flightCount} 班</span>
-              <span style={{ color: '#999', fontSize: 12, marginLeft: 6 }}>{r.dest.availableDates.length} 天</span>
-              <div style={{ fontSize: 11, color: '#bbb' }}>
-                {r.dest.availableDates[0]} ~ {r.dest.availableDates[r.dest.availableDates.length - 1]}
+            <div className={styles.cellStack}>
+              <div>
+                <span className={styles.countPrimary}>{r.dest.flightCount} 班</span>
+                <span className={styles.cellMeta}>{r.dest.availableDates.length} 天</span>
               </div>
+              <span className={styles.cellDates}>
+                {r.dest.availableDates[0]} ~ {r.dest.availableDates[r.dest.availableDates.length - 1]}
+              </span>
             </div>
           );
         }
@@ -571,18 +544,18 @@ function DestinationQuery() {
         const best = routes[0];
         const count = r.kind === 'transfer-rt' ? r.item.outboundCount : r.item.routeCount;
         return best ? (
-          <div>
-            <span style={{ color: '#fa8c16', fontWeight: 500 }}>{count} 条方案</span>
-            <div style={{ fontSize: 11, color: '#999' }}>
+          <div className={styles.cellStack}>
+            <span className={styles.countTransfer}>{count} 条方案</span>
+            <span className={styles.cellDates}>
               经 {best.segments.slice(0, -1).map(s => s.destination).join('、')} · {Math.floor(best.totalDuration / 60)}h{best.totalDuration % 60}m
-            </div>
+            </span>
           </div>
-        ) : <span style={{ color: '#bbb' }}>—</span>;
+        ) : <span className={styles.emptyDash}>—</span>;
       },
     },
     {
       title: '返程',
-      width: 140,
+      width: 160,
       sorter: (a, b) => {
         const ca = a.kind === 'direct' ? (a.dest.returnFlightCount ?? 0) : (a.kind === 'transfer-rt' ? a.item.returnCount : 0);
         const cb = b.kind === 'direct' ? (b.dest.returnFlightCount ?? 0) : (b.kind === 'transfer-rt' ? b.item.returnCount : 0);
@@ -591,64 +564,66 @@ function DestinationQuery() {
       render: (_, r) => {
         if (r.kind === 'direct') {
           return r.dest.hasReturn ? (
-            <div>
-              <span style={{ color: '#52c41a', fontWeight: 500 }}>{r.dest.returnFlightCount} 班</span>
-              <span style={{ color: '#999', fontSize: 12, marginLeft: 6 }}>{r.dest.returnAvailableDates?.length} 天</span>
-              <div style={{ fontSize: 11, color: '#bbb' }}>
-                {r.dest.returnAvailableDates?.[0]} ~ {r.dest.returnAvailableDates?.[r.dest.returnAvailableDates.length - 1]}
+            <div className={styles.cellStack}>
+              <div>
+                <span className={styles.countSuccess}>{r.dest.returnFlightCount} 班</span>
+                <span className={styles.cellMeta}>{r.dest.returnAvailableDates?.length} 天</span>
               </div>
+              <span className={styles.cellDates}>
+                {r.dest.returnAvailableDates?.[0]} ~ {r.dest.returnAvailableDates?.[r.dest.returnAvailableDates.length - 1]}
+              </span>
             </div>
-          ) : <span style={{ color: '#bfbfbf' }}>—</span>;
+          ) : <span className={styles.emptyDash}>—</span>;
         }
         if (r.kind === 'transfer-rt') {
           const routes = r.item.returnRoutes.filter(x => x.transferCount > 0);
           const best = routes[0];
           return best ? (
-            <div>
-              <span style={{ color: '#fa8c16', fontWeight: 500 }}>{r.item.returnCount} 条方案</span>
-              <div style={{ fontSize: 11, color: '#999' }}>
+            <div className={styles.cellStack}>
+              <span className={styles.countTransfer}>{r.item.returnCount} 条方案</span>
+              <span className={styles.cellDates}>
                 经 {best.segments.slice(0, -1).map(s => s.destination).join('、')} · {Math.floor(best.totalDuration / 60)}h{best.totalDuration % 60}m
-              </div>
+              </span>
             </div>
-          ) : <span style={{ color: '#bfbfbf' }}>—</span>;
+          ) : <span className={styles.emptyDash}>—</span>;
         }
-        return <span style={{ color: '#bfbfbf' }}>—</span>;
+        return <span className={styles.emptyDash}>—</span>;
       },
     },
     {
       title: '权益卡',
-      width: 110,
+      width: 120,
       render: (_, r) => {
-        if (r.kind !== 'direct') return <span style={{ color: '#bbb', fontSize: 12 }}>—</span>;
+        if (r.kind !== 'direct') return <span className={styles.emptyDash}>—</span>;
         return (
-          <Space size={2}>
+          <div className={styles.destTags}>
             {r.dest.cardTypes.map(type => (
-              <Tag key={type} color={type === '666权益卡航班' ? 'blue' : 'green'} style={{ margin: 0, fontSize: 11 }}>
+              <Tag key={type} color={type === '666权益卡航班' ? 'blue' : 'green'} style={{ margin: 0, fontSize: 12 }}>
                 {type.replace('权益卡航班', '')}
               </Tag>
             ))}
-          </Space>
+          </div>
         );
       },
     },
     {
       title: '操作',
-      width: 160,
+      width: 170,
       render: (_, r) => {
         const city = getCity(r);
         return (
-          <Space size={0}>
+          <div className={styles.tableActions}>
             {r.kind === 'direct' && (
               <Button type="link" size="small" onClick={() => handleShowDetail(r.dest)}>详情</Button>
             )}
             {(r.kind === 'transfer-rt' || r.kind === 'transfer-ow') && (
-              <Button type="link" size="small" style={{ color: '#fa8c16' }} icon={<NodeIndexOutlined />}
+              <Button type="link" size="small" className={styles.transferLink} icon={<NodeIndexOutlined />}
                 onClick={() => handleShowTransferRoutes(city)}>
                 方案
               </Button>
             )}
             <Button type="link" size="small" icon={<AimOutlined />} onClick={() => goToPlan(city)}>规划</Button>
-          </Space>
+          </div>
         );
       },
     },
@@ -658,27 +633,27 @@ function DestinationQuery() {
     {
       key: 'all',
       label: isMobile ? (
-        <span>全部 <Badge count={allRows.length} color="#999" showZero /></span>
+        <span>全部 <Badge count={allRows.length} color="#636366" showZero /></span>
       ) : (
-        <span>全部 <Badge count={allRows.length} color="#999" /></span>
+        <span>全部 <Badge count={allRows.length} color="#636366" /></span>
       ),
       data: allRows,
     },
     {
       key: 'return',
       label: isMobile ? (
-        <span>往返 <Badge count={returnCount} color="#52c41a" showZero /></span>
+        <span>往返 <Badge count={returnCount} color="#1d7a3a" showZero /></span>
       ) : (
-        <span>直飞往返 <Badge count={returnCount} color="#52c41a" /></span>
+        <span>直飞往返 <Badge count={returnCount} color="#1d7a3a" /></span>
       ),
       data: allRows.filter(r => r.kind === 'direct' && r.dest.hasReturn),
     },
     {
       key: 'oneway',
       label: isMobile ? (
-        <span>单程 <Badge count={oneWayCount} color="#aaa" showZero /></span>
+        <span>单程 <Badge count={oneWayCount} color="#6c6c70" showZero /></span>
       ) : (
-        <span>直飞单程 <Badge count={oneWayCount} color="#aaa" /></span>
+        <span>直飞单程 <Badge count={oneWayCount} color="#6c6c70" /></span>
       ),
       data: allRows.filter(r => r.kind === 'direct' && !r.dest.hasReturn),
     },
@@ -689,7 +664,7 @@ function DestinationQuery() {
           中转{' '}
           {discoverTransferLoading
             ? <Spin size="small" style={{ marginLeft: 2 }} />
-            : <Badge count={validTransferRoundTrip.length + validTransferOneWay.length} color="#fa8c16" showZero />
+            : <Badge count={validTransferRoundTrip.length + validTransferOneWay.length} color="#b25000" showZero />
           }
         </span>
       ) : (
@@ -697,7 +672,7 @@ function DestinationQuery() {
           中转可达{' '}
           {discoverTransferLoading
             ? <Spin size="small" style={{ marginLeft: 4 }} />
-            : <Badge count={validTransferRoundTrip.length + validTransferOneWay.length} color="#fa8c16" />
+            : <Badge count={validTransferRoundTrip.length + validTransferOneWay.length} color="#b25000" />
           }
         </span>
       ),
@@ -708,76 +683,32 @@ function DestinationQuery() {
   const [activeTab, setActiveTab] = useState('all');
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+    <div className={styles.page}>
+      <header className={styles.intro}>
+        <div>
+          <p className={styles.eyebrow}><CompassOutlined aria-hidden="true" /> 随心飞 · 目的地查询</p>
+          <h1 className={styles.title}>从{originLabel}出发，能飞去哪？</h1>
+          <p className={styles.subtitle}>选择出发地、日期范围和权益卡，查看直飞与中转可达的目的地。</p>
+        </div>
+        <span className={styles.introMeta}><InfoCircleOutlined aria-hidden="true" /> 公开班表快照 · 非实时余票</span>
+      </header>
+
       {/* 搜索表单 */}
-      <Card bodyStyle={isMobile ? { padding: '12px' } : undefined}>
+      <Card className={styles.searchCard}>
         <Form
           form={form}
-          layout={isMobile ? "vertical" : "inline"}
+          layout="vertical"
           onFinish={handleSearch}
           initialValues={{
             flightType: '2666权益卡航班',
             dateRange: [dayjs(), dayjs().add(30, 'day')],
           }}
         >
-          {isMobile ? (
-            <Row gutter={[8, 8]}>
-              <Col xs={24}>
-                <Form.Item name="origin" label="出发地" rules={[{ required: true, message: '请选择出发地' }]}>
-                  <Select
-                    placeholder="请选择出发地"
-                    style={{ width: '100%' }}
-                    showSearch
-                    filterOption={(input, option) =>
-                      (option?.value?.toString() || '').toLowerCase().includes(input.toLowerCase())
-                    }
-                  >
-                    {availableOrigins.map(city => (
-                      <Select.Option key={city} value={city}>{city}</Select.Option>
-                    ))}
-                  </Select>
-                </Form.Item>
-              </Col>
-
-              <Col xs={24}>
-                <Form.Item name="dateRange" label="日期范围" rules={[{ required: true, message: '请选择日期范围' }]}>
-                  <RangePicker
-                    style={{ width: '100%' }}
-                    getPopupContainer={(trigger) => trigger.parentElement || document.body}
-                    placement="bottomLeft"
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col xs={24}>
-                <Form.Item name="flightType" label="权益卡类型">
-                  <Select style={{ width: '100%' }}>
-                    <Select.Option value="666权益卡航班">666</Select.Option>
-                    <Select.Option value="2666权益卡航班">2666</Select.Option>
-                  </Select>
-                </Form.Item>
-              </Col>
-
-              <Col xs={24}>
-                <Form.Item label=" ">
-                  <Button
-                    type="primary"
-                    htmlType="submit"
-                    icon={<SearchOutlined />}
-                    loading={loading}
-                    block
-                  >
-                    查询
-                  </Button>
-                </Form.Item>
-              </Col>
-            </Row>
-          ) : (
-            <>
+          <Row gutter={[12, 12]} align="bottom">
+            <Col xs={24} sm={12} md={6}>
               <Form.Item name="origin" label="出发地" rules={[{ required: true, message: '请选择出发地' }]}>
                 <Select
                   placeholder="请选择出发地"
-                  style={{ width: 180 }}
                   showSearch
                   filterOption={(input, option) =>
                     (option?.value?.toString() || '').toLowerCase().includes(input.toLowerCase())
@@ -788,112 +719,128 @@ function DestinationQuery() {
                   ))}
                 </Select>
               </Form.Item>
-
+            </Col>
+            <Col xs={24} sm={24} md={10}>
               <Form.Item name="dateRange" label="日期范围" rules={[{ required: true, message: '请选择日期范围' }]}>
-                <RangePicker />
+                <RangePicker
+                  getPopupContainer={(trigger) => trigger.parentElement || document.body}
+                  placement="bottomLeft"
+                />
               </Form.Item>
-
+            </Col>
+            <Col xs={24} sm={12} md={4}>
               <Form.Item name="flightType" label="权益卡类型">
-                <Select style={{ width: 80 }}>
+                <Select>
                   <Select.Option value="666权益卡航班">666</Select.Option>
                   <Select.Option value="2666权益卡航班">2666</Select.Option>
                 </Select>
               </Form.Item>
-
-              <Form.Item>
+            </Col>
+            <Col xs={24} sm={12} md={4}>
+              <Form.Item label={isMobile ? undefined : ' '} colon={false}>
                 <Button
                   type="primary"
                   htmlType="submit"
                   icon={<SearchOutlined />}
                   loading={loading}
+                  block
+                  className={styles.searchButton}
                 >
                   查询
                 </Button>
               </Form.Item>
-            </>
-          )}
+            </Col>
+          </Row>
         </Form>
       </Card>
 
-      {destinations.length > 0 && (
-        <Card
-          bodyStyle={{ padding: 0 }}
-          headStyle={isMobile ? { padding: '12px 16px' } : undefined}
-          title={
-            <Row gutter={isMobile ? [8, 8] : [16, 16]} align="middle">
-              <Col xs={12} sm={8} md={6}>
-                {enrichingReturn ? (
-                  <div>
-                    <div style={{ color: 'rgba(0,0,0,0.45)', fontSize: 14, marginBottom: 4 }}>直飞往返</div>
-                    <Space size={6}>
-                      <Spin size="small" />
-                      <span style={{ color: '#52c41a', fontSize: isMobile ? 12 : 14 }}>统计中…</span>
-                    </Space>
-                  </div>
-                ) : (
-                  <Statistic title="直飞往返" value={returnCount} suffix="个"
-                    valueStyle={{ color: '#52c41a', fontSize: isMobile ? 16 : 22 }} prefix={<SwapOutlined />} />
-                )}
-              </Col>
-              <Col xs={12} sm={8} md={6}>
-                <Statistic title="直飞单程" value={oneWayCount} suffix="个"
-                  valueStyle={{ color: '#8c8c8c', fontSize: isMobile ? 16 : 22 }} prefix={<ArrowRightOutlined />} />
-              </Col>
-              <Col xs={12} sm={8} md={6}>
-                <Statistic title="直飞合计" value={destinations.length} suffix="个"
-                  valueStyle={{ fontSize: isMobile ? 16 : 22 }} />
-              </Col>
-              <Col xs={12} sm={8} md={6}>
-                {discoverTransferLoading
-                  ? <Space><NodeIndexOutlined style={{ color: '#fa8c16' }} /><span style={{ color: '#fa8c16', fontSize: isMobile ? 12 : 14 }}>中转搜索中...</span><Spin size="small" /></Space>
-                  : transferDiscovered && (
-                    <Statistic title="中转可达" value={validTransferRoundTrip.length + validTransferOneWay.length} suffix="个"
-                      valueStyle={{ color: '#fa8c16', fontSize: isMobile ? 16 : 22 }} prefix={<NodeIndexOutlined />} />
-                  )
-                }
-              </Col>
-              {!isMobile && (
-                <Col xs={24} sm={24} md={24} style={{ textAlign: 'right' }}>
-                  <Button type="link" icon={<AimOutlined />} onClick={goToExplore}>行程规划</Button>
-                </Col>
+      {loading && destinations.length === 0 && (
+        <Card className={styles.stateCard}>
+          <CuteLoader text="正在获取航班数据..." />
+        </Card>
+      )}
+
+      {!loading && hasSearched && allRows.length === 0 && (
+        <Card className={styles.stateCard}>
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={discoverTransferLoading ? '正在搜索中转方案…' : '当前条件下暂无可用目的地'}
+          />
+          {!discoverTransferLoading && (
+            <p className={styles.stateHint}>试试扩大日期范围，或切换权益卡类型后再查询。</p>
+          )}
+        </Card>
+      )}
+
+      {allRows.length > 0 && (
+        <Card className={styles.resultsCard}>
+          <div className={styles.summary}>
+            <div className={styles.stat}>
+              <span className={styles.statLabel}><SwapOutlined aria-hidden="true" /> 直飞往返</span>
+              {enrichingReturn ? (
+                <span className={styles.statPending}><Spin size="small" /> 统计中…</span>
+              ) : (
+                <span className={`${styles.statValue} ${styles.statGreen}`}>{returnCount}<small>个</small></span>
               )}
-            </Row>
-          }
-        >
-          {snapshotAge !== null && (
-            <div style={{ padding: '8px 16px 0' }}>
-              <Alert
-                type="warning"
-                showIcon
-                message={`显示 ${formatAge(snapshotAge)}的航班快照（非实时余票）`}
-              />
+            </div>
+            <div className={styles.stat}>
+              <span className={styles.statLabel}><ArrowRightOutlined aria-hidden="true" /> 直飞单程</span>
+              <span className={`${styles.statValue} ${styles.statMuted}`}>{oneWayCount}<small>个</small></span>
+            </div>
+            <div className={styles.stat}>
+              <span className={styles.statLabel}>直飞合计</span>
+              <span className={styles.statValue}>{destinations.length}<small>个</small></span>
+            </div>
+            <div className={styles.stat}>
+              <span className={styles.statLabel}><NodeIndexOutlined aria-hidden="true" /> 中转可达</span>
+              {discoverTransferLoading ? (
+                <span className={styles.statPending}><Spin size="small" /> 搜索中…</span>
+              ) : transferDiscovered ? (
+                <span className={`${styles.statValue} ${styles.statOrange}`}>
+                  {validTransferRoundTrip.length + validTransferOneWay.length}<small>个</small>
+                </span>
+              ) : (
+                <span className={styles.statHintPending}>待查询</span>
+              )}
+            </div>
+            <div className={styles.summaryAction}>
+              <Button icon={<AimOutlined />} onClick={goToExplore}>行程规划</Button>
+            </div>
+          </div>
+
+          {(snapshotAge !== null || enrichingReturn) && (
+            <div className={styles.alerts}>
+              {snapshotAge !== null && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`显示 ${formatAge(snapshotAge)}的航班快照（非实时余票）`}
+                />
+              )}
+              {enrichingReturn && (
+                <Alert
+                  type="info"
+                  showIcon
+                  message="正在补充返程信息：往返标记和返程班次稍后更新，可先看去程结果"
+                />
+              )}
             </div>
           )}
-          {enrichingReturn && (
-            <div style={{ padding: '8px 16px 0' }}>
-              <Alert
-                type="info"
-                showIcon
-                message="正在补充返程信息：往返标记和返程班次稍后更新，可先看去程结果"
-              />
-            </div>
-          )}
+
           <Tabs
+            className={styles.resultsTabs}
             activeKey={activeTab}
             onChange={setActiveTab}
             size="small"
-            tabBarGutter={isMobile ? 12 : undefined}
-            style={{ padding: isMobile ? '0 8px' : '0 16px' }}
+            tabBarGutter={isMobile ? 12 : 24}
             items={tabItems.map(t => ({
               key: t.key,
               label: t.label,
               children: isMobile ? (
                 // 移动端：卡片视图
-                <div style={{ padding: '12px 0' }}>
+                <div className={styles.mobileList}>
                   {loading && t.data.length === 0 ? (
-                    <div style={{ padding: '40px 0' }}>
-                      <CuteLoader text="正在获取航班数据..." />
-                    </div>
+                    <CuteLoader text="正在获取航班数据..." />
                   ) : t.data.length > 0 ? (
                     t.data.map(row => (
                       <DestinationCard
@@ -905,22 +852,22 @@ function DestinationQuery() {
                       />
                     ))
                   ) : (
-                    <div style={{ textAlign: 'center', padding: '40px 0', color: '#999' }}>
-                      暂无数据
-                    </div>
+                    <div className={styles.emptyTab}>暂无数据</div>
                   )}
                 </div>
               ) : (
                 // 桌面端：表格视图
-                <Table<UnifiedRow>
-                  columns={unifiedColumns}
-                  dataSource={t.data}
-                  rowKey={r => getCity(r)}
-                  size="small"
-                  pagination={{ pageSize: 20, showSizeChanger: true, showTotal: total => `共 ${total} 个目的地` }}
-                  loading={{ spinning: loading, indicator: <CuteLoader size={56} /> }}
-                  scroll={{ x: 1000 }}
-                />
+                <div className={styles.tableWrap}>
+                  <Table<UnifiedRow>
+                    columns={unifiedColumns}
+                    dataSource={t.data}
+                    rowKey={r => getCity(r)}
+                    size="small"
+                    pagination={{ pageSize: 20, showSizeChanger: true, showTotal: total => `共 ${total} 个目的地` }}
+                    loading={{ spinning: loading, indicator: <CuteLoader size={56} /> }}
+                    scroll={{ x: 1000 }}
+                  />
+                </div>
               ),
             }))}
           />
@@ -935,36 +882,34 @@ function DestinationQuery() {
         const origin = form.getFieldValue('origin');
 
         const renderRoute = (route: RouteResult, label: string, color: string) => (
-          <div style={{ border: `1px solid ${color === 'orange' ? '#ffd591' : '#91d5ff'}`, borderRadius: 8, padding: '12px 16px', background: color === 'orange' ? '#fff7e6' : '#e6f7ff', marginBottom: 8 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <Space>
-                <Tag color={color}>{label}</Tag>
-                <Space size={4}>
-                  <ClockCircleOutlined style={{ color: '#999', fontSize: 12 }} />
-                  <span style={{ fontSize: 12, color: '#666' }}>
-                    总耗时 {Math.floor(route.totalDuration / 60)}h{route.totalDuration % 60}m
-                  </span>
-                </Space>
-                <Tag color="orange">{route.transferCount} 次中转</Tag>
-              </Space>
-              <span style={{ fontSize: 12, color: '#999' }}>评分 {route.score.toFixed(1)}</span>
+          <div className={`${styles.routeCard} ${color === 'orange' ? styles.routeCardOrange : styles.routeCardBlue}`}>
+            <div className={styles.routeHead}>
+              <div className={styles.routeMeta}>
+                <Tag color={color} style={{ margin: 0 }}>{label}</Tag>
+                <span className={styles.routeDuration}>
+                  <ClockCircleOutlined aria-hidden="true" />
+                  总耗时 {Math.floor(route.totalDuration / 60)}h{route.totalDuration % 60}m
+                </span>
+                <Tag color="orange" style={{ margin: 0 }}>{route.transferCount} 次中转</Tag>
+              </div>
+              <span className={styles.routeScore}>评分 {route.score.toFixed(1)}</span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+            <div className={styles.routeSegments}>
               {route.segments.map((seg, si) => (
                 <Fragment key={si}>
-                  <div style={{ background: '#fff', border: '1px solid #e8e8e8', borderRadius: 6, padding: '6px 10px', fontSize: 12, minWidth: 160 }}>
-                    <div style={{ fontWeight: 600, marginBottom: 2 }}>{seg.origin} → {seg.destination}</div>
-                    <div style={{ color: '#666' }}>
+                  <div className={styles.segment}>
+                    <div className={styles.segmentRoute}>{seg.origin} → {seg.destination}</div>
+                    <div className={styles.segmentTimes}>
                       {seg.flightNo}&nbsp;
                       {new Date(seg.departureTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
                       {' → '}
                       {new Date(seg.arrivalTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
                     </div>
-                    <div style={{ color: '#999', fontSize: 11 }}>飞行 {Math.floor(seg.duration / 60)}h{seg.duration % 60}m</div>
+                    <div className={styles.segmentDuration}>飞行 {Math.floor(seg.duration / 60)}h{seg.duration % 60}m</div>
                   </div>
                   {si < route.layovers.length && (
-                    <div style={{ textAlign: 'center', fontSize: 11, color: '#fa8c16', padding: '0 4px' }}>
-                      <div>⏱</div>
+                    <div className={styles.layover}>
+                      <div aria-hidden="true">⏱</div>
                       <div>{route.layovers[si].city}</div>
                       <div>停 {Math.floor(route.layovers[si].duration / 60)}h{route.layovers[si].duration % 60}m</div>
                     </div>
@@ -978,13 +923,13 @@ function DestinationQuery() {
         return (
           <Modal
             title={
-              <Space>
-                <NodeIndexOutlined style={{ color: '#fa8c16' }} />
+              <span className={styles.modalTitle}>
+                <NodeIndexOutlined className={styles.modalTitleIcon} aria-hidden="true" />
                 <span>中转方案：</span>
                 <span>{origin}</span>
-                <SwapOutlined style={{ color: '#fa8c16' }} />
+                <SwapOutlined className={styles.modalTitleIcon} aria-hidden="true" />
                 <span>{city}</span>
-              </Space>
+              </span>
             }
             open={!!city}
             onCancel={() => setTransferModalCity(null)}
@@ -1001,26 +946,26 @@ function DestinationQuery() {
             }
           >
             {roundTripItem ? (
-              <Space direction="vertical" style={{ width: '100%' }} size={0}>
-                <div style={{ color: '#fa8c16', fontWeight: 600, marginBottom: 8 }}>
+              <div>
+                <h3 className={styles.routeSectionTitle}>
                   去程（共 {roundTripItem.outboundCount} 条，展示 Top {roundTripItem.outboundRoutes.length}）
-                </div>
+                </h3>
                 {roundTripItem.outboundRoutes.filter(r => r.transferCount > 0).map((r, i) => renderRoute(r, `去程 #${i + 1}`, 'orange'))}
-                <div style={{ color: '#fa8c16', fontWeight: 600, margin: '16px 0 8px' }}>
+                <h3 className={styles.routeSectionTitleMuted}>
                   返程（共 {roundTripItem.returnCount} 条，展示 Top {roundTripItem.returnRoutes.length}）
-                </div>
+                </h3>
                 {roundTripItem.returnRoutes.filter(r => r.transferCount > 0).map((r, i) => renderRoute(r, `返程 #${i + 1}`, 'orange'))}
-              </Space>
+              </div>
             ) : oneWayItem ? (
-              <Space direction="vertical" style={{ width: '100%' }} size={0}>
-                <div style={{ color: '#8c8c8c', fontWeight: 600, marginBottom: 8 }}>
+              <div>
+                <h3 className={styles.routeSectionTitleMuted}>
                   去程（共 {oneWayItem.routeCount} 条，展示 Top {oneWayItem.routes.length}）
-                </div>
+                </h3>
                 {oneWayItem.routes.filter(r => r.transferCount > 0).map((r, i) => renderRoute(r, `去程 #${i + 1}`, 'blue'))}
-                <div style={{ color: '#bfbfbf', fontSize: 13, marginTop: 12 }}>无返程方案</div>
-              </Space>
+                <p className={styles.stateHint} style={{ marginTop: 12 }}>无返程方案</p>
+              </div>
             ) : (
-              <div style={{ textAlign: 'center', padding: 40, color: '#bfbfbf' }}>无中转方案数据</div>
+              <div className={styles.emptyNote}>无中转方案数据</div>
             )}
           </Modal>
         );
@@ -1029,15 +974,15 @@ function DestinationQuery() {
       {/* 往返航班详情 Modal */}
       <Modal
         title={
-          <Space>
+          <span className={styles.modalTitle}>
             <span>{form.getFieldValue('origin')}</span>
-            <SwapOutlined style={{ color: '#52c41a' }} />
+            <SwapOutlined className={styles.modalTitleIconGreen} aria-hidden="true" />
             <span>{selectedDestination?.destination}</span>
             {selectedDestination?.hasReturn
-              ? <Tag color="success">可往返</Tag>
-              : <Tag color="default">仅单程</Tag>
+              ? <Tag color="success" style={{ margin: 0 }}>可往返</Tag>
+              : <Tag color="default" style={{ margin: 0 }}>仅单程</Tag>
             }
-          </Space>
+          </span>
         }
         open={isModalVisible}
         onCancel={() => setIsModalVisible(false)}
@@ -1045,11 +990,11 @@ function DestinationQuery() {
         style={{ top: screens.md ? undefined : 20 }}
         footer={null}
       >
-        <Space direction="vertical" size="large" style={{ width: '100%' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
           <div>
-            <div style={{ fontWeight: 600, marginBottom: 10, color: '#1677ff' }}>
-              ✈ 去程：{form.getFieldValue('origin')} → {selectedDestination?.destination}
-              <span style={{ fontWeight: 400, color: '#999', marginLeft: 8, fontSize: 13 }}>
+            <div className={`${styles.detailSectionTitle} ${styles.detailSectionTitleOutbound}`}>
+              <span>✈ 去程：{form.getFieldValue('origin')} → {selectedDestination?.destination}</span>
+              <span className={styles.detailCount}>
                 共 {roundTripFlights?.outboundFlights?.length || 0} 班
               </span>
             </div>
@@ -1065,9 +1010,9 @@ function DestinationQuery() {
           </div>
 
           <div>
-            <div style={{ fontWeight: 600, marginBottom: 10, color: '#52c41a' }}>
-              ↩ 返程：{selectedDestination?.destination} → {form.getFieldValue('origin')}
-              <span style={{ fontWeight: 400, color: '#999', marginLeft: 8, fontSize: 13 }}>
+            <div className={`${styles.detailSectionTitle} ${styles.detailSectionTitleReturn}`}>
+              <span>↩ 返程：{selectedDestination?.destination} → {form.getFieldValue('origin')}</span>
+              <span className={styles.detailCount}>
                 共 {roundTripFlights?.returnFlights?.length || 0} 班
               </span>
             </div>
@@ -1082,14 +1027,12 @@ function DestinationQuery() {
                 pagination={{ pageSize: 5, showSizeChanger: false, showTotal: total => `共 ${total} 班` }}
               />
             ) : (
-              <div style={{ textAlign: 'center', padding: '32px', color: '#bfbfbf', background: '#fafafa', borderRadius: 6 }}>
-                暂无返程航班
-              </div>
+              <div className={styles.emptyNote}>暂无返程航班</div>
             )}
           </div>
-        </Space>
+        </div>
       </Modal>
-    </Space>
+    </div>
   );
 }
 

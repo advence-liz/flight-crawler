@@ -5,7 +5,9 @@ import type { Plugin } from 'vite';
 
 const repo = 'advence-liz/flight-crawler';
 const maxSize = 128 * 1024; // Only a few public destination result sets, not the database.
-const maxInlineCss = 8 * 1024;
+// The entry stylesheet holds the design tokens, app shell and landing styles; it
+// compresses to a few KB and must stay inline so the preview paints before assets.
+const maxInlineCss = 32 * 1024;
 const isoDay = /^\d{4}-\d{2}-\d{2}$/;
 
 async function loadPublishedPreview() {

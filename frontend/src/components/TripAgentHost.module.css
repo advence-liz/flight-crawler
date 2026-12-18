@@ -18,14 +18,14 @@
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  border: 1px solid #d3dfeb;
-  border-radius: 12px;
-  background: white;
-  box-shadow: 0 8px 32px #122b4626;
+  border: 1px solid #d9dee7;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 12px 36px rgba(12, 34, 57, 0.18);
 }
 .window[hidden] { display: none; }
-.heading { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid #d3dfeb; }
-.heading strong { display: inline-flex; align-items: center; gap: 8px; color: #122b46; font-size: 14px; }
+.heading { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid #e5e5ea; }
+.heading strong { display: inline-flex; align-items: center; gap: 8px; color: #0c2239; font-size: 14px; }
 .heading > div { display: flex; gap: 4px; }
 .body { flex: 1; min-height: 0; overflow: hidden; }
 .loading { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 24px; }

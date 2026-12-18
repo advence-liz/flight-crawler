@@ -108,7 +108,7 @@ export default function CronManagement() {
           <Tooltip title={next}>
             <span style={{ fontSize: 12 }}>{dayjs(next).format('MM-DD HH:mm:ss')}</span>
           </Tooltip>
-        ) : <span style={{ color: '#bbb' }}>—</span>,
+        ) : <span style={{ color: 'var(--label-2)' }}>—</span>,
     },
     {
       title: '操作',

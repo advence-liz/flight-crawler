@@ -83,13 +83,13 @@ function Layout() {
   return (
     <AntLayout style={{ minHeight: '100vh', ...(currentPath === '/trip-agent' ? { height: '100dvh' } : {}) }}>
       <PageviewTracker />
-      <Header style={{ display: 'flex', alignItems: 'center', padding: isMobile ? '0 16px' : '0 50px' }}>
-        <Link to="/guide" aria-label="随心飞分析工具：使用指南" style={{
-          display: 'flex', alignItems: 'center', gap: isMobile ? 16 : 8, color: 'white',
-          fontSize: isMobile ? '16px' : '20px', marginRight: isMobile ? 'auto' : '50px',
-          whiteSpace: 'nowrap', lineHeight: 1.4,
-        }}>
-          <img src="/logo.svg" alt="" style={{ width: isMobile ? 28 : 36, height: isMobile ? 28 : 36 }} />
+      <button type="button" className={styles.skipLink}
+        onClick={() => document.getElementById('main-content')?.focus()}>
+        跳到主要内容
+      </button>
+      <Header className={styles.header}>
+        <Link to="/guide" aria-label="随心飞分析工具：使用指南" className={styles.brand}>
+          <img src="/logo.svg" alt="" className={styles.logo} />
           <span className={styles.fullBrand}>随心飞分析工具</span>
           <span className={styles.shortBrand}>随心飞</span>
         </Link>
@@ -98,7 +98,7 @@ function Layout() {
             {headerFriendLinks}
             {accountEntry}
             <Button type="text" icon={<MenuOutlined />} aria-label="打开导航菜单"
-              onClick={() => setDrawerVisible(true)} style={{ color: 'white' }} />
+              onClick={() => setDrawerVisible(true)} className={styles.menuButton} />
             <Drawer title="导航菜单" placement="right" onClose={() => setDrawerVisible(false)} open={drawerVisible}>
               <Menu mode="inline" selectedKeys={[currentPath]} items={menuItems}
                 onClick={({ key }) => { navigate(key); setDrawerVisible(false); }} />
@@ -107,15 +107,17 @@ function Layout() {
         ) : (
           <>
             <Menu theme="dark" mode="horizontal" selectedKeys={[currentPath]} items={menuItems}
-              onClick={({ key }) => navigate(key)} style={{ flex: 1, minWidth: 0 }} />
+              onClick={({ key }) => navigate(key)} className={styles.menu} />
             {headerFriendLinks}
             {accountEntry}
           </>
         )}
       </Header>
-      <Content className={currentPath === '/trip-agent' ? styles.workbenchContent : undefined}
-        style={{ padding: isMobile ? '16px' : '24px', background: '#f0f2f5' }}>
-        <Outlet context={{ accountSession, tripAgentEnabled }} />
+      <Content className={currentPath === '/trip-agent' ? `${styles.content} ${styles.workbenchContent}` : styles.content}
+        id="main-content" tabIndex={-1}>
+        {currentPath === '/trip-agent'
+          ? <Outlet context={{ accountSession, tripAgentEnabled }} />
+          : <div className={styles.pageShell}><Outlet context={{ accountSession, tripAgentEnabled }} /></div>}
         <div ref={setAssistantContainer} className={styles.assistantPage} hidden={currentPath !== '/trip-agent' || !signedIn} />
       </Content>
       <Footer className={styles.friendLinks}>

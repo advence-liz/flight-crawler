@@ -24,7 +24,7 @@ import {
   Radio,
   Grid,
 } from 'antd';
-import { SearchOutlined, SwapOutlined, ArrowRightOutlined, NodeIndexOutlined } from '@ant-design/icons';
+import { SearchOutlined, SwapOutlined, ArrowRightOutlined, NodeIndexOutlined, GlobalOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { queryDestinations, getAvailableCities, DestinationResult, discoverTransferDestinations, TransferRoundTripDest, TransferOneWayDest } from '@/api/flight';
 import { getDefaultOrigin, setOriginCookie, getDefaultDateRange } from '@/utils/cookie';
@@ -519,6 +519,11 @@ function FlightMap() {
 
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
+      <header className="pageIntro" style={{ marginBottom: 0 }}>
+        <p className="pageEyebrow"><GlobalOutlined aria-hidden="true" /> 随心飞 · 航线地图</p>
+        <h1 className="pageTitle">从地图看，能从这里飞去哪</h1>
+        <p className="pageSubtitle">选择出发地、日期范围和权益卡，查看直飞、往返与中转可达城市，点选节点可直接规划路线。</p>
+      </header>
       <Card>
         <Form
           form={form}
@@ -676,11 +681,11 @@ function FlightMap() {
               notMerge={true}
             />
           ) : (
-            <div style={{ height: isMobile ? Math.round(window.innerHeight * 0.62) : 660, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0f172a', color: '#475569' }}>
+            <div style={{ height: isMobile ? Math.round(window.innerHeight * 0.62) : 660, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0f172a', color: '#94a3b8' }}>
               暂无数据
             </div>
           )}
-          <div style={{ padding: '8px 16px', background: '#0f172a', color: '#475569', fontSize: isMobile ? 11 : 12, borderTop: '1px solid #1e293b' }}>
+          <div style={{ padding: '8px 16px', background: '#0f172a', color: '#94a3b8', fontSize: isMobile ? 11 : 12, borderTop: '1px solid #1e293b' }}>
             {isMobile ? (
               <span>提示：单指平移 · 双指缩放 · 轻点选中，再点取消</span>
             ) : (
