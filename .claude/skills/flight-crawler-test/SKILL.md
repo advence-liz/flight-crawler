@@ -4,7 +4,7 @@ description: 随心飞单测、浏览器回归、干净环境验收与测试故�
 ---
 # 先隔离，再按证据报告回归
 
-1. 从仓库根执行 `npm run doctor`。缺依赖先 `npm run bootstrap`；不要让测试读取个人 dotenv、生产连接或真实账号。
+1. 从仓库根执行 `npm run doctor`。缺依赖先 `npm run bootstrap`；需要无头轻量浏览器时设置 `FLIGHT_TEST_BROWSER=headless-shell` 后同样运行 bootstrap/doctor/回归（默认完整 Chrome，`PUPPETEER_EXECUTABLE_PATH` 优先，详见[快速开始](../../../docs/QUICK_START.md)）。不要让测试读取个人 dotenv、生产连接或真实账号。
 2. 日常改动先用 `npm run test:local` 或 `npm run test:affected -- --unit-only` 缩小反馈范围；交付前仍运行完整入口。无 Chrome 或 PostgreSQL 时 `test:local` 只跑契约与后端非浏览器/非 PostgreSQL 单测，并明确标注未运行的浏览器、数据库与启动 smoke，不能当作完整通过；`test:affected -- --unit-only` 仍可能按改动选中需要 Chrome 或 PostgreSQL 的后端 spec。脚本断言、启动和回归命令如下：
 
 ```bash

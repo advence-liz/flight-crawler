@@ -27,6 +27,17 @@ npm run dev
 
 若已有可执行 Chrome/Chromium，可在上述 bootstrap、doctor、测试进程中设置绝对路径 `PUPPETEER_EXECUTABLE_PATH`（该变量也可指向经 `npm run doctor` 验证能启动的 `chrome-headless-shell`）；不设置时 bootstrap 按 Puppeteer lockfile 对应版本下载到 `.local/browsers`，供隔离测试使用，不用于日常浏览或真实账号登录。较旧 macOS 可能因系统库缺少新版 Chrome 所需符号而启动失败（例如 dyld 找不到 VideoToolbox 符号）；此时不要跳过浏览器 suite，改用本机兼容的 Chrome/Chromium 或 `chrome-headless-shell`，并先用 `npm run doctor` 验证启动，再运行完整回归。
 
+研发和回归可选择轻量的 `chrome-headless-shell`（仍使用现有 `PUPPETEER_EXECUTABLE_PATH` 与 `npm run doctor` 验证，不改变生产爬取配置）：
+
+```bash
+export FLIGHT_TEST_BROWSER=headless-shell
+npm run bootstrap
+npm run doctor
+npm test
+```
+
+未设置时默认仍为完整 Chrome；`PUPPETEER_EXECUTABLE_PATH` 优先级最高。取消环境变量即可切回完整 Chrome；headless shell 仅用于无头开发/回归，不支持有头调试或真实账号登录场景。
+
 默认页面 `http://127.0.0.1:8899`，后端 `http://127.0.0.1:3000`。Ctrl+C 会清理本次前后端进程。日志与数据库副本在 `.local/dev/`；首次使用复制仓库航班快照，之后保留本地修改。需要不同端口：
 
 ```bash
@@ -90,7 +101,7 @@ CI 的 `isolated` job 包含此项；干净容器入口不安装 Agent CLI。跨
 | 现象 | 处理 |
 |---|---|
 | 版本拒绝 | 按 `.nvmrc` 切 Node，核对 npm engines；不关闭 engine-strict |
-| 浏览器下载或启动失败 | 检查网络/系统库；用 `PUPPETEER_EXECUTABLE_PATH` 指定本机兼容 Chrome/Chromium 或已验证的 `chrome-headless-shell`，或走干净容器；`npm run doctor` 验证启动，不因此跳过浏览器 suite |
+| 浏览器下载或启动失败 | 检查网络/系统库；用 `FLIGHT_TEST_BROWSER=headless-shell` 或 `PUPPETEER_EXECUTABLE_PATH` 指定本机兼容 Chrome/Chromium 或已验证的 `chrome-headless-shell`，或走干净容器；`npm run doctor` 验证启动，不因此跳过浏览器 suite |
 | Docker 连接失败 | 启动本地 Docker，确认 Unix-socket context；不要接远端共享引擎 |
 | 端口占用 | 改用另一对端口；不要杀死来源不明的进程 |
 | 本地页面无航班 | 核对快照日期；旧快照不是程序启动失败。按 [数据技能](../.claude/skills/flight-crawler-data/SKILL.md) 授权更新，不自动爬取 |

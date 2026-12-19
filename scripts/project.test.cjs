@@ -2,9 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { resolve, relative, matchesGlob } = require('node:path');
+const { resolve, relative, matchesGlob, sep } = require('node:path');
 const { createServer } = require('node:net');
-const { assertRuntime, safeEnv, parsePorts, checkKnowledge, parseInstruction, databaseReady } = require('./project.cjs');
+const { assertRuntime, safeEnv, parsePorts, checkKnowledge, parseInstruction, databaseReady, browserConfig, browserPath } = require('./project.cjs');
 const root = resolve(__dirname, '..');
 
 test('business CLI entry and its safety contracts are registered', () => {
@@ -98,6 +98,26 @@ test('the optional crawler uses the managed browser cache only when it exists', 
       ? { existsSync: file => { assert.equal(file, resolve(root, '.local/browsers')); return available; } } : require(name) });
     assert.equal(module.exports.cacheDirectory, available ? resolve(root, '.local/browsers') : undefined);
   }
+});
+
+test('headless shell is an explicit dev/regression opt-in without changing the default browser', () => {
+  const defaults = browserConfig({});
+  assert.equal(defaults.kind, 'chrome');
+  assert.equal(defaults.install, true);
+  assert(defaults.executablePath.includes(`${sep}chrome${sep}`));
+  const shell = browserConfig({ FLIGHT_TEST_BROWSER: 'headless-shell' });
+  assert.equal(shell.kind, 'headless-shell');
+  assert.equal(shell.install, true);
+  assert(shell.executablePath.includes(`${sep}chrome-headless-shell${sep}`));
+  assert.equal(shell.buildId, defaults.buildId);
+  const override = browserConfig({ FLIGHT_TEST_BROWSER: 'headless-shell', PUPPETEER_EXECUTABLE_PATH: '/custom/browser' });
+  assert.equal(override.install, false);
+  assert.equal(override.executablePath, '/custom/browser');
+  assert.throws(() => browserPath({ FLIGHT_TEST_BROWSER: 'firefox' }), /chrome or headless-shell/);
+  assert.throws(() => browserPath({ PUPPETEER_EXECUTABLE_PATH: 'relative/browser' }), /must be absolute/);
+  const source = readFileSync(resolve(__dirname, 'project.cjs'), 'utf8');
+  assert(source.includes("'FLIGHT_TEST_BROWSER', 'PUPPETEER_EXECUTABLE_PATH'"));
+  assert(source.includes('await install({ cacheDir: browser.cacheDir, browser: browser.browser, buildId: browser.buildId })'));
 });
 
 test('clean-room PostgreSQL encoding is explicit rather than inherited from its locale', () => {

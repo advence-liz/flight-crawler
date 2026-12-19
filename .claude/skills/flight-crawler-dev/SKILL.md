@@ -5,7 +5,7 @@ description: 随心飞新机迁移、安装启动、开发改动与模块定位�
 # 从仓库内命令开始开发
 
 1. 在仓库根读 [快速开始](../../../docs/QUICK_START.md)，核对 `.nvmrc` 与 package engines；用独立 worktree 保存代码修改。已有未提交工作先按任务隔离，别覆盖或裸用 stash pop。
-2. 运行下面的安装与体检。bootstrap 使用 lockfile 安装前后端，不需要全局 Nest、Vite、PostgreSQL 或个人 skill；浏览器缓存只在 `.local/`。Linux 系统库准备见快速开始。
+2. 运行下面的安装与体检。bootstrap 使用 lockfile 安装前后端，不需要全局 Nest、Vite、PostgreSQL 或个人 skill；浏览器缓存只在 `.local/`。Linux 系统库准备见快速开始；研发/回归可用 `FLIGHT_TEST_BROWSER=headless-shell` 选择同版本轻量无头浏览器，默认仍为完整 Chrome。
 
 ```bash
 npm run bootstrap
