@@ -324,3 +324,185 @@ describe('recovery CLI contract without a dist build or source access', () => {
     expect(() => parseArgs(['flights.db', 'extra'])).toThrow();
   });
 });
+
+describe('12-18 donor evidence compatibility and bounded repair', () => {
+  let db: DataSource;
+  let directory: string;
+  let service: FlightService;
+  const dates = Array.from({ length: 30 }, (_, i) => new Date(Date.now() + 8 * 3600000 + (i + 2) * 86400000).toISOString().slice(0, 10));
+  const origins = Array.from({ length: 118 }, (_, i) => `机场${String(i).padStart(3, '0')}`);
+  const failedPairs = [
+    [origins[0], dates[0]],
+    [origins[1], dates[1]],
+    [origins[2], dates[2]],
+  ];
+  const isFailed = (origin: string, date: string) => failedPairs.some(([o, d]) => o === origin && d === date);
+  const successPairs = new Set([`${origins[3]}@${dates[0]}`, `${origins[4]}@${dates[2]}`]);
+  const isSuccess = (origin: string, date: string) => successPairs.has(`${origin}@${date}`);
+  const makeFlight = (origin: string, date: string, crawledAt = new Date()) => ({
+    origin, destination: origin === origins[5] ? origins[6] : origins[5], flightNo: 'HU1001',
+    departureTime: new Date(`${date}T21:40:00Z`), arrivalTime: new Date(`${date}T23:40:00Z`), crawledAt,
+    cardType: '2666权益卡航班',
+  });
+  beforeEach(async () => {
+    directory = mkdtempSync(join(tmpdir(), 'crawler-recovery-12-18-'));
+    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    await db.getRepository(Airport).save(origins.map(name => ({ name, city: name, enableCrawl: true })));
+    service = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
+    const logs = db.getRepository(CrawlerLog);
+    const start = new Date(Date.now() - 60000), end = new Date(Date.now() - 30000);
+    const childResults = dates.map(date => ({
+      date, airports: origins,
+      originResults: origins.map((origin): OriginResult => isFailed(origin, date)
+        ? { origin, status: 'failed', count: 0, attempts: date === dates[2] ? 1 : 2, ...(date === dates[2] ? {} : { errorCode: 'schedule_http_transient' }) }
+        : isSuccess(origin, date)
+          ? { origin, status: 'success', count: 1, attempts: 1 }
+          : { origin, status: 'empty', count: 0, attempts: 1 }),
+    }));
+    // Legacy 12-18 parent summary: the task-exception day was collapsed into a result without originResults.
+    const legacyTaskResults = childResults.map((child, index) => index === 2
+      ? { taskId: index + 1, date: child.date, success: false, count: 0 }
+      : { taskId: index + 1, date: child.date, success: !child.originResults.some(row => row.status === 'failed'), count: 1, originResults: child.originResults });
+    const donor = await logs.save({
+      taskType: CrawlerTaskType.REFRESH_FLIGHTS, status: CrawlerTaskStatus.FAILED, parentId: null,
+      startTime: start, endTime: end,
+      details: JSON.stringify({
+        executionPlan: { airportList: origins, dateRange: dates, totalDays: 30 },
+        taskResults: legacyTaskResults,
+        coverageComplete: false,
+        coverageReport: summarizeCoverage(origins, dates, legacyTaskResults),
+      }),
+    });
+    for (const child of childResults) {
+      await logs.save({
+        taskType: CrawlerTaskType.REFRESH_FLIGHTS_DAILY,
+        status: child.originResults.some(row => row.status === 'failed') ? CrawlerTaskStatus.FAILED : CrawlerTaskStatus.SUCCESS,
+        parentId: donor.id, startTime: start, endTime: end, details: JSON.stringify(child),
+      });
+    }
+    await service.saveFlights([...successPairs].map(key => {
+      const [origin, date] = key.split('@');
+      return makeFlight(origin, date);
+    }));
+    (global as any).__twelveEighteenDonorId = donor.id;
+    (global as any).__twelveEighteenHistory = await logs.find({ where: [{ id: donor.id }], order: { id: 'ASC' } });
+  });
+  afterEach(async () => {
+    try { if (db?.isInitialized) await db.destroy(); }
+    finally { if (directory) rmSync(directory, { recursive: true, force: true }); }
+  });
+  it('recomputes 3 failed and 0 unqueried pairs from persisted children and queries only those 3 pairs', async () => {
+    const donorId = (global as any).__twelveEighteenDonorId as number;
+    const before = await db.getRepository(CrawlerLog).find({ where: { parentId: donorId }, order: { id: 'ASC' } });
+    const query = jest.fn(async (origin: string, date: string) => [makeFlight(origin, date, new Date())]);
+    const result = await recoverCrawlCoverage({
+      logRepository: db.getRepository(CrawlerLog), airportRepository: db.getRepository(Airport),
+      flightRepository: db.getRepository(Flight), flightService: service,
+      parentId: donorId, githubRunId: '50287637021', runStart: new Date().toISOString(), query,
+    });
+    expect(result.success).toBe(true);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(query.mock.calls.map(call => call.slice(0, 2)).sort()).toEqual(failedPairs.map(pair => [...pair]).sort());
+    expect(result.coverageReport).toMatchObject({ expected: 3540, failed: 0, unqueried: 0, complete: true });
+    expect(result.coverageReport.success + result.coverageReport.empty).toBe(3540);
+    expect(await db.getRepository(CrawlerLog).find({ where: { parentId: donorId }, order: { id: 'ASC' } })).toEqual(before);
+    const repairChildren = await db.getRepository(CrawlerLog).find({ where: { parentId: result.taskId } });
+    expect(repairChildren).toHaveLength(3);
+    expect(repairChildren.every(child => JSON.parse(child.details).originResults.length === 1)).toBe(true);
+  });
+  it('accepts legacy collapse evidence reconstructed from children even without taskResults', async () => {
+    const donorId = (global as any).__twelveEighteenDonorId as number;
+    const logs = db.getRepository(CrawlerLog);
+    const donor = await logs.findOneByOrFail({ id: donorId });
+    const details = JSON.parse(donor.details);
+    delete details.taskResults;
+    await logs.update(donorId, { details: JSON.stringify(details) });
+    const query = jest.fn(async (origin: string, date: string) => [makeFlight(origin, date, new Date())]);
+    const result = await recoverCrawlCoverage({
+      logRepository: logs, airportRepository: db.getRepository(Airport), flightRepository: db.getRepository(Flight),
+      flightService: service, parentId: donorId, githubRunId: '50287637021', runStart: new Date().toISOString(), query,
+    });
+    expect(result.success).toBe(true);
+    expect(query).toHaveBeenCalledTimes(3);
+    expect(result.coverageReport).toMatchObject({ expected: 3540, failed: 0, unqueried: 0, complete: true });
+  });
+  it('still rejects a legacy report that is not explainable by validated taskResults', async () => {
+    const donorId = (global as any).__twelveEighteenDonorId as number;
+    const logs = db.getRepository(CrawlerLog);
+    const donor = await logs.findOneByOrFail({ id: donorId });
+    const details = JSON.parse(donor.details);
+    details.coverageReport.unqueried = 0;
+    await logs.update(donorId, { details: JSON.stringify(details) });
+    const query = jest.fn(async () => []);
+    await expect(recoverCrawlCoverage({
+      logRepository: logs, airportRepository: db.getRepository(Airport), flightRepository: db.getRepository(Flight),
+      flightService: service, parentId: donorId, githubRunId: '50287637021', runStart: new Date().toISOString(), query,
+    })).rejects.toThrow();
+    expect(query).not.toHaveBeenCalled();
+  });
+});
+
+describe('repair error classification and sanitized evidence', () => {
+  let db: DataSource;
+  let directory: string;
+  let service: FlightService;
+  let donor: CrawlerLog;
+  const dates = [2, 3].map(day => new Date(Date.now() + 8 * 3600000 + day * 86400000).toISOString().slice(0, 10));
+  const origins = ['宁波', '广州'];
+  beforeEach(async () => {
+    directory = mkdtempSync(join(tmpdir(), 'crawler-recovery-errors-'));
+    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    await db.getRepository(Airport).save(origins.map(name => ({ name, city: name, enableCrawl: true })));
+    service = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
+    const logs = db.getRepository(CrawlerLog);
+    const start = new Date(Date.now() - 60000), end = new Date(Date.now() - 30000);
+    const results = dates.map((date, index) => ({
+      taskId: index + 1, date, success: false, count: 0,
+      originResults: origins.map((origin): OriginResult => origin === '宁波'
+        ? { origin, status: 'failed', count: 0, attempts: 1, errorCode: 'invalid_flight' }
+        : { origin, status: 'empty', count: 0, attempts: 1 }),
+    }));
+    donor = await logs.save({
+      taskType: CrawlerTaskType.REFRESH_FLIGHTS, status: CrawlerTaskStatus.FAILED, parentId: null,
+      startTime: start, endTime: end,
+      details: JSON.stringify({ executionPlan: { airportList: origins, dateRange: dates }, coverageComplete: false, coverageReport: summarizeCoverage(origins, dates, results) }),
+    });
+    for (const result of results) await logs.save({
+      taskType: CrawlerTaskType.REFRESH_FLIGHTS_DAILY, status: CrawlerTaskStatus.FAILED, parentId: donor.id,
+      startTime: start, endTime: end, details: JSON.stringify({ date: result.date, airports: origins, originResults: result.originResults }),
+    });
+  });
+  afterEach(async () => {
+    try { if (db?.isInitialized) await db.destroy(); }
+    finally { if (directory) rmSync(directory, { recursive: true, force: true }); }
+  });
+  const recover = (query: any) => recoverCrawlCoverage({
+    logRepository: db.getRepository(CrawlerLog), airportRepository: db.getRepository(Airport),
+    flightRepository: db.getRepository(Flight), flightService: service,
+    parentId: donor.id, githubRunId: '12345', runStart: new Date().toISOString(), query,
+  });
+  it.each([
+    ['schedule_upstream_rejected', 'schedule_upstream_rejected'],
+    ['invalid_flight', 'invalid_flight'],
+    ['schedule_query_failed', 'schedule_query_failed'],
+  ])('does not retry %s repair failures and persists a sanitized errorCode', async (code, expectedCode) => {
+    const query = jest.fn(async () => {
+      throw Object.assign(new Error(`https://private.invalid Cookie=secret ${code}`), { code });
+    });
+    const result = await recover(query);
+    expect(result.success).toBe(false);
+    expect(query).toHaveBeenCalledTimes(2);
+    const children = await db.getRepository(CrawlerLog).findBy({ parentId: result.taskId });
+    for (const child of children) {
+      const details = JSON.parse(child.details);
+      expect(details.originResults[0]).toMatchObject({ status: 'failed', attempts: 1, errorCode: expectedCode });
+    }
+    const parent = await db.getRepository(CrawlerLog).findOneByOrFail({ id: result.taskId });
+    expect(parent.errorMessage).not.toContain('private.invalid');
+    expect(parent.errorMessage).not.toContain('secret');
+    expect(childMessage(children)).not.toContain('private.invalid');
+  });
+  function childMessage(children: CrawlerLog[]) {
+    return children.map(child => child.errorMessage).join('\n');
+  }
+});

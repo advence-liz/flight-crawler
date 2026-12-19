@@ -4,6 +4,7 @@ import { Airport } from '../flight/entities/airport.entity';
 import { FlightService } from '../flight/flight.service';
 import { CrawlerLog, CrawlerTaskStatus, CrawlerTaskType } from './entities/crawler-log.entity';
 import { DailyResult, OriginResult, summarizeCoverage } from './crawler-coverage';
+import { NON_RETRYABLE_CRAWL_ERROR_CODES, extractCrawlErrorCode, isSafeStoredErrorCode, safeCrawlErrorCode, sanitizeDiagnostic } from './crawler-errors';
 
 const DAY = 86400000;
 const DEADLINE = 10 * 60 * 1000;
@@ -100,6 +101,7 @@ async function validateDonor(options: CrawlRecoveryOptions, started: Date) {
       check(['success', 'empty', 'failed'].includes(row.status) && Number.isSafeInteger(row.count) && row.count >= 0
         && Number.isInteger(row.attempts) && row.attempts >= 1 && row.attempts <= 2
         && (row.status === 'success' ? row.count > 0 : row.count === 0), 'Unattempted/inconsistent donor pair');
+      check(row.errorCode === undefined || isSafeStoredErrorCode(row.errorCode), 'Invalid donor errorCode');
       const key = JSON.stringify([row.origin, date]);
       check(!seen.has(key), 'Duplicate donor pair'); seen.add(key);
     }
@@ -110,10 +112,95 @@ async function validateDonor(options: CrawlRecoveryOptions, started: Date) {
   const report = summarizeCoverage(origins, dates, results);
   check(report.invalid === 0 && report.unqueried === 0 && report.failed >= 1 && report.failed <= 32, 'Donor must have 1..32 failed pairs and no missing/invalid pairs');
   check(details.coverageComplete === false && details.coverageReport?.version === 1, 'Invalid donor coverage version/flag');
-  for (const key of ['version', 'expected', 'success', 'empty', 'failed', 'unqueried', 'invalid', 'complete'] as const) {
-    check(details.coverageReport[key] === report[key], `Donor coverage report mismatch: ${key}`);
+  const matchesReport = (stored: any, expected: ReturnType<typeof summarizeCoverage>) => {
+    if (!stored || typeof stored !== 'object') return false;
+    for (const key of ['version', 'expected', 'success', 'empty', 'failed', 'unqueried', 'invalid', 'complete'] as const) {
+      if (stored[key] !== expected[key]) return false;
+    }
+    return JSON.stringify(stored.incompleteSample) === JSON.stringify(expected.incompleteSample);
+  };
+  if (!matchesReport(details.coverageReport, report)) {
+    // Legacy 12-18 shape: a task-level exception day was summarized without originResults (all pairs counted
+    // unqueried) while the child log itself persisted complete outcomes. Accept only when the stored report is
+    // exactly reconstructable by collapsing one or more failed child days (or from validated taskResults).
+    const stored = details.coverageReport;
+    const ds = report.success - stored.success, de = report.empty - stored.empty, df = report.failed - stored.failed;
+    let legacyAccepted = false;
+    if (ds >= 0 && de >= 0 && df >= 0 && stored.unqueried === ds + de + df
+      && stored.expected === report.expected && stored.invalid === 0 && stored.complete === false) {
+      const failedChildren = results.filter(result => result.originResults!.some(row => row.status === 'failed'))
+        .map(result => {
+          const rows = result.originResults!;
+          return {
+            result,
+            s: rows.filter(row => row.status === 'success').length,
+            e: rows.filter(row => row.status === 'empty').length,
+            f: rows.filter(row => row.status === 'failed').length,
+          };
+        });
+      const suffix = failedChildren.map(() => ({ s: 0, e: 0, f: 0 }));
+      for (let i = failedChildren.length - 1; i >= 0; i--) {
+        suffix[i] = { s: failedChildren[i].s, e: failedChildren[i].e, f: failedChildren[i].f };
+        if (i + 1 < failedChildren.length) {
+          suffix[i].s += suffix[i + 1].s; suffix[i].e += suffix[i + 1].e; suffix[i].f += suffix[i + 1].f;
+        }
+      }
+      const picked = new Set<DailyResult>();
+      let visited = 0;
+      const search = (index: number, rs: number, re: number, rf: number): boolean => {
+        if (rs > ds || re > de || rf > df || ++visited > 500000) return false;
+        if (index === failedChildren.length) {
+          if (rs !== ds || re !== de || rf !== df) return false;
+          const legacyResults = results.map(result => picked.has(result)
+            ? { ...result, originResults: undefined } : result);
+          const legacyReport = summarizeCoverage(origins, dates, legacyResults);
+          return matchesReport(stored, legacyReport);
+        }
+        if (rs + suffix[index].s < ds || re + suffix[index].e < de || rf + suffix[index].f < df) return false;
+        if (search(index + 1, rs, re, rf)) return true;
+        const candidate = failedChildren[index];
+        picked.add(candidate.result);
+        const found = search(index + 1, rs + candidate.s, re + candidate.e, rf + candidate.f);
+        picked.delete(candidate.result);
+        return found;
+      };
+      if ((ds || de || df) && search(0, 0, 0, 0)) legacyAccepted = true;
+    }
+    if (!legacyAccepted) {
+      const taskResults = details.taskResults;
+      check(Array.isArray(taskResults) && taskResults.length > 0 && taskResults.length <= 10000,
+        'Donor coverage report mismatch');
+      const authoritative = new Map<string, OriginResult>();
+      for (const result of results) for (const row of result.originResults!) {
+        authoritative.set(JSON.stringify([row.origin, result.date]), row);
+      }
+      for (const task of taskResults) {
+        check(task && typeof task === 'object' && typeof task.date === 'string' && dates.includes(task.date),
+          'Invalid legacy donor taskResult');
+        if (Object.prototype.hasOwnProperty.call(task, 'originResults')) {
+          check(Array.isArray(task.originResults) && task.originResults.length > 0 && task.originResults.length <= origins.length,
+            'Invalid legacy donor taskResults');
+          const local = new Set<string>();
+          for (const row of task.originResults) {
+            check(row && typeof row === 'object' && origins.includes(row.origin) && !local.has(row.origin),
+              'Invalid legacy donor taskResult origin');
+            local.add(row.origin);
+            const expected = authoritative.get(JSON.stringify([row.origin, task.date]));
+            check(expected && expected.status === row.status && expected.count === row.count && expected.attempts === row.attempts,
+              'Legacy donor taskResult disagrees with child evidence');
+          }
+        } else {
+          check(task.success === false && task.count === 0 && task.fullySucceeded !== true,
+            'Invalid legacy collapsed donor taskResult');
+          check(results.some(result => result.date === task.date && result.originResults!.some(row => row.status === 'failed')),
+            'Legacy collapsed taskResult lacks failed child evidence');
+        }
+      }
+      const legacyReport = summarizeCoverage(origins, dates, taskResults as DailyResult[]);
+      check(legacyReport.invalid === 0, 'Legacy donor coverage report contains invalid pairs');
+      check(matchesReport(stored, legacyReport), 'Donor coverage report mismatch');
+    }
   }
-  check(JSON.stringify(details.coverageReport.incompleteSample) === JSON.stringify(report.incompleteSample), 'Donor incompleteSample mismatch');
   // Independently prove stored reused rows; failure rows are deliberately not inspected or deleted.
   const stored = await options.flightRepository.manager.query(`SELECT origin, substr(departureTime,1,10) AS date, count(*) AS count,
     min(julianday(crawledAt)) AS oldest, max(julianday(crawledAt)) AS newest,
@@ -132,7 +219,7 @@ async function validateDonor(options: CrawlRecoveryOptions, started: Date) {
 }
 
 /** Reuse only validated donor outcomes. New children record this phase's real attempts, never imported history. */
-export async function recoverCrawlCoverage(options: CrawlRecoveryOptions): Promise<{ taskId: number; success: boolean; coverageReport: CoverageReport }> {
+export async function recoverCrawlCoverage(options: CrawlRecoveryOptions): Promise<{ taskId: number; success: boolean; coverageReport: CoverageReport; error?: string }> {
   const started = new Date();
   const donor = await validateDonor(options, started);
   const controller = new AbortController();
@@ -193,14 +280,20 @@ export async function recoverCrawlCoverage(options: CrawlRecoveryOptions): Promi
             // The existing service serializes SQLite transactions and rolls back replacement failure.
             const { saved } = await options.flightService.replaceFlightsByOriginAndDate(row.origin, repair.date, flights);
             row.count = saved; row.status = flights.length ? 'success' : 'empty';
+            delete row.errorCode;
             await assertAirports();
           } catch (error) {
             const message = error instanceof Error ? error.message : 'Repair failed';
             if (message.includes('airport set') || message.includes('airport seed') || message.includes('enabled airports')) { failure = 'Enabled airport set changed during recovery'; stop(); }
-            if (row.status !== 'success' && row.status !== 'empty') { row.status = row.attempts ? 'failed' : 'unqueried'; row.count = 0; }
+            if (row.status !== 'success' && row.status !== 'empty') {
+              row.status = row.attempts ? 'failed' : 'unqueried'; row.count = 0;
+              if (row.status === 'failed') row.errorCode = safeCrawlErrorCode(error, 'repair_failed');
+            }
+            const code = extractCrawlErrorCode(error, '');
             const rawCode = (error as { code?: unknown })?.code;
-            const code = typeof rawCode === 'string' ? rawCode : undefined;
-            if (code === 'CRAWL_VALIDATION_FAILURE' || code?.startsWith('SQLITE_CONSTRAINT')) break;
+            const internalCode = code || (typeof rawCode === 'string' ? rawCode : '');
+            if (internalCode === 'CRAWL_VALIDATION_FAILURE' || internalCode.startsWith('SQLITE_CONSTRAINT')) break;
+            if (code && NON_RETRYABLE_CRAWL_ERROR_CODES.has(code)) break;
           }
           // Persist only snapshots of real repair attempts; never touch the donor logs.
           await options.logRepository.update(repair.taskId, { details: childDetails(repair) });
@@ -213,7 +306,7 @@ export async function recoverCrawlCoverage(options: CrawlRecoveryOptions): Promi
     if (rejected) throw rejected.reason;
     await assertAirports();
   } catch (error) {
-    failure = failure ?? (error instanceof Error ? error.message : 'Recovery failed');
+    failure = failure ?? sanitizeDiagnostic(error instanceof Error ? error.message : 'Recovery failed', 300);
     stop();
   } finally {
     clearTimeout(timer);
@@ -237,8 +330,10 @@ export async function recoverCrawlCoverage(options: CrawlRecoveryOptions): Promi
     await options.logRepository.update(repair.taskId, { status: repair.success ? CrawlerTaskStatus.SUCCESS : CrawlerTaskStatus.FAILED,
       endTime: ended, flightCount: repair.count, details: childDetails(repair), errorMessage: repair.success ? '' : 'Repair failed or cancelled; original rows retained for failed queries' });
   }
+  const error = report.complete ? undefined : sanitizeDiagnostic(failure
+    ?? `Recovery incomplete: failed=${report.failed} unqueried=${report.unqueried} invalid=${report.invalid}; do not publish`, 300);
   await options.logRepository.update(root.id, { status: report.complete ? CrawlerTaskStatus.SUCCESS : CrawlerTaskStatus.FAILED,
     endTime: ended, duration: Math.floor((ended.getTime() - started.getTime()) / 1000), flightCount: donor.results.reduce((sum, r) => sum + r.originResults!.filter(row => row.status !== 'failed').reduce((n, row) => n + row.count, 0), 0) + repairs.reduce((sum, r) => sum + r.count, 0),
-    details: JSON.stringify(rootDetails(report)), errorMessage: report.complete ? '' : (failure ?? 'Recovery has failed or unqueried pairs; do not publish') });
-  return { taskId: root.id, success: report.complete, coverageReport: report };
+    details: JSON.stringify(rootDetails(report)), errorMessage: report.complete ? '' : (error ?? 'Recovery failed; do not publish') });
+  return { taskId: root.id, success: report.complete, coverageReport: report, ...(error ? { error } : {}) };
 }

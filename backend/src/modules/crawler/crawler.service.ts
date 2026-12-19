@@ -10,6 +10,7 @@ import * as path from 'path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { querySchedulePage, scheduleStrategy, ScheduleError, airportOptionIndex, waitForAirportSelection, isScheduleRequest, matchesScheduleRequest, parseSchedule, AirportSelection, SchedulePageSession } from './hnair-json';
 import { JsonQueryGate, JSON_QUERY_CONCURRENCY, JSON_QUERY_START_INTERVAL_MS } from './json-query-gate';
+import { extractCrawlErrorCode, safeCrawlErrorCode, sanitizeDiagnostic, shouldRetryDailyError } from './crawler-errors';
 import { FlightService } from '../flight/flight.service';
 import { RouteService } from '../route/route.service';
 import { Flight } from '../flight/entities/flight.entity';
@@ -397,14 +398,12 @@ export class CrawlerService implements OnApplicationBootstrap {
         this.stopRequested = true;
         for (const active of this.activeJsonQueries) if (active !== controller) active.abort();
       }
-      const protocolTimeout = error instanceof Error && error.name === 'ProtocolError' && /timed out/i.test(error.message);
-      const knownCode = error instanceof ScheduleError ? error.code
-        : error instanceof Error && (error.name === 'TimeoutError' || protocolTimeout) ? 'schedule_query_timeout'
-        : error instanceof Error && ['schedule_batch_rejected', 'schedule_queue_full'].includes(error.message) ? error.message : 'schedule_query_failed';
-      throw new ScheduleError(disconnected || !browser.connected ? 'schedule_browser_disconnected'
-        : timedOut ? 'schedule_query_timeout' : controller.signal.aborted ? 'schedule_query_aborted' : knownCode,
-        disconnected || !browser.connected ? 'schedule_browser_disconnected' : timedOut ? 'schedule_query_timeout'
-          : controller.signal.aborted ? 'schedule_query_aborted' : knownCode);
+      const knownCode = extractCrawlErrorCode(error, 'schedule_query_failed');
+      const code = disconnected || !browser.connected ? 'schedule_browser_disconnected'
+        : timedOut ? 'schedule_query_timeout'
+        : controller.signal.aborted ? 'schedule_query_aborted' : knownCode;
+      // Never propagate raw page/upstream messages: they may contain private URLs, cookies or source content.
+      throw new ScheduleError(code, code);
     } finally {
       if (deadline) clearTimeout(deadline);
       browser.off('disconnected', disconnect);
@@ -1856,15 +1855,17 @@ export class CrawlerService implements OnApplicationBootstrap {
       ? Math.max(0, Math.floor((endTime.getTime() - log.startTime.getTime()) / 1000))
       : 0;
 
-    const updateResult = await this.crawlerLogRepository.update(logId, {
+    const update: Partial<CrawlerLog> = {
       status: success ? CrawlerTaskStatus.SUCCESS : CrawlerTaskStatus.FAILED,
-      airportCount: result.airportCount || 0,
-      flightCount: result.flightCount || 0,
-      details: result.details ? JSON.stringify(result.details) : undefined,
-      errorMessage: result.errorMessage || undefined,
       endTime,
       duration,
-    });
+    };
+    if (result.airportCount !== undefined) update.airportCount = result.airportCount;
+    if (result.flightCount !== undefined) update.flightCount = result.flightCount;
+    if (result.details !== undefined) update.details = JSON.stringify(result.details);
+    if (result.errorMessage !== undefined) update.errorMessage = sanitizeDiagnostic(result.errorMessage, 500);
+    else if (success) update.errorMessage = '';
+    const updateResult = await this.crawlerLogRepository.update(logId, update);
 
     this.logger.log(`✅ 日志已更新: logId=${logId}, affected=${updateResult.affected}`);
   }
@@ -2350,6 +2351,48 @@ export class CrawlerService implements OnApplicationBootstrap {
    * 每个机场只进入一轮；补查沿用日期/机场并发上限，最多 4 轮、256 个机场。
    * 达到上限、补查失败或取消时不将未完成的覆盖标为成功。
    */
+  /** Reconstruct the persisted per-origin evidence for a date task that threw before returning its in-memory result. */
+  private async recoverDailyResultFromLog(
+    logId: number,
+    date: string,
+    taskId: number,
+    airports: string[],
+  ): Promise<DailyResult> {
+    try {
+      const log = await this.crawlerLogRepository.findOne({ where: { id: logId } });
+      if (log?.details) {
+        const parsed = JSON.parse(log.details);
+        const logDate = parsed?.date ?? parsed?.dateRange?.[0];
+        if (logDate === date && Array.isArray(parsed.originResults) && parsed.originResults.length > 0) {
+          const originResults = parsed.originResults
+            .filter((row: any) => row && typeof row === 'object')
+            .map((row: any) => ({
+              origin: row.origin,
+              status: row.status,
+              count: row.count,
+              attempts: row.attempts,
+              ...(typeof row.errorCode === 'string' && row.errorCode
+                ? { errorCode: sanitizeDiagnostic(row.errorCode, 80) } : {}),
+            })) as OriginResult[];
+          if (originResults.length > 0) {
+            return {
+              taskId, date, success: false, fullySucceeded: false,
+              count: originResults.reduce((sum, row) => sum + (Number.isFinite(row.count) ? row.count : 0), 0),
+              originResults,
+            };
+          }
+        }
+      }
+    } catch (error) {
+      this.logger.error(`⚠️ 读取日期任务日志 #${logId} 失败: ${sanitizeDiagnostic(error)}`);
+    }
+    // No persisted outcomes means every pair is genuinely unqueried; never report a synthetic empty day.
+    return {
+      taskId, date, success: false, fullySucceeded: false, count: 0,
+      originResults: airports.map(origin => ({ origin, status: 'unqueried', count: 0, attempts: 0 })),
+    };
+  }
+
   private async runRefreshCoverage(
     mainLogId: number,
     dates: string[],
@@ -2418,10 +2461,20 @@ export class CrawlerService implements OnApplicationBootstrap {
             taskResults.push(result);
             if (!result.fullySucceeded) compensationSucceeded = false;
           } catch (error) {
-            this.logger.error(`补查日期任务 ${dates[index]} 失败`, error);
-            taskResults.push({ taskId, date: dates[index], success: false, count: 0 });
+            const code = safeCrawlErrorCode(error, scheduleStrategy() === 'json' ? 'schedule_query_failed' : 'crawl_failed');
+            this.logger.error(`补查日期任务 ${dates[index]} 失败（${code}），保留已持久化的逐组合证据`);
+            const recovered = await this.recoverDailyResultFromLog(logIds[index], dates[index], taskId, airports);
+            taskResults.push(recovered);
             compensationSucceeded = false;
-            await this.completeCrawlerLog(logIds[index], false, { errorMessage: '日期任务执行失败' });
+            try {
+              await this.completeCrawlerLog(logIds[index], false, {
+                airportCount: airports.length,
+                flightCount: recovered.count,
+                errorMessage: `日期任务执行失败（${code}），禁止发布`,
+              });
+            } catch (logError) {
+              this.logger.error(`⚠️ 记录日期任务 #${logIds[index]} 失败状态出错: ${sanitizeDiagnostic(logError)}`);
+            }
           }
         }
       };
@@ -2430,7 +2483,10 @@ export class CrawlerService implements OnApplicationBootstrap {
       if (failedWorker) throw failedWorker.reason;
       for (let i = nextDate; i < dates.length; i++) {
         await this.completeCrawlerLog(logIds[i], false, { errorMessage: '任务被停止，未执行' });
-        taskResults.push({ taskId: round * dates.length + i + 1, date: dates[i], success: false, count: 0 });
+        taskResults.push({
+          taskId: round * dates.length + i + 1, date: dates[i], success: false, count: 0,
+          originResults: airports.map(origin => ({ origin, status: 'unqueried', count: 0, attempts: 0 })),
+        });
       }
       if (this.stopRequested) break;
       try {
@@ -2506,17 +2562,23 @@ export class CrawlerService implements OnApplicationBootstrap {
           } catch (error) {
             row.status = 'failed';
             row.count = 0;
-            this.logger.warn(`⚠️ ${row.origin}@${date} 第 ${attempt}/2 次失败，替换已回滚；不会当作空集`);
-            await this.updateCrawlerLog(logId, { details: JSON.stringify(details()) });
-            const errorCode = (error as { code?: unknown })?.code;
-            const code = typeof errorCode === 'string' ? errorCode
-              : error instanceof Error && error.message.startsWith('schedule_') ? error.message : undefined;
-            row.errorCode = code || 'crawl_failed';
+            const strategy = scheduleStrategy();
+            const code = extractCrawlErrorCode(error, strategy === 'json' ? 'schedule_query_failed' : 'crawl_failed');
+            row.errorCode = code;
+            this.logger.warn(`⚠️ ${row.origin}@${date} 第 ${attempt}/2 次失败（${code}），替换已回滚；不会当作空集`);
+            try {
+              await this.updateCrawlerLog(logId, { details: JSON.stringify(details()) });
+            } catch (logError) {
+              this.logger.error(`⚠️ 持久化 ${row.origin}@${date} 失败详情出错: ${sanitizeDiagnostic(logError)}`);
+            }
             if (code === 'schedule_upstream_rejected' || code === 'schedule_batch_rejected') this.stopRequested = true;
-            if (code === 'schedule_browser_disconnected' && taskBrowser && attempt < 2 && !this.stopRequested) await restart(taskBrowser);
-            if (code === 'schedule_query_failed') break;
-            if (code === 'CRAWL_VALIDATION_FAILURE' || code?.startsWith('SQLITE_CONSTRAINT')) break;
-            if (scheduleStrategy() === 'json' && !['schedule_network_failure', 'schedule_http_transient', 'schedule_query_timeout', 'schedule_browser_disconnected', 'SQLITE_BUSY', 'SQLITE_LOCKED'].includes(code ?? '')) break;
+            if (code === 'schedule_browser_disconnected' && taskBrowser && attempt < 2 && !this.stopRequested) {
+              try { await restart(taskBrowser); }
+              catch (restartError) { this.logger.warn(`⚠️ 重建浏览器会话失败: ${sanitizeDiagnostic(restartError)}`); }
+            }
+            if (code === 'CRAWL_VALIDATION_FAILURE' || code.startsWith('SQLITE_CONSTRAINT')) break;
+            if (!shouldRetryDailyError(code, strategy)) break;
+            // Each retry opens a fresh browser context/page; the failed context was closed by the query wrapper.
             if (attempt < 2 && !this.stopRequested) await delay(2000);
           }
         }
@@ -2534,12 +2596,27 @@ export class CrawlerService implements OnApplicationBootstrap {
       });
       return { taskId, date, success: fullySucceeded, count, fullySucceeded, originResults };
     } catch (error) {
-      await this.completeCrawlerLog(logId, false, { airportCount: airports.length, details: details(), errorMessage: '日期任务执行失败，禁止发布' });
+      const code = safeCrawlErrorCode(error, scheduleStrategy() === 'json' ? 'schedule_query_failed' : 'task_failed');
+      const count = originResults.reduce((sum, row) => sum + row.count, 0);
+      try {
+        await this.completeCrawlerLog(logId, false, {
+          airportCount: airports.length, flightCount: count, details: details(),
+          errorMessage: `日期任务执行失败（${code}），禁止发布`,
+        });
+      } catch (logError) {
+        this.logger.error(`⚠️ 记录日期任务 #${logId} 异常失败: ${sanitizeDiagnostic(logError)}`);
+      }
       throw error;
     } finally {
       if (browser) {
-        await closeJsonSessionsForBrowser(this, browser);
-        await browser.close().catch(() => {});
+        const closingBrowser = browser;
+        browser = undefined;
+        try {
+          await closeJsonSessionsForBrowser(this, closingBrowser);
+          await closingBrowser.close();
+        } catch (cleanupError) {
+          this.logger.warn(`⚠️ 清理日期任务 ${date} 浏览器失败: ${sanitizeDiagnostic(cleanupError)}`);
+        }
       }
     }
   }
@@ -2586,13 +2663,14 @@ export class CrawlerService implements OnApplicationBootstrap {
       });
 
     } catch (error) {
-      this.logger.error(`❌ 后台执行异常`, error);
+      const reason = sanitizeDiagnostic(error, 300);
+      this.logger.error(`❌ 后台执行异常: ${reason}`);
 
       // 记录失败
       await this.completeCrawlerLog(mainLogId, false, {
         airportCount: airports.length,
         flightCount: 0,
-        errorMessage: error instanceof Error ? error.message : '未知错误',
+        errorMessage: reason,
       });
     } finally {
       try {

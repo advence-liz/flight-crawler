@@ -200,10 +200,24 @@ jobs:
           END=$(TZ=Asia/Shanghai date -d "+${DAYS_INPUT} days" +%F)
           RUN_START=$(node -e 'console.log(new Date().toISOString())')
           echo "run_start=$RUN_START" >> "$GITHUB_OUTPUT"
+          run_recovery_cli() {
+            local RESP
+            if RESP=$(node backend/scripts/recover-crawl-coverage.cjs "$@"); then
+              printf '%s' "$RESP"
+              return 0
+            else
+              printf '%s' "$RESP" | node backend/scripts/format-recovery-error.cjs
+              echo "::error::恢复 CLI 执行失败；本轮不发布，线上快照保持不变"
+              return 1
+            fi
+          }
+          parse_recovered_task_id() {
+            printf '%s' "$1" | node -e 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>{try{const id=JSON.parse(raw).taskId;if(!Number.isSafeInteger(id)||id<=0)throw Error("missing");console.log(id);}catch{console.error("::error::恢复 CLI 未返回有效 taskId；本轮不发布，线上快照保持不变");process.exit(1);}})'
+          }
           if [ -n "$RECOVERY_RUN" ]; then
-            RESP=$(node backend/scripts/recover-crawl-coverage.cjs backend/data/flight-crawler.db --source-run "$RECOVERY_RUN" --run-start "$RUN_START")
-            TASK_ID=$(printf '%s' "$RESP" | node -e 'const id=JSON.parse(require("node:fs").readFileSync(0,"utf8")).taskId; if(!Number.isSafeInteger(id)||id<=0) process.exit(1); console.log(id)')
-            node backend/scripts/check-crawl-coverage.cjs backend/data/flight-crawler.db "$TASK_ID" --run-start "$RUN_START"
+            if ! RESP=$(run_recovery_cli backend/data/flight-crawler.db --source-run "$RECOVERY_RUN" --run-start "$RUN_START"); then exit 1; fi
+            RECOVERED_TASK_ID=$(parse_recovered_task_id "$RESP") || exit 1
+            node backend/scripts/check-crawl-coverage.cjs backend/data/flight-crawler.db "$RECOVERED_TASK_ID" --run-start "$RUN_START"
             exit 0
           fi
           # POST 不自动重试：响应丢失可能已经创建任务，宁可保留旧生产快照。
@@ -238,8 +252,10 @@ jobs:
               node backend/scripts/close-crawl-snapshot.cjs backend/data/flight-crawler.db --writer-stopped
               RECOVERY_START=$(node -e 'console.log(new Date().toISOString())')
               echo "recovery_run_start=$RECOVERY_START" >> "$GITHUB_OUTPUT"
-              RESP=$(node backend/scripts/recover-crawl-coverage.cjs backend/data/flight-crawler.db --source-run "$GITHUB_RUN_ID" --source-parent "$TASK_ID" --run-start "$RECOVERY_START" --output-name recovery_task_id)
-              REPAIRED_ID=$(printf '%s' "$RESP" | node -e 'const id=JSON.parse(require("node:fs").readFileSync(0,"utf8")).taskId; if(!Number.isSafeInteger(id)||id<=0) process.exit(1); console.log(id)')
+              if ! RESP=$(run_recovery_cli backend/data/flight-crawler.db --source-run "$GITHUB_RUN_ID" --source-parent "$TASK_ID" --run-start "$RECOVERY_START" --output-name recovery_task_id); then
+                exit 1
+              fi
+              REPAIRED_ID=$(parse_recovered_task_id "$RESP") || exit 1
               node backend/scripts/check-crawl-coverage.cjs backend/data/flight-crawler.db "$REPAIRED_ID" --run-start "$RECOVERY_START"
               exit 0
             fi

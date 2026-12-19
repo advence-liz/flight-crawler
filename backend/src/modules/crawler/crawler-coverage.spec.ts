@@ -1,4 +1,5 @@
 import { CrawlerService } from './crawler.service';
+import { summarizeCoverage } from './crawler-coverage';
 
 jest.mock('puppeteer', () => ({
   launch: jest.fn(async () => ({ close: jest.fn(async () => {}) })),
@@ -225,4 +226,50 @@ it('rejects impossible calendar dates instead of silently normalizing the reques
   const { service } = fixture();
   await expect(service.initializeRefreshFlightsByDateRange({ startDate: '2099-02-31', endDate: '2099-03-15', planOnly: true })).rejects.toThrow();
   expect(service.flightService.getEnabledOriginAirports).not.toHaveBeenCalled();
+});
+
+it('completeCrawlerLog preserves existing airportCount, flightCount and details when omitted', async () => {
+  const { service } = fixture();
+  service.crawlerLogRepository.findOne = jest.fn(async () => ({ id: 9, startTime: new Date(Date.now() - 1000) }));
+  service.crawlerLogRepository.update = jest.fn(async () => ({ affected: 1 }));
+  await CrawlerService.prototype['completeCrawlerLog'].call(service, 9, false, { errorMessage: '日期任务执行失败（task_failed），禁止发布' });
+  const update = service.crawlerLogRepository.update.mock.calls[0][1];
+  expect(update).not.toHaveProperty('airportCount');
+  expect(update).not.toHaveProperty('flightCount');
+  expect(update).not.toHaveProperty('details');
+  expect(update).toMatchObject({ status: 'failed', errorMessage: '日期任务执行失败（task_failed），禁止发布' });
+});
+
+it('runRefreshCoverage reconstructs a failed day from persisted child originResults instead of marking all unqueried', async () => {
+  const { service } = fixture();
+  const date = dates[0];
+  const persisted = {
+    date, airports: ['广州', '宁波'], originResults: [
+      { origin: '广州', status: 'success', count: 1, attempts: 1 },
+      { origin: '宁波', status: 'failed', count: 0, attempts: 1, errorCode: 'invalid_flight' },
+    ],
+  };
+  service.crawlerLogRepository = {
+    findOne: jest.fn(async () => ({ id: 2, details: JSON.stringify(persisted) })),
+    update: jest.fn(async () => ({ affected: 1 })),
+  };
+  service.completeCrawlerLog = jest.fn();
+  service.createCrawlerLog = jest.fn(async () => ({ id: 2 }));
+  service.updateCrawlerLog = jest.fn(async () => {});
+  service.clearPlanCaches = jest.fn(async () => {});
+  service.executeDailyTask = jest.fn().mockRejectedValueOnce(new Error('task failed https://secret.invalid token=abc'));
+  service.flightService.getEnabledOriginAirports = jest.fn(async () => ['广州', '宁波']);
+  const executionPlan: any = { airportList: [], taskList: [] };
+  const outcome = await CrawlerService.prototype['runRefreshCoverage'].call(service, 1, [date], ['广州', '宁波'], executionPlan).catch((error: Error) => error);
+  expect(outcome).not.toBeInstanceOf(Error);
+  expect(outcome.taskResults).toHaveLength(1);
+  expect(outcome.taskResults[0].originResults).toEqual(expect.arrayContaining([
+    expect.objectContaining({ origin: '广州', status: 'success', count: 1, attempts: 1 }),
+    expect.objectContaining({ origin: '宁波', status: 'failed', count: 0, attempts: 1, errorCode: 'invalid_flight' }),
+  ]));
+  const coverage = summarizeCoverage(['广州', '宁波'], [date], outcome.taskResults);
+  expect(coverage).toMatchObject({ expected: 2, success: 1, empty: 0, failed: 1, unqueried: 0, complete: false });
+  const childCompletion = service.completeCrawlerLog.mock.calls.find(([id]: [number]) => id === 2);
+  expect(childCompletion[2].errorMessage).not.toContain('secret.invalid');
+  expect(childCompletion[2].errorMessage).not.toContain('token=abc');
 });

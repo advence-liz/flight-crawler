@@ -2,6 +2,46 @@
 
 截至 **2026-12-15**：线上 `daily-crawl` 已切换到 JSON 策略并完成生产全量验证；修复后的生产 run `49515403623`（main `058be29`）通过覆盖门禁与健康审计并发布 `data` 分支 `ad68981`，线上后端与前端快照均已更新。首次 JSON 生产轮次（run `49475750158`）在 GitHub runner 上因超时与 SQLite 并发写失败，相关修复已合并并通过 canary 与全量复验。
 
+## 2026-12-15～12-18 线上运行与 12-18 故障加固（2026-12-19 更新）
+
+线上 `daily-crawl` 已于 **2026-12-15** 切换到 `CRAWLER_STRATEGY=json`。2026-12-15 之后到 12-18 的 **11 次定时任务中 10 次成功发布**，其中 **6 次依赖同轮自动恢复**（每轮补查 3～9 个失败组合，其余组合复用）。唯一失败轮次为 GitHub run **`50287637021`**（2026-12-18 11:39 UTC，main `58410b6`），未发布、线上快照保持不变。
+
+### 12-18 失败证据与重算结果
+
+| 证据 | 观测 |
+|---|---|
+| parent 日志 #1311 | 期望 3540，成功 2252、空集 1169、失败 2、未查询 117，未发布 |
+| 2027-01-03 任务 #1327 | 上海虹桥两次尝试均 `schedule_http_transient` |
+| 2027-01-14 任务 #1338 | 泉州两次尝试均 `schedule_http_transient` |
+| 2027-01-11 任务 #1335 | 任务级失败（`errorMessage=日期任务执行失败`、`airportCount=0`），但 `details.originResults` 已持久化全部 117 个组合：79 success、37 empty、1 failed（临沂，`attempts=1`，未持久化 `errorCode`） |
+| 按子日志 `originResults` 独立重算 | 期望 3540，**成功 2331、空集 1206、失败 3、未查询 0**；3537 个已确认组合可复用，只需补查 3 个失败组合 |
+
+### 根因（修复前位置）
+
+1. `backend/src/modules/crawler/crawler.service.ts` 的 `runRefreshCoverage` 日期任务 catch（约 2424 行）推入 `{ taskId, date, success:false, count:0 }`，缺少 `originResults`，`summarizeCoverage` 将 #1335 整日 117 个组合记为 `unqueried`，与子日志中完整逐组合结果冲突。
+2. `executeDailyTask` 异常/清理路径（约 2426-2431 行）及 `completeCrawlerLog`（约 1729-1760 行）会用通用错误和 `airportCount: result.airportCount || 0` 覆盖已持久化详情/计数；`finally` 中浏览器/会话清理异常还可能让已完成结果变成 rejected。
+3. 逐组合 catch 先 `updateCrawlerLog` 后设置 `row.errorCode`（约 2400-2404 行），只尝试 1 次的失败组合（如临沂）在日志中没有 `errorCode`；`crawlJsonFlightsByDate` 又把所有未分类错误折叠为 `schedule_query_failed`，混淆确定性解析错误与本地页面瞬时错误。
+4. `crawler-recovery.ts` 的 `validateDonor`（约 110-116 行）与 `check-crawl-coverage.cjs` 的 `recoveryEvidence` 要求 donor 存储报告与子日志重算完全一致；12-18 donor 的 `coverageReport.unqueried=117` 与子日志重算（`failed=3, unqueried=0`）不同，恢复直接拒绝。`daily-crawl.yml`（约 239-241 行）未处理恢复 CLI 非零退出，错误 JSON 被吞入 `RESP` 后 `taskId` 解析静默退出 1。
+
+### 已实施的修复
+
+- **保留逐组合证据**：`runRefreshCoverage` 异常处理从已持久化子日志恢复 `originResults`（成功/空集复用、失败计入 `failed`、只把真正未尝试的记为 `unqueried`）；`completeCrawlerLog` 省略字段时不再清零已有 `airportCount`/`flightCount`/`details`；`executeDailyTask` catch/finally 的完成写入和浏览器清理失败均被捕获并记录脱敏日志，不掩盖已保存结果；不完整时继续 fail-closed 禁止发布。
+- **错误分类、持久化与有界重试**：新增 `backend/src/modules/crawler/crawler-errors.ts`。任何日志写入前先设置脱敏 `errorCode`；`schedule_upstream_rejected`/`schedule_batch_rejected` 及确定性错误（`invalid_schema`、`invalid_flight`、`invalid_json`、`unavailable_date`、`missing_card`、`missing_airport_option` 等）不重试；本地页面/浏览器瞬时错误（`page_closed`、`page_error`、`trigger_failure`、`ambiguous_query`、断连/超时/网络/5xx）最多重试一次，丢弃失败 context 后以新 context 重查（浏览器断连仍重建浏览器）；不重试上游拒绝绕过限流；日志与错误消息脱敏并截断（去除 URL、Cookie/Token/Bearer 等）。旧 `schedule_query_failed` 仍保持不重试。
+- **恢复校验与可读失败**：`crawler-recovery.ts` 与 `check-crawl-coverage.cjs` 以完整子日志为权威；兼容 12-18 历史形态时，仅当存储报告能由“折叠失败日期”或经核对与子证据一致的 `taskResults` 精确重算时才接受，否则拒绝；恢复只补查失败组合，不重写 donor 日志，不重爬已确认的 3537 个组合。`recover-crawl-coverage.cjs` 输出脱敏失败原因；`daily-crawl.yml` 通过 `backend/scripts/format-recovery-error.cjs` 输出脱敏截断原因与 Job Summary，并显式失败，不再静默退出。
+- **只读可见性**：`frontend/scripts/regression-snapshot.mjs` 新增 `snapshot-freshness` 行，数据分支上次发布时间或公开快照超过 36 小时（可用 `SNAPSHOT_MAX_AGE_HOURS` 调整）即失败；`flight-regression.yml` 的 `snapshot-audit` 增加每日一次只读定时运行（不触发爬取、不写数据库）。告警仅依赖 GitHub Actions 默认失败通知与 Job Summary；**未实现**第三方外部通知，也未新增任何 `json-canary` 真实生产爬取。
+
+### 新门禁期望
+
+| 场景 | 期望 |
+|---|---|
+| 新父任务 | `coverageReport` 必须与全部子日志 `originResults` 重算一致；有 failed/unqueried/invalid 或未覆盖组合即禁止发布 |
+| 12-18 历史 donor 重算 | `expected=3540, failed=3, unqueried=0`；恢复只请求 3 个失败组合并成功；3537 个已确认组合不重查 |
+| 历史 donor 兼容 | 存储报告只能被完整子证据精确解释（失败日期折叠或 `taskResults` 核对通过）；篡改计数、样本或任务结果仍拒绝 |
+| 恢复失败可读 | CLI 非零退出或 `success=false` 时输出脱敏截断原因，不泄露 URL/Cookie/Token，本轮不发布 |
+| 长时无新快照 | 只读 `snapshot-freshness` 审计发现超过阈值的陈旧快照并失败 |
+
+以下 2026-12-15 及更早的生产切换、首次故障修复与历史基线段落保留为背景记录。
+
 ## 生产切换结果（2026-12-15）
 
 | 项目 | 实测结果 |

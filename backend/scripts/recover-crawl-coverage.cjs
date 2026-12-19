@@ -6,6 +6,19 @@ const { resolve } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const DEADLINE = 10 * 60 * 1000;
 function check(condition, message) { if (!condition) throw Error(message); }
+function sanitizeFailure(value, maxLength = 300) {
+  const raw = value instanceof Error ? value.message : typeof value === 'string' ? value : String(value ?? '');
+  let text = raw
+    .replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted-url]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+\/=-]+/gi, '[redacted]')
+    .replace(/\b(?:set-cookie|cookie|authorization|token|secret|password|api[_-]?key)\b\s*[:=]?\s*[^\s,;]+/gi, '[redacted]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) text = 'Crawl recovery failed validation or execution; do not publish';
+  if (text.length > maxLength) text = `${text.slice(0, Math.max(0, maxLength - 12))}...[truncated]`;
+  return text;
+}
 function parseArgs(args) {
   const file = args[0];
   check(file && !file.startsWith('--'), 'Expected database path');
@@ -129,10 +142,16 @@ async function main(args = process.argv.slice(2)) {
   }
 }
 if (require.main === module) {
-  main().then(result => console.log(JSON.stringify(result))).catch(() => {
-    // SQL/source errors may contain sensitive source content; keep CLI failures deliberately generic.
-    console.log(JSON.stringify({ success: false, error: 'Crawl recovery failed validation or execution; do not publish' }));
+  main().then(result => {
+    const output = result && result.success === false && !result.error
+      ? { ...result, error: 'Recovery incomplete; do not publish' }
+      : result;
+    console.log(JSON.stringify(output));
+    if (output && output.success === false) process.exitCode = 1;
+  }).catch(error => {
+    // SQL/source errors may contain URLs, credentials or raw source content; always sanitize/truncate.
+    console.log(JSON.stringify({ success: false, error: sanitizeFailure(error) }));
     process.exitCode = 1;
   });
 }
-module.exports = { parseArgs, main, makeSource, selectDonor };
+module.exports = { parseArgs, main, makeSource, selectDonor, sanitizeFailure };
