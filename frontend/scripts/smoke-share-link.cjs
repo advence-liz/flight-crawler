@@ -190,6 +190,9 @@ function hashQuery(url) {
     assert.deepEqual(Object.fromEntries(firstQuery.query), {
       origin: '北京', startDate: '2026-12-03', endDate: '2026-12-09', flightType: '666权益卡航班', includeReturn: 'true',
     });
+    assert.equal(await destinationPage.evaluate(() => [...document.querySelectorAll('button')]
+      .filter(button => button.offsetParent !== null && button.textContent.includes('分享')).length), 1,
+    'destination query must expose exactly one share button');
     await clickButton(destinationPage, '分享');
     const destinationShare = await readShareModalUrl(destinationPage);
     assert.ok(destinationShare.startsWith(`${origin}/#/destination?`), `destination share must stay on destination page: ${destinationShare}`);
@@ -210,7 +213,34 @@ function hashQuery(url) {
       .some(button => button.textContent.replace(/\s+/g, '') === '复制链接')), 'copy failure must leave the copy button available');
     await destinationPage.close();
 
-    // 3. Mobile planner keeps sharing reachable after the search form collapses.
+    // 3. Flight map: share preserves origin/date range/card type and the active map filter.
+    const mapPage = await browser.newPage();
+    const mapCalls = [];
+    await setupPage(mapPage, mapCalls);
+    await mapPage.setViewport({ width: 1280, height: 900 });
+    const mapParams = new URLSearchParams({
+      origin: '北京', departureDate: '2026-12-03', departureDateEnd: '2026-12-09',
+      flightType: '666权益卡航班', viewMode: 'return',
+    });
+    await mapPage.goto(`${origin}/#/flight-map?${mapParams.toString()}`);
+    await waitForText(mapPage, '航线关系图');
+    const mapQuery = mapCalls.find(c => c.path === '/api/flights/destinations');
+    assert.deepEqual(Object.fromEntries(mapQuery.query), {
+      origin: '北京', startDate: '2026-12-03', endDate: '2026-12-09', flightType: '666权益卡航班',
+    });
+    assert.equal(await mapPage.evaluate(() => [...document.querySelectorAll('button')]
+      .filter(button => button.offsetParent !== null && button.textContent.includes('分享')).length), 1,
+    'flight map must expose exactly one share button');
+    await clickButton(mapPage, '分享');
+    const mapShare = await readShareModalUrl(mapPage);
+    assert.ok(mapShare.startsWith(`${origin}/#/flight-map?`), `map share must stay on flight map: ${mapShare}`);
+    assert.deepEqual(Object.fromEntries(hashQuery(mapShare)), {
+      origin: '北京', departureDate: '2026-12-03', departureDateEnd: '2026-12-09',
+      flightType: '666权益卡航班', viewMode: 'return',
+    });
+    await mapPage.close();
+
+    // 4. Mobile planner keeps sharing reachable after the search form collapses.
     const mobile = await browser.newPage();
     await setupPage(mobile, []);
     await mobile.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
@@ -223,7 +253,7 @@ function hashQuery(url) {
     assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'mobile share controls must not overflow');
     await mobile.close();
 
-    console.log('PASS: planner and destination share links restore selections, sync URL, copy, and work on mobile');
+    console.log('PASS: planner, destination and flight-map share links restore selections, dedupe buttons, copy, and work on mobile');
   } finally {
     await browser?.close();
     const closed = once(server.httpServer, 'close');

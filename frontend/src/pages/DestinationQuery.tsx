@@ -844,10 +844,7 @@ function DestinationQuery() {
               )}
             </div>
             <div className={styles.summaryAction}>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <Button icon={<ShareAltOutlined />} onClick={openShare}>分享</Button>
-                <Button icon={<AimOutlined />} onClick={goToExplore}>行程规划</Button>
-              </div>
+              <Button icon={<AimOutlined />} onClick={goToExplore}>行程规划</Button>
             </div>
           </div>
 

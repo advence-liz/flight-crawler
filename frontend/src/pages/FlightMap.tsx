@@ -24,11 +24,13 @@ import {
   Radio,
   Grid,
 } from 'antd';
-import { SearchOutlined, SwapOutlined, ArrowRightOutlined, NodeIndexOutlined, GlobalOutlined } from '@ant-design/icons';
+import { SearchOutlined, SwapOutlined, ArrowRightOutlined, NodeIndexOutlined, GlobalOutlined, ShareAltOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { queryDestinations, getAvailableCities, DestinationResult, discoverTransferDestinations, TransferRoundTripDest, TransferOneWayDest } from '@/api/flight';
 import { getDefaultOrigin, setOriginCookie, getDefaultDateRange } from '@/utils/cookie';
 import { PRESET_CITIES, mergeOriginOptions } from '@/utils/cities';
+import { buildHashShareUrl } from '@/utils/share';
+import ShareLinkModal from '@/components/ShareLinkModal';
 
 const { useBreakpoint } = Grid;
 
@@ -75,6 +77,8 @@ function FlightMap() {
   const [transferOneWay, setTransferOneWay] = useState<TransferOneWayDest[]>([]);
   const [transferLoading, setTransferLoading] = useState(false);
   const [selectedCity, setSelectedCity] = useState<SelectedMapCity | null>(null);
+  const [shareUrl, setShareUrl] = useState('');
+  const [shareSummary, setShareSummary] = useState('');
   const chartRef = useRef<ReactEChartsCore>(null);
   // 用 ref 存最新的点击处理逻辑，配合 onEvents 的稳定引用，避免闭包过期又不触发重绑定
   const clickHandlerRef = useRef<(params: any) => void>(() => {});
@@ -131,21 +135,30 @@ function FlightMap() {
   };
 
   useEffect(() => {
-    // 优先读取 URL 参数（从行程规划页面返回时携带）
+    // 优先读取 URL 参数（从行程规划页面返回、或打开分享链接时携带）
     const urlOrigin = searchParams.get('origin');
     const urlDepartureDate = searchParams.get('departureDate');
     const urlReturnDate = searchParams.get('returnDate');
+    const urlDepartureDateEnd = searchParams.get('departureDateEnd') || urlReturnDate;
+    const urlFlightType = searchParams.get('flightType');
+    const urlViewMode = searchParams.get('viewMode');
 
     const defaultOrigin = urlOrigin || getDefaultOrigin();
     form.setFieldValue('origin', defaultOrigin);
-    if (urlDepartureDate && urlReturnDate) {
-      form.setFieldValue('dateRange', [dayjs(urlDepartureDate), dayjs(urlReturnDate)]);
+    if (urlDepartureDate && urlDepartureDateEnd) {
+      form.setFieldValue('dateRange', [dayjs(urlDepartureDate), dayjs(urlDepartureDateEnd)]);
+    }
+    if (urlFlightType === '666权益卡航班' || urlFlightType === '2666权益卡航班') {
+      form.setFieldValue('flightType', urlFlightType);
+    }
+    if (urlViewMode === 'all' || urlViewMode === 'return' || urlViewMode === 'oneway' || urlViewMode === 'transfer') {
+      setViewMode(urlViewMode);
     }
 
     // 预设出发地兜底：不等接口返回就能选、能查，避免 Render 冷启动期间下拉框空着
     setAvailableOrigins(PRESET_CITIES);
     // 如果没有 URL 参数提供日期，使用今天~今天+30天（与目的地查询保持一致，命中缓存）
-    if (!urlDepartureDate && !urlReturnDate) {
+    if (!urlDepartureDate && !urlDepartureDateEnd) {
       const [defStart, defEnd] = getDefaultDateRange();
       form.setFieldValue('dateRange', [dayjs(defStart), dayjs(defEnd)]);
     }
@@ -517,6 +530,34 @@ function FlightMap() {
     setViewMode(mode);
   };
 
+  const openShare = () => {
+    const values = form.getFieldsValue();
+    const originVal = typeof values.origin === 'string' ? values.origin.trim() : '';
+    const [startDate, endDate] = values.dateRange || [];
+    if (!originVal) {
+      message.warning('请先选择出发地');
+      return;
+    }
+    if (!startDate || !endDate) {
+      message.warning('请先选择日期范围');
+      return;
+    }
+    const departureDate = startDate.format('YYYY-MM-DD');
+    const departureDateEnd = endDate.format('YYYY-MM-DD');
+    const flightType = values.flightType || '2666权益卡航班';
+    const viewLabels: Record<typeof viewMode, string> = {
+      all: '全部', return: '往返', oneway: '单程', transfer: '中转',
+    };
+    setShareSummary(`分享当前航线图条件：从 ${originVal} 出发 · ${departureDate} ~ ${departureDateEnd} · 权益卡 ${flightType.replace('权益卡航班', '')} · ${viewLabels[viewMode]}`);
+    setShareUrl(buildHashShareUrl('/flight-map', {
+      origin: originVal,
+      departureDate,
+      departureDateEnd,
+      flightType,
+      viewMode,
+    }));
+  };
+
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
       <header className="pageIntro" style={{ marginBottom: 0 }}>
@@ -559,7 +600,10 @@ function FlightMap() {
               </Col>
               <Col xs={24}>
                 <Form.Item>
-                  <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={loading} block>查询</Button>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={loading} style={{ flex: 1 }}>查询</Button>
+                    <Button icon={<ShareAltOutlined />} onClick={openShare} style={{ flex: 1 }}>分享</Button>
+                  </div>
                 </Form.Item>
               </Col>
             </Row>
@@ -580,7 +624,10 @@ function FlightMap() {
                 </Select>
               </Form.Item>
               <Form.Item>
-                <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={loading}>查询</Button>
+                <Space>
+                  <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={loading}>查询</Button>
+                  <Button icon={<ShareAltOutlined />} onClick={openShare}>分享</Button>
+                </Space>
               </Form.Item>
             </>
           )}
@@ -726,7 +773,13 @@ function FlightMap() {
           )}
         </Card>
       )}
-
+      <ShareLinkModal
+        open={Boolean(shareUrl)}
+        title="分享航线图"
+        summary={shareSummary}
+        url={shareUrl}
+        onClose={() => setShareUrl('')}
+      />
     </Space>
   );
 }
