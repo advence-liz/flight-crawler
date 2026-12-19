@@ -20,6 +20,7 @@
     "test:context": "node --test scripts/context.test.cjs",
     "test:startup": "node scripts/project.cjs smoke && node --test scripts/dev-lifecycle.test.cjs",
     "lint": "node backend/node_modules/eslint/bin/eslint.js --no-eslintrc --config .eslintrc.cjs --ext .cjs scripts",
-    "test:affected": "node scripts/affected.cjs"
+    "test:affected": "node scripts/affected.cjs",
+    "test:local": "node scripts/local-tests.cjs"
   }
 }

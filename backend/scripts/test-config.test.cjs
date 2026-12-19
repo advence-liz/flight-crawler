@@ -25,6 +25,23 @@ test('PostgreSQL spec list matches every backend spec that reads the regression 
   assert.ok(postgresSpecs.every(file => specs.some(spec => relative(resolve(backend, 'src'), spec).split('\\').join('/') === file)));
 });
 
+test('local unit config excludes browser and PostgreSQL specs', () => {
+  const local = require('../jest.local.config.js');
+  const unit = require('../jest.unit.config.js');
+  const specs = walk(resolve(backend, 'src'));
+  const browserSpecs = specs.filter(spec => spec.endsWith('.browser.spec.ts'));
+  assert.ok(browserSpecs.length > 0);
+  assert.deepEqual(local.testPathIgnorePatterns.slice(0, unit.testPathIgnorePatterns.length), unit.testPathIgnorePatterns);
+  assert.equal(local.testPathIgnorePatterns.length, unit.testPathIgnorePatterns.length + 1);
+  for (const spec of specs) {
+    const rel = relative(resolve(backend, 'src'), spec).split('\\').join('/');
+    const excluded = local.testPathIgnorePatterns.some(pattern => new RegExp(pattern).test(spec));
+    assert.equal(excluded, postgresSpecs.includes(rel) || rel.endsWith('.browser.spec.ts'), `local ignore mismatch: ${rel}`);
+  }
+  assert.equal(local.maxWorkers, unit.maxWorkers);
+  assert.equal(local.testEnvironment, unit.testEnvironment);
+});
+
 test('parallel unit config excludes exactly the serial PostgreSQL specs', () => {
   const unit = require('../jest.unit.config.js');
   const postgres = require('../jest.postgres.config.js');
