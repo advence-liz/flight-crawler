@@ -1,3 +1,6 @@
+@media (prefers-color-scheme: dark) {
+  .identity { border: 1px solid rgba(255, 255, 255, 0.12); }
+}
 .page {
   --ink: var(--label);
   --muted: var(--label-2);
@@ -11,9 +14,9 @@
   line-height: 1.55;
 }
 .page h1, .page h2, .page h3, .page p { margin: 0; }
-.page h1 { font-size: clamp(24px, 3vw, 33px); font-weight: 700; line-height: 1.18; letter-spacing: -0.02em; }
-.page h2 { font-size: 20px; line-height: 1.3; }
-.page h3 { font-size: 15px; }
+.page h1 { font-size: clamp(1.5rem, 3vw, 2.0625rem); font-weight: 700; line-height: 1.18; letter-spacing: -0.02em; }
+.page h2 { font-size: 1.25rem; line-height: 1.3; }
+.page h3 { font-size: 0.9375rem; }
 .page p { color: var(--muted); }
 .page a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: 4px; }
 .identity {
@@ -29,13 +32,13 @@
 .identityMain > div { min-width: 0; overflow-wrap: anywhere; }
 .identity .identityMain { padding: 25px 28px; align-items: center; }
 .identity h1 { color: #fff; }
-.identity strong { display: block; margin-top: 8px; font-size: 15px; }
-.identity p { color: #bfd4e3; font-size: 13px; }
+.identity strong { display: block; margin-top: 8px; font-size: 0.9375rem; }
+.identity p { color: #bfd4e3; font-size: 0.8125rem; }
 .avatar, .icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
-.avatar { width: 49px; height: 49px; border-radius: 14px; background: var(--accent-fill); color: var(--accent-text); font-size: 22px; }
+.avatar { width: 49px; height: 49px; border-radius: 14px; background: var(--accent-fill); color: var(--accent-text); font-size: 1.375rem; }
 .identity .avatar { width: 56px; height: 56px; border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.12); color: #ecf7ff; }
 .identityActions { display: grid; align-content: center; justify-items: start; gap: 11px; padding: 18px 22px; border-left: 1px solid rgba(255, 255, 255, 0.16); }
-.identityActions > span { color: #a9ebc7; font-size: 13px; font-weight: 600; }
+.identityActions > span { color: #a9ebc7; font-size: 0.8125rem; font-weight: 600; }
 .identityActions :global(.ant-btn) { border-color: rgba(255, 255, 255, 0.35); color: #f0f7fd; }
 .identityActions :global(.ant-btn:hover) { background: rgba(255, 255, 255, 0.12) !important; border-color: rgba(255, 255, 255, 0.55) !important; color: #fff !important; }
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, .46fr); align-items: start; gap: 16px; margin-top: 16px; }
@@ -43,7 +46,7 @@
 .connect, .aside { padding: 22px; min-width: 0; }
 .sectionHeading { display: flex; align-items: flex-start; gap: 12px; }
 .sectionHeading p, .aside p { margin: 5px 0 0; }
-.icon { width: 36px; height: 36px; border-radius: var(--radius-sm); background: var(--accent-fill); color: var(--accent-text); font-size: 18px; }
+.icon { width: 36px; height: 36px; border-radius: var(--radius-sm); background: var(--accent-fill); color: var(--accent-text); font-size: 1.125rem; }
 .aside h2 { margin-top: 12px; }
 .endpoint {
   display: grid;
@@ -56,13 +59,13 @@
   padding: 11px 12px;
   background: var(--wash);
 }
-.endpoint > span, .endpoint > small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
-.endpoint > code { color: var(--ink); overflow-wrap: anywhere; font-size: 13px; }
+.endpoint > span, .endpoint > small { grid-column: 1 / -1; color: var(--muted); font-size: 0.75rem; }
+.endpoint > code { color: var(--ink); overflow-wrap: anywhere; font-size: 0.8125rem; }
 .keyRow { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 17px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
-.active, .inactive { display: inline-block; margin-top: 3px; font-size: 13px; }
+.active, .inactive { display: inline-block; margin-top: 3px; font-size: 0.8125rem; }
 .active { color: var(--green-text); }
 .inactive { color: var(--muted); }
-.guideLink { display: inline-flex; align-items: center; gap: 5px; margin-top: 12px; color: var(--link); font-size: 14px; font-weight: 600; text-decoration: none; }
+.guideLink { display: inline-flex; align-items: center; gap: 5px; margin-top: 12px; color: var(--link); font-size: 0.875rem; font-weight: 600; text-decoration: none; }
 .guideLink:hover { text-decoration: underline; }
 .error { margin-top: 16px; }
 .compact { max-width: 500px; overflow: hidden; }
@@ -71,14 +74,14 @@
 .signInHeader p { margin-top: 6px; }
 .compact > .error { margin-inline: 24px; }
 .loading { display: flex; align-items: center; gap: 9px; color: var(--muted); }
-.page .methodHeading { margin-bottom: 14px; font-size: 16px; }
+.page .methodHeading { margin-bottom: 14px; font-size: 1rem; }
 .page .recommended { color: var(--link); font-weight: 600; }
 .alternative { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .alternative > div:not([hidden]) { margin-top: 14px; }
 .alternative [hidden] { display: none; }
 .providers { display: grid; gap: 8px; }
-.signInBody p { font-size: 13px; }
-.signupHelp { font-size: 13px; }
+.signInBody p { font-size: 0.8125rem; }
+.signupHelp { font-size: 0.8125rem; }
 .signupHelp summary { padding: 8px 0; color: var(--link); cursor: pointer; }
 .signupHelp summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
 .signupSteps { display: grid; gap: 8px; padding: 12px; border-radius: var(--radius-sm); background: var(--wash); }

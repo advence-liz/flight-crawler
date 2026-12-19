@@ -1,16 +1,17 @@
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
   --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
     'Hiragino Sans GB', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
 
   /* Surfaces (Apple semantic roles, light appearance) */
   --bg-grouped: #f2f2f7;
   --bg: #ffffff;
+  --bg-elevated: #ffffff;
   --bg-subtle: #f7f7fa;
   --fill-subtle: rgba(120, 120, 128, 0.1);
   --separator: #e5e5ea;
 
-  /* Labels — every value below reaches at least 4.5:1 on --bg and --bg-grouped */
+  /* Labels — every value below reaches at least 4.5:1 on --bg, --bg-grouped and --bg-subtle */
   --label: #1c1c1e;
   --label-2: #636366;
   --label-3: #6c6c70;
@@ -26,13 +27,134 @@
   --orange-fill: #fff4e6;
   --red-text: #d70015;
   --red-fill: #fff0f0;
+  --teal-text: #17796b;
   --focus-ring: #007aff;
+
+  /* Tinted borders, solid fills and badges (white text stays >= 4.5:1) */
+  --green-border: #c7e6d0;
+  --orange-border: #f0cfab;
+  --blue-border: #c8e0fb;
+  --red-border: #f0c2c2;
+  --teal-border: #c0d7d2;
+  --orange-solid: #b25000;
+  --orange-solid-hover: #9a4500;
+  --danger-solid: #d70015;
+  --danger-solid-hover: #b0000c;
+  --danger-solid-active: #8f000a;
+  --badge-neutral: #636366;
+  --badge-green: #1d7a3a;
+  --badge-orange: #b25000;
+
+  /* Brand header (stays dark in both appearances) */
+  --header-bg: rgba(12, 34, 57, 0.97);
+  --header-bg-solid: #0c2239;
+  --header-border: rgba(255, 255, 255, 0.09);
 
   /* Shape and elevation */
   --radius-sm: 10px;
   --radius-md: 14px;
   --radius-lg: 18px;
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.05);
+  --shadow-float: 0 12px 36px rgba(12, 34, 57, 0.18);
+  --shadow-float-soft: 0 4px 16px rgba(18, 43, 70, 0.15);
+  --shadow-composer: 0 2px 8px rgba(12, 34, 57, 0.06);
+
+  /* Header height including any top safe-area inset */
+  --app-header-height: calc(64px + env(safe-area-inset-top, 0px));
+}
+
+/* Dark appearance follows the system setting; there is no in-app toggle. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-grouped: #000000;
+    --bg: #1c1c1e;
+    --bg-elevated: #2c2c2e;
+    --bg-subtle: #2c2c2e;
+    --fill-subtle: rgba(120, 120, 128, 0.24);
+    --separator: #3a3a3c;
+
+    --label: #ffffff;
+    --label-2: #a6a6ab;
+    --label-3: #9a9aa0;
+
+    --accent: #409cff;
+    --accent-hover: #66b2ff;
+    --accent-text: #3f9eff;
+    --accent-fill: #112a45;
+    --green-text: #4cd964;
+    --green-fill: #132a1b;
+    --orange-text: #ffb340;
+    --orange-fill: #2c1e0c;
+    --red-text: #ff6961;
+    --red-fill: #2e1414;
+    --teal-text: #5fd1c0;
+    --focus-ring: #409cff;
+
+    --green-border: #245233;
+    --orange-border: #5c3d17;
+    --blue-border: #1e4a7a;
+    --red-border: #5c2825;
+    --teal-border: #23534d;
+    --orange-solid: #b25000;
+    --orange-solid-hover: #9a4500;
+    --danger-solid: #b33a33;
+    --danger-solid-hover: #c0392b;
+    --danger-solid-active: #9e2b25;
+    --badge-neutral: #636366;
+    --badge-green: #1d7a3a;
+    --badge-orange: #b25000;
+
+    --header-bg: rgba(9, 19, 30, 0.94);
+    --header-bg-solid: #09131e;
+    --header-border: rgba(255, 255, 255, 0.12);
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.35);
+    --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.6);
+    --shadow-float-soft: 0 4px 16px rgba(0, 0, 0, 0.5);
+    --shadow-composer: 0 2px 8px rgba(0, 0, 0, 0.35);
+  }
+}
+
+/* Increase Contrast: stronger labels, borders and focus rings in both appearances. */
+@media (prefers-contrast: more) {
+  :root {
+    --label: #000000;
+    --label-2: #3a3a3c;
+    --label-3: #48484a;
+    --separator: #8e8e93;
+    --accent-text: #004b9e;
+    --green-text: #0f5a26;
+    --orange-text: #7a3600;
+    --red-text: #b0000c;
+    --teal-text: #0b5f53;
+    --focus-ring: #005fcc;
+    --green-border: #5a9a6a;
+    --orange-border: #b07830;
+    --blue-border: #5a8ac0;
+    --red-border: #c07070;
+    --teal-border: #5a9a92;
+    --header-border: rgba(255, 255, 255, 0.3);
+  }
+}
+
+@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+  :root {
+    --label: #ffffff;
+    --label-2: #f2f2f7;
+    --label-3: #e5e5ea;
+    --separator: #8e8e93;
+    --accent-text: #9ccaff;
+    --green-text: #7ee787;
+    --orange-text: #ffd08a;
+    --red-text: #ffb4ad;
+    --teal-text: #8ff0e2;
+    --focus-ring: #9ccaff;
+    --green-border: #3d7a4e;
+    --orange-border: #8a5e25;
+    --blue-border: #3a6fa8;
+    --red-border: #8a4340;
+    --teal-border: #3d7a72;
+  }
 }
 
 * {
@@ -49,7 +171,7 @@ html {
 
 body {
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.55;
   color: var(--label);
   -webkit-font-smoothing: antialiased;
@@ -60,6 +182,7 @@ body {
 
 #root {
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 button,
@@ -91,19 +214,47 @@ summary:focus-visible {
 .ant-tag.ant-tag-success {
   color: var(--green-text);
   background: var(--green-fill);
-  border-color: #c7e6d0;
+  border-color: var(--green-border);
 }
 .ant-tag.ant-tag-orange,
 .ant-tag.ant-tag-warning {
   color: var(--orange-text);
   background: var(--orange-fill);
-  border-color: #f0cfab;
+  border-color: var(--orange-border);
 }
 .ant-tag.ant-tag-blue,
 .ant-tag.ant-tag-processing {
   color: var(--accent-text);
   background: var(--accent-fill);
-  border-color: #c8e0fb;
+  border-color: var(--blue-border);
+}
+.ant-tag.ant-tag-red,
+.ant-tag.ant-tag-error {
+  color: var(--red-text);
+  background: var(--red-fill);
+  border-color: var(--red-border);
+}
+
+/* Ant Design derives the dangerous solid button fill from the same error
+   token used for text; in dark appearance that fill is too light for white
+   text, so keep the destructive fill on its own accessible solid token. */
+.ant-btn.ant-btn-color-dangerous.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled),
+.ant-btn.ant-btn-dangerous.ant-btn-primary:not(:disabled):not(.ant-btn-disabled) {
+  background: var(--danger-solid) !important;
+  border-color: var(--danger-solid) !important;
+  color: #fff !important;
+}
+.ant-btn.ant-btn-color-dangerous.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):hover,
+.ant-btn.ant-btn-dangerous.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):hover {
+  background: var(--danger-solid-hover) !important;
+  border-color: var(--danger-solid-hover) !important;
+  color: #fff !important;
+}
+.ant-btn.ant-btn-color-dangerous.ant-btn-variant-solid:not(:disabled):not(.ant-btn-disabled):active,
+.ant-btn.ant-btn-dangerous.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):active {
+  background: var(--danger-solid-active) !important;
+  border-color: var(--danger-solid-active) !important;
+  color: #fff !important;
 }
 
 .ant-alert {
@@ -125,14 +276,14 @@ summary:focus-visible {
   gap: 6px;
   margin-bottom: 6px;
   color: var(--accent-text);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
 .pageTitle {
   margin: 0;
   color: var(--label);
-  font-size: clamp(24px, 2.6vw, 32px);
+  font-size: clamp(1.5rem, 2.6vw, 2rem);
   font-weight: 700;
   line-height: 1.22;
   letter-spacing: -0.02em;
@@ -140,23 +291,23 @@ summary:focus-visible {
 .pageSubtitle {
   margin-top: 6px;
   color: var(--label-2);
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.6;
 }
 @media (max-width: 767px) {
-  .pageTitle { font-size: 24px; }
+  .pageTitle { font-size: 1.5rem; }
 }
 
 /* ─── 移动端全局优化 ─────────────────────────────────────── */
 
 @media (max-width: 768px) {
   body {
-    font-size: 15px;
+    font-size: 0.9375rem;
   }
 
   /* 表格字体缩小 */
   .ant-table {
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
 
   /* Modal 边距优化 */
@@ -172,11 +323,11 @@ summary:focus-visible {
 
   /* 统计卡片字体调整 */
   .ant-statistic-title {
-    font-size: 12px;
+    font-size: 0.75rem;
   }
 
   .ant-statistic-content {
-    font-size: 18px;
+    font-size: 1.125rem;
   }
 
   /* Form 表单优化 */
@@ -237,8 +388,8 @@ summary:focus-visible {
   .ant-picker-cell-inner {
     min-width: 24px !important;
     height: 24px !important;
-    line-height: 24px !important;
-    font-size: 13px !important;
+    line-height: 1.5rem !important;
+    font-size: 0.8125rem !important;
   }
 
   /* Tab 标签优化 */
@@ -248,12 +399,12 @@ summary:focus-visible {
 
   .ant-tabs-tab {
     padding: 11px 4px !important;
-    font-size: 14px !important;
+    font-size: 0.875rem !important;
   }
 
   .ant-menu-item {
     min-height: 44px;
-    line-height: 44px;
+    line-height: 2.75rem;
   }
 
   .ant-tabs-tab-btn {
@@ -266,11 +417,17 @@ summary:focus-visible {
   }
 
   .ant-tabs-tab .ant-badge-count {
-    font-size: 11px !important;
+    font-size: 0.6875rem !important;
     height: 16px !important;
-    line-height: 16px !important;
+    line-height: 1rem !important;
     min-width: 16px !important;
     padding: 0 4px !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :focus-visible {
+    outline-width: 3px !important;
   }
 }
 

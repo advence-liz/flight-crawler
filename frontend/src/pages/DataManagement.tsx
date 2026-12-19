@@ -364,7 +364,7 @@ function DataManagement() {
       content: (
         <div>
           <p>将清理 90 天前的日志记录。</p>
-          <p style={{ color: '#ff4d4f' }}>此操作不可恢复，请确认！</p>
+          <p style={{ color: 'var(--red-text)' }}>此操作不可恢复，请确认！</p>
         </div>
       ),
       okText: '确认清理',
@@ -391,7 +391,7 @@ function DataManagement() {
       icon: <ExclamationCircleOutlined />,
       content: (
         <div>
-          <p style={{ color: '#ff4d4f', fontWeight: 'bold' }}>
+          <p style={{ color: 'var(--red-text)', fontWeight: 'bold' }}>
             ⚠️ 危险操作！将删除所有日志记录！
           </p>
           <p>此操作不可恢复，请谨慎操作！</p>
@@ -496,7 +496,7 @@ function DataManagement() {
       key: 'flightCount',
       render: (count?: number) => {
         if (count === undefined) return '-';
-        return <span style={{ color: '#3f8600', fontWeight: 'bold' }}>{count} 条</span>;
+        return <span style={{ color: 'var(--green-text)', fontWeight: 'bold' }}>{count} 条</span>;
       },
     },
     {
@@ -606,10 +606,10 @@ function DataManagement() {
               {/* 整体计划摘要 */}
               <Card
                 size="small"
-                style={{ marginBottom: 12, background: '#f0f5ff' }}
+                style={{ marginBottom: 12, background: 'var(--accent-fill)' }}
                 title={
                   <Space>
-                    <CheckCircleOutlined style={{ color: '#1890ff' }} />
+                    <CheckCircleOutlined style={{ color: 'var(--accent-text)' }} />
                     <Text strong>执行计划摘要</Text>
                   </Space>
                 }
@@ -629,7 +629,7 @@ function DataManagement() {
               {/* 种子机场 */}
               <Card
                 size="small"
-                style={{ marginBottom: 12, background: '#f6ffed' }}
+                style={{ marginBottom: 12, background: 'var(--green-fill)' }}
                 title={<Text strong>🌍 种子机场（{discoverPlan.seedAirports.length} 个）</Text>}
               >
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
@@ -642,7 +642,7 @@ function DataManagement() {
               {/* 每日任务 */}
               <Card
                 size="small"
-                style={{ background: '#fffbe6' }}
+                style={{ background: 'var(--orange-fill)' }}
                 title={<Text strong>📅 每日任务详情</Text>}
               >
                 <Space direction="vertical" style={{ width: '100%' }}>
@@ -650,7 +650,7 @@ function DataManagement() {
                     <Card
                       key={task.taskId}
                       size="small"
-                      style={{ background: '#fafafa' }}
+                      style={{ background: 'var(--bg-subtle)' }}
                       title={`任务 ${task.taskId}：${task.date}`}
                     >
                       <Descriptions column={1} size="small">
@@ -688,7 +688,7 @@ function DataManagement() {
                   title="发现机场数"
                   value={discoverResult.airportCount}
                   suffix="个"
-                  valueStyle={{ color: '#3f8600' }}
+                  valueStyle={{ color: 'var(--green-text)' }}
                 />
               </Col>
               <Col span={12}>
@@ -696,7 +696,7 @@ function DataManagement() {
                   title="爬取航班数"
                   value={discoverResult.flightCount}
                   suffix="条"
-                  valueStyle={{ color: '#1890ff' }}
+                  valueStyle={{ color: 'var(--accent-text)' }}
                 />
               </Col>
             </Row>
@@ -743,10 +743,10 @@ function DataManagement() {
               {/* 整体计划摘要 */}
               <Card
                 size="small"
-                style={{ marginBottom: 12, background: '#f0f5ff' }}
+                style={{ marginBottom: 12, background: 'var(--accent-fill)' }}
                 title={
                   <Space>
-                    <CheckCircleOutlined style={{ color: '#1890ff' }} />
+                    <CheckCircleOutlined style={{ color: 'var(--accent-text)' }} />
                     <Text strong>执行计划摘要</Text>
                   </Space>
                 }
@@ -776,7 +776,7 @@ function DataManagement() {
               {/* 城市列表 */}
               <Card
                 size="small"
-                style={{ marginBottom: 12, background: '#f6ffed' }}
+                style={{ marginBottom: 12, background: 'var(--green-fill)' }}
                 title={
                   <Space>
                     <Text strong>🌍 爬取城市列表 ({executionPlan.totalAirports} 个)</Text>
@@ -795,7 +795,7 @@ function DataManagement() {
               {/* 子任务详情 */}
               <Card
                 size="small"
-                style={{ background: '#fffbe6' }}
+                style={{ background: 'var(--orange-fill)' }}
                 title={
                   <Space>
                     <Text strong>📅 每日任务详情</Text>
@@ -807,7 +807,7 @@ function DataManagement() {
                     <Card
                       key={task.taskId}
                       size="small"
-                      style={{ background: '#fafafa' }}
+                      style={{ background: 'var(--bg-subtle)' }}
                       title={`任务 ${task.taskId}: ${task.date}`}
                     >
                       <Descriptions column={1} size="small">
@@ -862,7 +862,7 @@ function DataManagement() {
                   title="成功任务"
                   value={refreshResult.executionResult.successTasks}
                   suffix="个"
-                  valueStyle={{ color: '#3f8600' }}
+                  valueStyle={{ color: 'var(--green-text)' }}
                 />
               </Col>
               <Col span={8}>
@@ -870,7 +870,7 @@ function DataManagement() {
                   title="失败任务"
                   value={refreshResult.executionResult.failedTasks}
                   suffix="个"
-                  valueStyle={{ color: refreshResult.executionResult.failedTasks > 0 ? '#cf1322' : '#3f8600' }}
+                  valueStyle={{ color: refreshResult.executionResult.failedTasks > 0 ? 'var(--red-text)' : 'var(--green-text)' }}
                 />
               </Col>
               <Col span={8}>
@@ -878,7 +878,7 @@ function DataManagement() {
                   title="爬取航班"
                   value={refreshResult.executionResult.totalCount}
                   suffix="条"
-                  valueStyle={{ color: '#1890ff' }}
+                  valueStyle={{ color: 'var(--accent-text)' }}
                 />
               </Col>
             </Row>
@@ -905,7 +905,7 @@ function DataManagement() {
               <Statistic
                 title="成功"
                 value={logStats.successCount}
-                valueStyle={{ fontSize: '24px', color: '#3f8600' }}
+                valueStyle={{ fontSize: '24px', color: 'var(--green-text)' }}
               />
             </Card>
           </Col>
@@ -914,7 +914,7 @@ function DataManagement() {
               <Statistic
                 title="失败"
                 value={logStats.failedCount}
-                valueStyle={{ fontSize: '24px', color: '#cf1322' }}
+                valueStyle={{ fontSize: '24px', color: 'var(--red-text)' }}
               />
             </Card>
           </Col>
@@ -923,7 +923,7 @@ function DataManagement() {
               <Statistic
                 title="执行中"
                 value={logStats.runningCount}
-                valueStyle={{ fontSize: '24px', color: '#faad14' }}
+                valueStyle={{ fontSize: '24px', color: 'var(--orange-text)' }}
               />
               {logStats.runningCount > 0 && (
                 <Button
@@ -1141,24 +1141,24 @@ function DataManagement() {
                         return (
                           <Descriptions.Item label={`任务明细（${rows.length} 个）`}>
                             <div style={{ maxHeight: 300, overflow: 'auto' }}>
-                              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
                                 <thead>
-                                  <tr style={{ background: '#f0f0f0', position: 'sticky', top: 0 }}>
-                                    {!isArray && <th style={{ padding: '4px 8px', textAlign: 'left', border: '1px solid #e0e0e0' }}>机场</th>}
-                                    <th style={{ padding: '4px 8px', textAlign: 'left', border: '1px solid #e0e0e0' }}>日期</th>
-                                    <th style={{ padding: '4px 8px', textAlign: 'right', border: '1px solid #e0e0e0' }}>航班数</th>
-                                    <th style={{ padding: '4px 8px', textAlign: 'center', border: '1px solid #e0e0e0' }}>状态</th>
+                                  <tr style={{ background: 'var(--bg-subtle)', position: 'sticky', top: 0 }}>
+                                    {!isArray && <th style={{ padding: '4px 8px', textAlign: 'left', border: '1px solid var(--separator)' }}>机场</th>}
+                                    <th style={{ padding: '4px 8px', textAlign: 'left', border: '1px solid var(--separator)' }}>日期</th>
+                                    <th style={{ padding: '4px 8px', textAlign: 'right', border: '1px solid var(--separator)' }}>航班数</th>
+                                    <th style={{ padding: '4px 8px', textAlign: 'center', border: '1px solid var(--separator)' }}>状态</th>
                                   </tr>
                                 </thead>
                                 <tbody>
                                   {rows.map(row => (
-                                    <tr key={row.key} style={{ borderBottom: '1px solid #f0f0f0' }}>
-                                      {!isArray && <td style={{ padding: '3px 8px', border: '1px solid #e0e0e0' }}>{row.airport}</td>}
-                                      <td style={{ padding: '3px 8px', border: '1px solid #e0e0e0' }}>{row.date}</td>
-                                      <td style={{ padding: '3px 8px', textAlign: 'right', border: '1px solid #e0e0e0', color: row.count > 0 ? 'var(--green-text)' : 'var(--label-2)', fontWeight: row.count > 0 ? 600 : 400 }}>
+                                    <tr key={row.key} style={{ borderBottom: '1px solid var(--separator)' }}>
+                                      {!isArray && <td style={{ padding: '3px 8px', border: '1px solid var(--separator)' }}>{row.airport}</td>}
+                                      <td style={{ padding: '3px 8px', border: '1px solid var(--separator)' }}>{row.date}</td>
+                                      <td style={{ padding: '3px 8px', textAlign: 'right', border: '1px solid var(--separator)', color: row.count > 0 ? 'var(--green-text)' : 'var(--label-2)', fontWeight: row.count > 0 ? 600 : 400 }}>
                                         {row.count}
                                       </td>
-                                      <td style={{ padding: '3px 8px', textAlign: 'center', border: '1px solid #e0e0e0' }}>
+                                      <td style={{ padding: '3px 8px', textAlign: 'center', border: '1px solid var(--separator)' }}>
                                         <Tag color={row.success ? 'success' : 'default'} style={{ margin: 0 }}>
                                           {row.success ? '成功' : (isArray ? '失败' : '无数据')}
                                         </Tag>
@@ -1184,7 +1184,7 @@ function DataManagement() {
                             <Tag color="blue">预计耗时：{details.executionPlan.estimatedTime}</Tag>
                           </div>
                           {details.executionPlan.dateRange && (
-                            <div style={{ fontSize: 12, color: 'var(--label-2)' }}>
+                            <div style={{ fontSize: '0.75rem', color: 'var(--label-2)' }}>
                               日期范围：{details.executionPlan.dateRange[0]} ~ {details.executionPlan.dateRange[details.executionPlan.dateRange.length - 1]}
                             </div>
                           )}
@@ -1200,7 +1200,7 @@ function DataManagement() {
                         'totalDeleted', 'totalSaved', 'failedAirports'].includes(key)
                     ).length > 0 && (
                       <Descriptions.Item label="其他信息">
-                        <pre style={{ maxHeight: 300, overflow: 'auto', background: '#f5f5f5', padding: 8, borderRadius: 4, fontSize: 12 }}>
+                        <pre style={{ maxHeight: 300, overflow: 'auto', background: 'var(--bg-subtle)', padding: 8, borderRadius: 4, fontSize: '0.75rem' }}>
                           {JSON.stringify(
                             Object.fromEntries(
                               Object.entries(details).filter(([key]) =>
@@ -1221,7 +1221,7 @@ function DataManagement() {
                 // 如果解析失败，显示原始内容
                 return (
                   <Descriptions.Item label="详细信息">
-                    <pre style={{ background: '#f5f5f5', padding: '8px', borderRadius: '4px' }}>
+                    <pre style={{ background: 'var(--bg-subtle)', padding: '8px', borderRadius: '4px' }}>
                       {typeof selectedLog.details === 'string'
                         ? selectedLog.details
                         : JSON.stringify(selectedLog.details, null, 2)}
@@ -1286,7 +1286,7 @@ function DataManagement() {
                   dataIndex: 'flightCount',
                   key: 'flightCount',
                   render: (v: number) => (
-                    <span style={{ color: '#3f8600', fontWeight: 'bold' }}>{v || 0} 条</span>
+                    <span style={{ color: 'var(--green-text)', fontWeight: 'bold' }}>{v || 0} 条</span>
                   ),
                 },
                 {
@@ -1303,7 +1303,7 @@ function DataManagement() {
                   dataIndex: 'errorMessage',
                   key: 'errorMessage',
                   render: (v?: string) => v
-                    ? <Text type="danger" style={{ fontSize: 12 }}>{v}</Text>
+                    ? <Text type="danger" style={{ fontSize: '0.75rem' }}>{v}</Text>
                     : '-',
                 },
               ]}
@@ -1321,7 +1321,7 @@ export default DataManagement;
 const style = document.createElement('style');
 style.textContent = `
   .running-task-row {
-    background-color: #e6f7ff !important;
+    background-color: var(--accent-fill) !important;
   }
 `;
 document.head.appendChild(style);

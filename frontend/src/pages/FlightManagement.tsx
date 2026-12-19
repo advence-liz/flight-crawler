@@ -466,12 +466,12 @@ function FlightManagement() {
         </Col>
         <Col xs={12} sm={6}>
           <Card>
-            <Statistic title="666权益卡航班" value={stats.cardType666Count} valueStyle={{ color: '#1890ff' }} />
+            <Statistic title="666权益卡航班" value={stats.cardType666Count} valueStyle={{ color: 'var(--accent-text)' }} />
           </Card>
         </Col>
         <Col xs={12} sm={6}>
           <Card>
-            <Statistic title="2666权益卡航班" value={stats.cardType2666Count} valueStyle={{ color: '#52c41a' }} />
+            <Statistic title="2666权益卡航班" value={stats.cardType2666Count} valueStyle={{ color: 'var(--green-text)' }} />
           </Card>
         </Col>
       </Row>

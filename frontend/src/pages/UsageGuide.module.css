@@ -17,20 +17,20 @@
 }
 
 .guide h1, .guide h2, .guide h3 { color: var(--ink); line-height: 1.35; }
-.guide h1 { font-size: clamp(27px, 4vw, 36px); font-weight: 700; letter-spacing: -0.025em; }
-.guide h2 { font-size: clamp(19px, 2.5vw, 24px); margin-bottom: 16px; }
-.guide h3 { font-size: 16px; margin-bottom: 5px; }
+.guide h1 { font-size: clamp(1.6875rem, 4vw, 2.25rem); font-weight: 700; letter-spacing: -0.025em; }
+.guide h2 { font-size: clamp(1.1875rem, 2.5vw, 1.5rem); margin-bottom: 16px; }
+.guide h3 { font-size: 1rem; margin-bottom: 5px; }
 .guide p { margin: 4px 0 0; color: var(--muted); }
 .guide a { color: var(--accent); }
 .guide a:focus-visible, .code:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: 4px; }
 .header { display: flex; align-items: flex-start; gap: 14px; }
-.header > :first-child { padding: 10px; font-size: 24px; color: var(--accent-text); background: var(--accent-fill); border-radius: var(--radius-sm); }
-.snapshot { padding: 8px 0 14px; font-size: 13px; }
+.header > :first-child { padding: 10px; font-size: 1.5rem; color: var(--accent-text); background: var(--accent-fill); border-radius: var(--radius-sm); }
+.snapshot { padding: 8px 0 14px; font-size: 0.8125rem; }
 .panel { padding-top: 4px; }
 .board { border-block: 1px solid var(--line); }
 .board section { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 16px 0; }
 .board section + section { border-top: 1px solid var(--line); }
-.board section > :first-child { color: var(--accent-text); padding-top: 4px; font-size: 18px; }
+.board section > :first-child { color: var(--accent-text); padding-top: 4px; font-size: 1.125rem; }
 .board section > a { align-self: center; font-weight: 600; padding: 6px 0; text-decoration: none; }
 .board section > a:hover { text-decoration: underline; }
 .example { margin-top: 20px; padding: 14px 16px; border-left: 3px solid var(--accent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--accent-fill); }
@@ -54,9 +54,9 @@
 .developerConfigs[open] { padding-bottom: 12px; }
 .codeHeader { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .codeHeader > code { margin-right: auto; }
-.code { margin: 8px 0; padding: 12px; background: var(--tint); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: auto; font-size: 12px; }
+.code { margin: 8px 0; padding: 12px; background: var(--tint); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: auto; font-size: 0.75rem; }
 .wrappedCode { white-space: pre-wrap; overflow-wrap: anywhere; }
-.configHelp, .copyNotice { font-size: 13px; }
+.configHelp, .copyNotice { font-size: 0.8125rem; }
 .errors { margin-top: 8px; }
 .errors > div { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 8px; margin-bottom: 6px; }
 .errors dd { margin: 0; color: var(--muted); }
@@ -64,7 +64,7 @@
 @media (max-width: 520px) {
   .guide { padding: 16px; }
   .header { gap: 9px; }
-  .header > :first-child { padding: 7px; font-size: 19px; }
+  .header > :first-child { padding: 7px; font-size: 1.1875rem; }
   .board section { gap: 6px 8px; grid-template-columns: 20px minmax(0, 1fr); }
   .board section > a { grid-column: 2; }
   .steps { padding-left: 18px; }

@@ -35,8 +35,8 @@
 }
 
 .cute-loader__text {
-  font-size: 13px;
-  color: #636366;
+  font-size: 0.8125rem;
+  color: var(--label-2);
   white-space: nowrap;
   text-align: center;
 }

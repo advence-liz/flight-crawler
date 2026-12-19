@@ -3,7 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#0c2239" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#09131e" media="(prefers-color-scheme: dark)" />
     <title>随心飞特价行程分析工具</title>
 
     <!-- 提前建立到接口域名（Render 后端）的连接：国内到美国机房每个 RTT 150~250ms，
@@ -14,28 +17,66 @@
     <!-- 首屏骨架：JS 体积 ~400KB(gzip)，国内慢网下要等几秒才有内容，
          这段纯 CSS 骨架先顶上，React 挂载后自动被替换 -->
     <style>
+      :root {
+        color-scheme: light dark;
+        --boot-bg: #f2f2f7;
+        --boot-surface: #ffffff;
+        --boot-label: #1c1c1e;
+        --boot-muted: #636366;
+        --boot-border: #e5e5ea;
+        --boot-header: #0c2239;
+        --boot-shimmer-a: #eceef2;
+        --boot-shimmer-b: #f7f7fa;
+        --boot-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.05);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --boot-bg: #000000;
+          --boot-surface: #1c1c1e;
+          --boot-label: #ffffff;
+          --boot-muted: #a6a6ab;
+          --boot-border: #3a3a3c;
+          --boot-header: #09131e;
+          --boot-shimmer-a: #242426;
+          --boot-shimmer-b: #343438;
+          --boot-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.35);
+        }
+      }
       html, body {
         margin: 0;
-        background: #f2f2f7;
+        background: var(--boot-bg);
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-        color: #1c1c1e;
+        color: var(--boot-label);
       }
-      .boot-bar { height: 64px; background: #0c2239; }
-      .boot-wrap { max-width: 1240px; margin: 0 auto; padding: 24px clamp(16px, 3vw, 32px); }
+      .boot-bar {
+        height: calc(64px + env(safe-area-inset-top, 0px));
+        padding-top: env(safe-area-inset-top, 0px);
+        box-sizing: border-box;
+        background: var(--boot-header);
+      }
+      .boot-wrap {
+        max-width: 1240px;
+        margin: 0 auto;
+        padding:
+          24px
+          max(clamp(16px, 3vw, 32px), env(safe-area-inset-right, 0px))
+          max(24px, env(safe-area-inset-bottom, 0px))
+          max(clamp(16px, 3vw, 32px), env(safe-area-inset-left, 0px));
+      }
       .boot-card {
-        background: #fff; border-radius: 16px; padding: 20px;
-        border: 1px solid #e5e5ea;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px rgba(15, 23, 42, 0.05);
+        background: var(--boot-surface); border-radius: 16px; padding: 20px;
+        border: 1px solid var(--boot-border);
+        box-shadow: var(--boot-shadow);
       }
       .boot-preview { margin-top: 16px; line-height: 1.6; }
-      .boot-preview h2 { margin: 0; font-size: 19px; color: #1c1c1e; }
-      .boot-preview p { color: #636366; }
+      .boot-preview h2 { margin: 0; font-size: 1.1875rem; color: var(--boot-label); }
+      .boot-preview p { color: var(--boot-muted); }
       .boot-preview ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 24px; padding-left: 20px; margin-bottom: 0; }
       .boot-row { display: flex; gap: 12px; flex-wrap: wrap; }
       .boot-item { flex: 1 1 160px; }
       .boot-label, .boot-field {
         border-radius: 10px;
-        background: linear-gradient(90deg, #eceef2 25%, #f7f7fa 37%, #eceef2 63%);
+        background: linear-gradient(90deg, var(--boot-shimmer-a) 25%, var(--boot-shimmer-b) 37%, var(--boot-shimmer-a) 63%);
         background-size: 400% 100%;
         animation: boot-shimmer 1.4s ease infinite;
       }

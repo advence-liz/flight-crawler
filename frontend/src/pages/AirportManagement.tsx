@@ -369,7 +369,7 @@ function AirportManagement() {
             <Statistic
               title="总机场数"
               value={stats.total}
-              valueStyle={{ color: '#1890ff' }}
+              valueStyle={{ color: 'var(--accent-text)' }}
             />
           </Card>
         </Col>
@@ -378,7 +378,7 @@ function AirportManagement() {
             <Statistic
               title="启用数"
               value={stats.enabledCount}
-              valueStyle={{ color: '#52c41a' }}
+              valueStyle={{ color: 'var(--green-text)' }}
             />
           </Card>
         </Col>
@@ -387,7 +387,7 @@ function AirportManagement() {
             <Statistic
               title="禁用数"
               value={stats.disabledCount}
-              valueStyle={{ color: '#d9d9d9' }}
+              valueStyle={{ color: 'var(--label-3)' }}
             />
           </Card>
         </Col>
@@ -396,7 +396,7 @@ function AirportManagement() {
             <Statistic
               title="关联航班"
               value={airports.length}
-              valueStyle={{ color: '#faad14' }}
+              valueStyle={{ color: 'var(--orange-text)' }}
             />
           </Card>
         </Col>

@@ -1,6 +1,6 @@
 .page { max-width: 1000px; margin-inline: auto; min-width: 0; }
 .page h1 { margin: 0 0 8px; }
-.page h2 { font-size: 19px; margin: 0 0 12px; }
+.page h2 { font-size: 1.1875rem; margin: 0 0 12px; }
 .filters { margin-block: 8px 20px; }
 .total { font-variant-numeric: tabular-nums; line-height: 1.8; }
 .total strong { white-space: nowrap; }

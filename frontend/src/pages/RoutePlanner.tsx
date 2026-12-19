@@ -161,15 +161,15 @@ function RouteTimeline({ route, color = 'blue' }: RouteTimelineProps) {
       children: (
         <div>
           <Space size={4}>
-            <Tag style={{ fontFamily: 'monospace', fontSize: 11 }}>{seg.flightNo}</Tag>
+            <Tag style={{ fontFamily: 'monospace', fontSize: '0.6875rem' }}>{seg.flightNo}</Tag>
             {cardLabelOf(seg.cardType) && (
-              <Tag color="purple" style={{ fontSize: 10 }}>{cardLabelOf(seg.cardType)}</Tag>
+              <Tag color="purple" style={{ fontSize: '0.625rem' }}>{cardLabelOf(seg.cardType)}</Tag>
             )}
             <span style={{ fontWeight: 500 }}>{seg.origin}</span>
-            <ArrowRightOutlined style={{ fontSize: 10, color: 'var(--label-2)' }} />
+            <ArrowRightOutlined style={{ fontSize: '0.625rem', color: 'var(--label-2)' }} />
             <span style={{ fontWeight: 500 }}>{seg.destination}</span>
           </Space>
-          <div style={{ color: '#888', fontSize: 12, marginTop: 2 }}>
+          <div style={{ color: 'var(--label-2)', fontSize: '0.75rem', marginTop: 2 }}>
             {formatDate(seg.departureTime)} → {formatDate(seg.arrivalTime)}
             <span style={{ marginLeft: 8, color: 'var(--label-2)' }}>({formatDuration(seg.duration)})</span>
           </div>
@@ -182,9 +182,9 @@ function RouteTimeline({ route, color = 'blue' }: RouteTimelineProps) {
       const layover = route.layovers[idx];
       items.push({
         color: 'gray',
-        dot: <ClockCircleOutlined style={{ fontSize: 10 }} />,
+        dot: <ClockCircleOutlined style={{ fontSize: '0.625rem' }} />,
         children: (
-          <div style={{ color: '#aaa', fontSize: 12 }}>
+          <div style={{ color: 'var(--label-2)', fontSize: '0.75rem' }}>
             在 <strong>{layover.city}</strong> 候机 {formatDuration(layover.duration)}
           </div>
         ),
@@ -207,7 +207,7 @@ function RoundTripCard({ result, index }: RoundTripCardProps) {
 
   const header = (
     <Space size={4} wrap>
-      <span style={{ color: 'var(--label-2)', fontSize: 12 }}>#{index}</span>
+      <span style={{ color: 'var(--label-2)', fontSize: '0.75rem' }}>#{index}</span>
       {result.noLeaveNeeded
         ? <Tag color="success" style={{ margin: 0 }}>不请假</Tag>
         : <Tag color="warning" style={{ margin: 0 }}>请 {result.leaveDays} 天</Tag>
@@ -223,9 +223,9 @@ function RoundTripCard({ result, index }: RoundTripCardProps) {
 
   return (
     <Card size="small" style={{ height: '100%' }} title={header}>
-      <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>
+      <div style={{ fontSize: '0.75rem', color: 'var(--label-2)', marginBottom: 8 }}>
         {relativeWeekLabel(result.departDate) && (
-          <span style={{ color: '#1677ff', marginRight: 6 }}>{relativeWeekLabel(result.departDate)}</span>
+          <span style={{ color: 'var(--accent-text)', marginRight: 6 }}>{relativeWeekLabel(result.departDate)}</span>
         )}
         {formatDayWithWeekday(result.departDate)} 出发 · {formatDayWithWeekday(result.returnDate)} 返回
         {typeof result.nights === 'number' && (
@@ -237,7 +237,7 @@ function RoundTripCard({ result, index }: RoundTripCardProps) {
       </div>
       <div style={{ marginBottom: 4 }}>
         <Tag color="blue">✈ 去程</Tag>
-        <span style={{ color: '#888', fontSize: 12, marginLeft: 4 }}>
+        <span style={{ color: 'var(--label-2)', fontSize: '0.75rem', marginLeft: 4 }}>
           {formatDuration(result.outbound.totalDuration)}
           {result.outbound.transferCount > 0 && ` · ${result.outbound.transferCount} 次中转`}
         </span>
@@ -246,7 +246,7 @@ function RoundTripCard({ result, index }: RoundTripCardProps) {
       <Divider style={{ margin: '8px 0' }} dashed />
       <div style={{ marginBottom: 4 }}>
         <Tag color="orange">↩ 返程</Tag>
-        <span style={{ color: '#888', fontSize: 12, marginLeft: 4 }}>
+        <span style={{ color: 'var(--label-2)', fontSize: '0.75rem', marginLeft: 4 }}>
           {formatDuration(result.return.totalDuration)}
           {result.return.transferCount > 0 && ` · ${result.return.transferCount} 次中转`}
         </span>
@@ -274,16 +274,16 @@ function ExploreCard({ dest, onViewAll }: ExploreCardProps) {
       style={{ height: '100%' }}
       title={
         <Space wrap>
-          <span style={{ fontSize: 15, fontWeight: 600 }}>{dest.city}</span>
+          <span style={{ fontSize: '0.9375rem', fontWeight: 600 }}>{dest.city}</span>
           {isDirect
-            ? <Tag color="green" style={{ fontSize: 11 }}>直飞往返</Tag>
-            : <Tag color="orange" style={{ fontSize: 11 }}>含中转</Tag>
+            ? <Tag color="green" style={{ fontSize: '0.6875rem' }}>直飞往返</Tag>
+            : <Tag color="orange" style={{ fontSize: '0.6875rem' }}>含中转</Tag>
           }
           {dest.noLeaveNeeded
-            ? <Tag color="success" style={{ fontSize: 11 }}>不请假</Tag>
-            : <Tag color="warning" style={{ fontSize: 11 }}>请 {dest.leaveDays} 天</Tag>
+            ? <Tag color="success" style={{ fontSize: '0.6875rem' }}>不请假</Tag>
+            : <Tag color="warning" style={{ fontSize: '0.6875rem' }}>请 {dest.leaveDays} 天</Tag>
           }
-          {dest.holiday && <Tag color="magenta" style={{ fontSize: 11 }}>{dest.holiday}</Tag>}
+          {dest.holiday && <Tag color="magenta" style={{ fontSize: '0.6875rem' }}>{dest.holiday}</Tag>}
         </Space>
       }
       extra={
@@ -292,16 +292,16 @@ function ExploreCard({ dest, onViewAll }: ExploreCardProps) {
         </Button>
       }
     >
-      <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>
+      <div style={{ fontSize: '0.75rem', color: 'var(--label-2)', marginBottom: 8 }}>
         {relativeWeekLabel(dest.departDate) && (
-          <span style={{ color: '#1677ff', marginRight: 6 }}>{relativeWeekLabel(dest.departDate)}</span>
+          <span style={{ color: 'var(--accent-text)', marginRight: 6 }}>{relativeWeekLabel(dest.departDate)}</span>
         )}
         {formatDayWithWeekday(dest.departDate)} 出发 · {formatDayWithWeekday(dest.returnDate)} 返回
         {typeof dest.nights === 'number' && (dest.nights > 0 ? ` · 住 ${dest.nights} 晚` : ' · 当天往返')}
       </div>
       <div style={{ marginBottom: 4 }}>
         <Tag color="blue">✈ 去程</Tag>
-        <span style={{ color: '#888', fontSize: 12, marginLeft: 4 }}>
+        <span style={{ color: 'var(--label-2)', fontSize: '0.75rem', marginLeft: 4 }}>
           {formatDuration(out.totalDuration)}
           {out.transferCount > 0 && ` · ${out.transferCount} 次中转`}
         </span>
@@ -312,7 +312,7 @@ function ExploreCard({ dest, onViewAll }: ExploreCardProps) {
 
       <div style={{ marginBottom: 4 }}>
         <Tag color="orange">↩ 返程</Tag>
-        <span style={{ color: '#888', fontSize: 12, marginLeft: 4 }}>
+        <span style={{ color: 'var(--label-2)', fontSize: '0.75rem', marginLeft: 4 }}>
           {formatDuration(ret.totalDuration)}
           {ret.transferCount > 0 && ` · ${ret.transferCount} 次中转`}
         </span>
@@ -898,7 +898,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
       <Card style={{ marginBottom: 16 }}>
         {isMobile && formCollapsed && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ flex: 1, fontSize: 13, color: '#333', lineHeight: 1.5 }}>
+            <span style={{ flex: 1, fontSize: '0.8125rem', color: 'var(--label)', lineHeight: 1.5 }}>
               {searchSummary}
             </span>
             <Button size="small" onClick={() => setFormCollapsed(false)}>
@@ -989,7 +989,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
         <div style={{ textAlign: 'center', padding: 40 }}>
           <CuteLoader text={mode === 'explore' ? '正在发现可往返目的地...' : '正在规划路线...'} />
           {slowHint && (
-            <div style={{ marginTop: 12, color: 'var(--label-2)', fontSize: 13 }}>
+            <div style={{ marginTop: 12, color: 'var(--label-2)', fontSize: '0.8125rem' }}>
               数据正在加载，首次打开会稍慢一些，请稍候…
             </div>
           )}
@@ -1066,7 +1066,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
             </span>
             <Space size={8}>
               <Space size={4}>
-                <span style={{ fontSize: 12 }}>停留</span>
+                <span style={{ fontSize: '0.75rem' }}>停留</span>
                 <Select
                   size="small"
                   style={{ width: 96 }}
@@ -1079,7 +1079,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
                 />
               </Space>
               <Space size={4}>
-                <span style={{ fontSize: 12 }}>排序</span>
+                <span style={{ fontSize: '0.75rem' }}>排序</span>
                 <Select
                   size="small"
                   style={{ width: 120 }}
@@ -1107,7 +1107,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
                       style={{ height: '100%' }}
                       title={
                         <Space>
-                          <span style={{ color: 'var(--label-2)', fontSize: 12 }}>#{idx + 1}</span>
+                          <span style={{ color: 'var(--label-2)', fontSize: '0.75rem' }}>#{idx + 1}</span>
                           {route.transferCount === 0
                             ? <Tag color="green" style={{ margin: 0 }}>直飞</Tag>
                             : <Tag color="blue" style={{ margin: 0 }}>{route.transferCount} 次中转</Tag>
@@ -1143,7 +1143,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
 
       {/* 数据说明：海航给的是计划时刻，座位随时可能没了 */}
       {searched && dataFreshness && (
-        <div style={{ marginTop: 20, paddingTop: 10, borderTop: '1px solid var(--separator)', color: 'var(--label-2)', fontSize: 12, lineHeight: 1.8 }}>
+        <div style={{ marginTop: 20, paddingTop: 10, borderTop: '1px solid var(--separator)', color: 'var(--label-2)', fontSize: '0.75rem', lineHeight: 1.8 }}>
           航班数据更新于 {freshnessLabel(dataFreshness)}，为海航「随心飞」公开班表快照；实际余票请以海航 App 实时查询为准。
         </div>
       )}
