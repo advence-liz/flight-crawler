@@ -5,9 +5,10 @@ description: 随心飞单测、浏览器回归、干净环境验收与测试故�
 # 先隔离，再按证据报告回归
 
 1. 从仓库根执行 `npm run doctor`。缺依赖先 `npm run bootstrap`；不要让测试读取个人 dotenv、生产连接或真实账号。
-2. 日常改动先用 `npm run test:affected` 缩小反馈范围；交付前仍运行完整入口。脚本断言、启动和回归命令如下：
+2. 日常改动先用 `npm run test:local` 或 `npm run test:affected -- --unit-only` 缩小反馈范围；交付前仍运行完整入口。无 Chrome 或 PostgreSQL 时 `test:local` 只跑契约与后端非浏览器/非 PostgreSQL 单测，并明确标注未运行的浏览器、数据库与启动 smoke，不能当作完整通过；`test:affected -- --unit-only` 仍可能按改动选中需要 Chrome 或 PostgreSQL 的后端 spec。脚本断言、启动和回归命令如下：
 
 ```bash
+npm run test:local
 npm run test:affected -- --dry-run
 npm run test:affected
 npm run test:affected -- --base origin/main
@@ -21,7 +22,7 @@ npm test
 
 `npm test` 默认创建仅绑定 127.0.0.1 的临时 PostgreSQL Docker 容器，结束后删除，不挂载生产数据。需本机 Unix-socket Docker context 和正在运行的 Docker Engine。已有 CI 临时库可通过 `TEST_TRIP_AI_DATABASE_URL` 提供，脚本仅接受 loopback 上名为 `flight_regression_test` 且无 URL options 的专用库；这不是“任何本机数据库都可用”的授权。
 
-3. 完整入口调用 [统一回归脚本](../../../frontend/scripts/run-isolated-regression.cjs)：并行执行契约与双端构建，再并行执行后端 Jest、原生密码鉴权和池化浏览器 suite。后端 Jest 分为非 PostgreSQL 并行 unit 配置（`backend/jest.unit.config.js`）与共享测试库串行 PostgreSQL 配置（`backend/jest.postgres.config.js`）；12 个会碰 public/trip_chat 或做全局 DDL 的 spec 保持在串行配置，扫描测试 [backend/scripts/test-config.test.cjs](../../../backend/scripts/test-config.test.cjs) 会防止新数据库 spec 漏登记。浏览器 suite（15 套）均绑定随机端口、使用独立随机 schema/临时目录；`database-budget`、`history-retention`、`trip-costs-ui` 会共享 public/trip_chat，因此在浏览器池中互斥运行。缺数据库、构建失败和跳过都不能算通过；新增 smoke 要注册到 [覆盖清单](../../../frontend/scripts/regression-coverage.cjs)。
+3. 完整入口调用 [统一回归脚本](../../../frontend/scripts/run-isolated-regression.cjs)：并行执行契约与双端构建，再并行执行后端 Jest、原生密码鉴权和池化浏览器 suite。后端 Jest 分为非 PostgreSQL 并行 unit 配置（`backend/jest.unit.config.js`）与共享测试库串行 PostgreSQL 配置（`backend/jest.postgres.config.js`）；12 个会碰 public/trip_chat 或做全局 DDL 的 spec 保持在串行配置，扫描测试 [backend/scripts/test-config.test.cjs](../../../backend/scripts/test-config.test.cjs) 会防止新数据库 spec 漏登记。浏览器 suite（16 套）均绑定随机端口、使用独立随机 schema/临时目录；`database-budget`、`history-retention`、`trip-costs-ui` 会共享 public/trip_chat，因此在浏览器池中互斥运行。缺数据库、构建失败和跳过都不能算通过；新增 smoke 要注册到 [覆盖清单](../../../frontend/scripts/regression-coverage.cjs)。
 
 在 8 核及以上机器上默认启用流水线重叠（`FLIGHT_TEST_PIPELINE=1` / `0` 可强制开关；低核机器默认关闭以避开时序争用）：后端契约、构建、unit/PG 测试同时启动；前后端构建完成后，不访问数据库的浏览器 suite 立即与后端测试并行；访问 PostgreSQL 的浏览器 suite 等到后端 PostgreSQL spec 结束后再运行。缺省工作池上限：`FLIGHT_UNIT_WORKERS` 默认 `min(4, CPU-1)`，`FLIGHT_E2E_WORKERS` 默认 `min(3, CPU-1)`。`npm test` 会转发这些变量，例如：
 

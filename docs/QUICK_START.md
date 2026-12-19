@@ -25,7 +25,7 @@ npm run doctor
 npm run dev
 ```
 
-若已有可执行 Chrome/Chromium，可在上述 bootstrap、doctor、测试进程中设置 `PUPPETEER_EXECUTABLE_PATH`；不设置时 bootstrap 按 Puppeteer lockfile 对应版本下载到 `.local/browsers`，供隔离测试使用，不用于日常浏览或真实账号登录。
+若已有可执行 Chrome/Chromium，可在上述 bootstrap、doctor、测试进程中设置绝对路径 `PUPPETEER_EXECUTABLE_PATH`（该变量也可指向经 `npm run doctor` 验证能启动的 `chrome-headless-shell`）；不设置时 bootstrap 按 Puppeteer lockfile 对应版本下载到 `.local/browsers`，供隔离测试使用，不用于日常浏览或真实账号登录。较旧 macOS 可能因系统库缺少新版 Chrome 所需符号而启动失败（例如 dyld 找不到 VideoToolbox 符号）；此时不要跳过浏览器 suite，改用本机兼容的 Chrome/Chromium 或 `chrome-headless-shell`，并先用 `npm run doctor` 验证启动，再运行完整回归。
 
 默认页面 `http://127.0.0.1:8899`，后端 `http://127.0.0.1:3000`。Ctrl+C 会清理本次前后端进程。日志与数据库副本在 `.local/dev/`；首次使用复制仓库航班快照，之后保留本地修改。需要不同端口：
 
@@ -51,6 +51,7 @@ Dockerfile 使用非 root 用户。Chromium 的 no-sandbox 包装器仅存在于
 ## 完整回归自己管理测试数据库
 
 ```bash
+npm run test:local
 npm run test:affected -- --dry-run
 npm run test:affected
 npm run test:contracts
@@ -58,6 +59,8 @@ npm run lint
 npm run test:startup
 npm test
 ```
+
+`npm run test:local` 是不依赖 Chrome 或 PostgreSQL 的本地快速入口：并行运行仓库契约测试和后端非浏览器、非 PostgreSQL 单测（`backend/jest.local.config.js` 排除 `.browser.spec.ts` 与共享数据库 spec），只用于编辑阶段的快速反馈；输出会明确提示浏览器、数据库和启动 smoke 均未运行，不能当作完整回归通过，交付前仍须运行 `npm test`。
 
 `npm run test:affected` 默认根据 `git diff HEAD`（含未跟踪文件）选择直接变更测试、Jest 相关单测、fixture 引用、模块对应的浏览器套件和契约检查；分支相对主干的改动用 `--base origin/main`。支持 `--unit-only`、`--e2e-only`、`--no-checks` 和 `--dry-run`；无法映射的应用源码会保守回退全量浏览器套件并打印提示。E2E 前按需构建，必要时同样启动临时 PostgreSQL；它只用于快速反馈，交付前仍运行 `npm test`。
 
@@ -87,7 +90,7 @@ CI 的 `isolated` job 包含此项；干净容器入口不安装 Agent CLI。跨
 | 现象 | 处理 |
 |---|---|
 | 版本拒绝 | 按 `.nvmrc` 切 Node，核对 npm engines；不关闭 engine-strict |
-| 浏览器下载或启动失败 | 检查网络/系统库；指定本机 Chrome 或走干净容器；不因此跳过浏览器 suite |
+| 浏览器下载或启动失败 | 检查网络/系统库；用 `PUPPETEER_EXECUTABLE_PATH` 指定本机兼容 Chrome/Chromium 或已验证的 `chrome-headless-shell`，或走干净容器；`npm run doctor` 验证启动，不因此跳过浏览器 suite |
 | Docker 连接失败 | 启动本地 Docker，确认 Unix-socket context；不要接远端共享引擎 |
 | 端口占用 | 改用另一对端口；不要杀死来源不明的进程 |
 | 本地页面无航班 | 核对快照日期；旧快照不是程序启动失败。按 [数据技能](../.claude/skills/flight-crawler-data/SKILL.md) 授权更新，不自动爬取 |
