@@ -81,7 +81,7 @@ test('falls back to all backend specs when changed source has no related spec', 
 test('maps frontend modules to browser suites and falls back conservatively for unknown source', () => {
   const mapped = planAffected({ ...base, changed: ['frontend/src/pages/DestinationQuery.tsx'] });
   assert.deepEqual(mapped.e2e.map(suite => suite.name).sort(),
-    ['account', 'destination-preview', 'flight-map-navigation', 'guide', 'search-performance']);
+    ['account', 'destination-preview', 'flight-map-navigation', 'guide', 'search-performance', 'share-link']);
   assert.equal(mapped.needsFrontendBuild, true);
   assert.equal(mapped.needsBackendBuild, false);
   assert.equal(mapped.needsDatabase, false);
