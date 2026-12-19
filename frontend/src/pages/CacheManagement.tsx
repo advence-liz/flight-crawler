@@ -130,7 +130,7 @@ export default function CacheManagement() {
       dataIndex: 'cacheKey',
       ellipsis: true,
       render: (key: string) => (
-        <Text copyable style={{ fontSize: 12, fontFamily: 'monospace' }}>{key}</Text>
+        <Text copyable style={{ fontSize: '0.75rem', fontFamily: 'monospace' }}>{key}</Text>
       ),
     },
     {
@@ -184,7 +184,7 @@ export default function CacheManagement() {
               title="有效缓存"
               value={stats?.valid ?? '-'}
               suffix="条"
-              valueStyle={{ color: '#3f8600' }}
+              valueStyle={{ color: 'var(--green-text)' }}
             />
           </Col>
           <Col>
@@ -192,7 +192,7 @@ export default function CacheManagement() {
               title="已过期"
               value={stats?.expired ?? '-'}
               suffix="条"
-              valueStyle={{ color: '#cf1322' }}
+              valueStyle={{ color: 'var(--red-text)' }}
             />
           </Col>
           <Col flex="auto" />
@@ -209,7 +209,7 @@ export default function CacheManagement() {
                 />
               </Space>
               {stats?.disabled && (
-                <Text type="warning" style={{ fontSize: 12 }}>缓存已关闭，每次查询实时计算</Text>
+                <Text type="warning" style={{ fontSize: '0.75rem' }}>缓存已关闭，每次查询实时计算</Text>
               )}
             </Space>
           </Col>

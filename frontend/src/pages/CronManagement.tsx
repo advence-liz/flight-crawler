@@ -69,7 +69,7 @@ export default function CronManagement() {
     {
       title: '任务名称',
       dataIndex: 'name',
-      render: (name: string) => <code style={{ fontSize: 12 }}>{name}</code>,
+      render: (name: string) => <code style={{ fontSize: '0.75rem' }}>{name}</code>,
     },
     {
       title: '功能描述',
@@ -80,10 +80,10 @@ export default function CronManagement() {
       dataIndex: 'cron',
       render: (cron: string) => (
         <Space size={4}>
-          <ClockCircleOutlined style={{ color: '#1677ff' }} />
+          <ClockCircleOutlined style={{ color: 'var(--accent-text)' }} />
           <span>{parseCron(cron)}</span>
           <Tooltip title={cron}>
-            <Tag style={{ fontFamily: 'monospace', fontSize: 11, cursor: 'help' }}>{cron}</Tag>
+            <Tag style={{ fontFamily: 'monospace', fontSize: '0.6875rem', cursor: 'help' }}>{cron}</Tag>
           </Tooltip>
         </Space>
       ),
@@ -106,7 +106,7 @@ export default function CronManagement() {
       render: (next: string | null) =>
         next ? (
           <Tooltip title={next}>
-            <span style={{ fontSize: 12 }}>{dayjs(next).format('MM-DD HH:mm:ss')}</span>
+            <span style={{ fontSize: '0.75rem' }}>{dayjs(next).format('MM-DD HH:mm:ss')}</span>
           </Tooltip>
         ) : <span style={{ color: 'var(--label-2)' }}>—</span>,
     },

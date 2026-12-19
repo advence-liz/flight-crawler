@@ -46,7 +46,7 @@ export default function CliAuthorize() {
           <Typography.Text>授权账号：{email}</Typography.Text>
           <section aria-label="终端验证码" style={{ textAlign: 'center', padding: '16px 0' }}>
             <Typography.Text type="secondary">与终端显示的验证码逐字核对</Typography.Text>
-            <div style={{ fontSize: 32, fontWeight: 700, overflowWrap: 'anywhere', letterSpacing: 3 }}><code>{code}</code></div>
+            <div style={{ fontSize: '2rem', fontWeight: 700, overflowWrap: 'anywhere', letterSpacing: 3 }}><code>{code}</code></div>
           </section>
           {state === 'checking' ? <Spin />
             : state === 'approved' ? <Alert type="success" message="CLI 已获授权" description="回到终端继续。命令结束后会撤销本次授权，会话最长有效一小时。" />

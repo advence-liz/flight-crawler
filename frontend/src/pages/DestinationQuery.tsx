@@ -158,7 +158,7 @@ function DestinationCard({ row, onShowDetail, onShowTransferRoutes, onPlan }: De
       {isDirect && row.dest.cardTypes.length > 0 && (
         <div className={styles.cardTypes}>
           {row.dest.cardTypes.map(type => (
-            <Tag key={type} color={type === '666权益卡航班' ? 'blue' : 'green'} style={{ margin: 0, fontSize: 12 }}>
+            <Tag key={type} color={type === '666权益卡航班' ? 'blue' : 'green'} style={{ margin: 0, fontSize: '0.75rem' }}>
               {type.replace('权益卡航班', '')}
             </Tag>
           ))}
@@ -598,7 +598,7 @@ function DestinationQuery() {
         return (
           <div className={styles.destTags}>
             {r.dest.cardTypes.map(type => (
-              <Tag key={type} color={type === '666权益卡航班' ? 'blue' : 'green'} style={{ margin: 0, fontSize: 12 }}>
+              <Tag key={type} color={type === '666权益卡航班' ? 'blue' : 'green'} style={{ margin: 0, fontSize: '0.75rem' }}>
                 {type.replace('权益卡航班', '')}
               </Tag>
             ))}
@@ -633,27 +633,27 @@ function DestinationQuery() {
     {
       key: 'all',
       label: isMobile ? (
-        <span>全部 <Badge count={allRows.length} color="#636366" showZero /></span>
+        <span>全部 <Badge count={allRows.length} color="var(--badge-neutral)" showZero /></span>
       ) : (
-        <span>全部 <Badge count={allRows.length} color="#636366" /></span>
+        <span>全部 <Badge count={allRows.length} color="var(--badge-neutral)" /></span>
       ),
       data: allRows,
     },
     {
       key: 'return',
       label: isMobile ? (
-        <span>往返 <Badge count={returnCount} color="#1d7a3a" showZero /></span>
+        <span>往返 <Badge count={returnCount} color="var(--badge-green)" showZero /></span>
       ) : (
-        <span>直飞往返 <Badge count={returnCount} color="#1d7a3a" /></span>
+        <span>直飞往返 <Badge count={returnCount} color="var(--badge-green)" /></span>
       ),
       data: allRows.filter(r => r.kind === 'direct' && r.dest.hasReturn),
     },
     {
       key: 'oneway',
       label: isMobile ? (
-        <span>单程 <Badge count={oneWayCount} color="#6c6c70" showZero /></span>
+        <span>单程 <Badge count={oneWayCount} color="var(--badge-neutral)" showZero /></span>
       ) : (
-        <span>直飞单程 <Badge count={oneWayCount} color="#6c6c70" /></span>
+        <span>直飞单程 <Badge count={oneWayCount} color="var(--badge-neutral)" /></span>
       ),
       data: allRows.filter(r => r.kind === 'direct' && !r.dest.hasReturn),
     },
@@ -664,7 +664,7 @@ function DestinationQuery() {
           中转{' '}
           {discoverTransferLoading
             ? <Spin size="small" style={{ marginLeft: 2 }} />
-            : <Badge count={validTransferRoundTrip.length + validTransferOneWay.length} color="#b25000" showZero />
+            : <Badge count={validTransferRoundTrip.length + validTransferOneWay.length} color="var(--badge-orange)" showZero />
           }
         </span>
       ) : (
@@ -672,7 +672,7 @@ function DestinationQuery() {
           中转可达{' '}
           {discoverTransferLoading
             ? <Spin size="small" style={{ marginLeft: 4 }} />
-            : <Badge count={validTransferRoundTrip.length + validTransferOneWay.length} color="#b25000" />
+            : <Badge count={validTransferRoundTrip.length + validTransferOneWay.length} color="var(--badge-orange)" />
           }
         </span>
       ),

@@ -601,7 +601,7 @@ function FlightMap() {
                     value={returnDests.length}
                     suffix={isMobile ? '' : '个可往返'}
                     title={isMobile ? '可往返' : undefined}
-                    valueStyle={{ color: GRAPH_COLORS.roundTrip, fontSize: isMobile ? 16 : 18 }}
+                    valueStyle={{ color: 'var(--green-text)', fontSize: isMobile ? 16 : 18 }}
                     prefix={<SwapOutlined />}
                   />
                 </Col>
@@ -610,7 +610,7 @@ function FlightMap() {
                     value={onewayDests.length}
                     suffix={isMobile ? '' : '个仅单程'}
                     title={isMobile ? '仅单程' : undefined}
-                    valueStyle={{ color: GRAPH_COLORS.oneWay, fontSize: isMobile ? 16 : 18 }}
+                    valueStyle={{ color: 'var(--accent-text)', fontSize: isMobile ? 16 : 18 }}
                     prefix={<ArrowRightOutlined />}
                   />
                 </Col>
@@ -619,7 +619,7 @@ function FlightMap() {
                     value={transferRoundTrip.length + transferOneWay.length}
                     suffix={transferLoading ? (isMobile ? '...' : '搜索中...') : (isMobile ? '' : '个中转')}
                     title={isMobile ? '中转' : undefined}
-                    valueStyle={{ color: GRAPH_COLORS.transferRoundTrip, fontSize: isMobile ? 16 : 18 }}
+                    valueStyle={{ color: 'var(--red-text)', fontSize: isMobile ? 16 : 18 }}
                     prefix={<NodeIndexOutlined />}
                   />
                 </Col>
@@ -702,7 +702,7 @@ function FlightMap() {
                     <Button type="text" aria-label="取消选择" onClick={clearSelection}>取消</Button>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div style={{ fontSize: 12, minWidth: 0 }}>
+                    <div style={{ fontSize: '0.75rem', minWidth: 0 }}>
                       {selectedCity.nodeType === 'transfer' ? (
                         <>
                           <div>{selectedCity.isRoundTrip ? '中转往返' : '中转单程'}{selectedCity.via && ` · 经 ${selectedCity.via}`}</div>
@@ -720,7 +720,7 @@ function FlightMap() {
                   </div>
                 </Space>
               ) : (
-                <div style={{ fontSize: 13 }}>轻点地图中的城市查看航班，再选择「规划路线」。地图可继续平移和缩放。</div>
+                <div style={{ fontSize: '0.8125rem' }}>轻点地图中的城市查看航班，再选择「规划路线」。地图可继续平移和缩放。</div>
               )}
             </div>
           )}
