@@ -17,10 +17,10 @@
   --label-3: #6c6c70;
 
   /* Signals */
-  --accent: #0071ec;
-  --accent-hover: #0065d4;
-  --accent-text: #0062ce;
-  --accent-fill: #eef5ff;
+  --accent: #007aff;
+  --accent-hover: #0069dc;
+  --accent-text: #006bd9;
+  --accent-fill: #eaf4ff;
   --green-text: #1d7a3a;
   --green-fill: #eaf6ee;
   --orange-text: #b25000;
@@ -33,7 +33,7 @@
   /* Tinted borders, solid fills and badges (white text stays >= 4.5:1) */
   --green-border: #c7e6d0;
   --orange-border: #f0cfab;
-  --blue-border: #c8e0fb;
+  --blue-border: #acd3ff;
   --red-border: #f0c2c2;
   --teal-border: #c0d7d2;
   --orange-solid: #b25000;
@@ -77,10 +77,10 @@
     --label-2: #a6a6ab;
     --label-3: #9a9aa0;
 
-    --accent: #409cff;
-    --accent-hover: #66b2ff;
-    --accent-text: #3f9eff;
-    --accent-fill: #112a45;
+    --accent: #66b8ff;
+    --accent-hover: #8acbff;
+    --accent-text: #5cb0ff;
+    --accent-fill: #14365c;
     --green-text: #4cd964;
     --green-fill: #132a1b;
     --orange-text: #ffb340;
@@ -88,11 +88,11 @@
     --red-text: #ff6961;
     --red-fill: #2e1414;
     --teal-text: #5fd1c0;
-    --focus-ring: #409cff;
+    --focus-ring: #66b8ff;
 
     --green-border: #245233;
     --orange-border: #5c3d17;
-    --blue-border: #1e4a7a;
+    --blue-border: #2c5f96;
     --red-border: #5c2825;
     --teal-border: #23534d;
     --orange-solid: #b25000;
