@@ -12,6 +12,9 @@ import { recoverCrawlCoverage } from './crawler-recovery';
 
 jest.mock('puppeteer', () => ({ launch: jest.fn() }));
 
+// Real SQLite recovery tests can exceed Jest's 5s default under parallel CI load.
+jest.setTimeout(30000);
+
 // The source is injected; repositories and the replacement transaction are real native SQLite.
 describe('bounded failed-pair recovery', () => {
   let db: DataSource;
