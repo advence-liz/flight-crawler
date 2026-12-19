@@ -24,6 +24,7 @@ import {
   RightOutlined,
   ArrowRightOutlined,
   AimOutlined,
+  ShareAltOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
@@ -44,7 +45,9 @@ import { getDefaultOrigin, setOriginCookie, getDefaultDateRange, getDefaultFligh
 import { PRESET_CITIES, mergeOriginOptions } from '@/utils/cities';
 import { formatFlightTime } from '@/utils/datetime';
 import { readSnapshot, writeSnapshot, snapshotKey, formatAge } from '@/utils/snapshot-cache';
+import { buildHashShareUrl } from '@/utils/share';
 import CuteLoader from '@/components/CuteLoader';
+import ShareLinkModal from '@/components/ShareLinkModal';
 
 /** 结果快照有效期：航班数据每天更新一次，12 小时内复用没问题（命中后仍会后台刷新） */
 const SNAPSHOT_TTL_MS = 12 * 60 * 60 * 1000;
@@ -96,6 +99,56 @@ const STAY_OPTIONS = [
   { value: 30, label: '≤ 30 天' },
 ];
 const DEFAULT_MAX_STAY_DAYS = 14;
+const VALID_FLIGHT_TYPES = new Set(['全部', '666权益卡航班', '2666权益卡航班']);
+const VALID_SORT_VALUES = new Set(['leave', 'stay', 'departure', 'duration']);
+
+function rangeDateValue(value: any): string {
+  if (!value) return '';
+  return typeof value.format === 'function' ? value.format('YYYY-MM-DD') : dayjs(value).format('YYYY-MM-DD');
+}
+
+/** 把当前表单条件整理成分享链接参数；所有会影响结果的选项都要带上 */
+function routeShareParams(values: any): Record<string, string> {
+  const destination = typeof values.destination === 'string' ? values.destination.trim() : '';
+  const [depStart, depEnd] = values.departureRange || [];
+  const [retStart, retEnd] = values.returnRange || [];
+  const departureDate = rangeDateValue(depStart);
+  const departureDateEnd = rangeDateValue(depEnd) || departureDate;
+  const returnDate = rangeDateValue(retStart);
+  const returnDateEnd = rangeDateValue(retEnd) || returnDate;
+  const parseNumber = (value: unknown, fallback: number) => {
+    if (value === null || value === undefined || value === '') return fallback;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+  const transfers = parseNumber(values.maxTransfers, 1);
+  const stayDays = parseNumber(values.maxStayDays, DEFAULT_MAX_STAY_DAYS);
+  return {
+    tab: destination ? 'plan' : 'explore',
+    origin: typeof values.origin === 'string' ? values.origin.trim() : '',
+    ...(destination ? { destination } : {}),
+    ...(departureDate ? { departureDate, departureDateEnd } : {}),
+    ...(returnDate ? { returnDate, returnDateEnd } : {}),
+    maxTransfers: String(transfers),
+    flightType: typeof values.flightType === 'string' && values.flightType ? values.flightType : '全部',
+    sortBy: typeof values.sortBy === 'string' && values.sortBy ? values.sortBy : 'leave',
+    maxStayDays: String(stayDays),
+  };
+}
+
+function routeShareSummary(values: any): string {
+  const params = routeShareParams(values);
+  const parts = [
+    `${params.origin} → ${params.destination || '任意目的地'}`,
+    `去程 ${params.departureDate}${params.departureDateEnd && params.departureDateEnd !== params.departureDate ? ` ~ ${params.departureDateEnd}` : ''}`,
+    params.returnDate
+      ? `返程 ${params.returnDate}${params.returnDateEnd && params.returnDateEnd !== params.returnDate ? ` ~ ${params.returnDateEnd}` : ''}`
+      : '单程',
+    `权益卡 ${params.flightType.replace('权益卡航班', '')}`,
+    `中转 ≤ ${params.maxTransfers}`,
+  ];
+  return `分享当前行程条件：${parts.join(' · ')}`;
+}
 
 const SORT_LABELS: Record<string, string> = {
   leave: '请假成本优先',
@@ -333,6 +386,9 @@ interface UrlParams {
   returnDateEnd?: string;
   tab: string;
   maxTransfers?: string;
+  flightType?: string;
+  sortBy?: string;
+  maxStayDays?: string;
 }
 
 interface TripTabProps {
@@ -349,6 +405,7 @@ interface TripTabProps {
  */
 function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) {
   const [form] = Form.useForm();
+  const [, setSearchParams] = useSearchParams();
   const updatedAt = dataFreshness ? Date.parse(dataFreshness) : NaN;
   const staleFlightData = Number.isFinite(updatedAt) && Date.now() - updatedAt > 24 * 60 * 60 * 1000;
   const [loading, setLoading] = useState(false);
@@ -374,6 +431,8 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
   /** 移动端：查过一次后把筛选表单收成一行摘要，别让用户一屏只看到输入框 */
   const [formCollapsed, setFormCollapsed] = useState(false);
   const [searchSummary, setSearchSummary] = useState<string>('');
+  const [shareUrl, setShareUrl] = useState('');
+  const [shareSummary, setShareSummary] = useState('');
   const sortBy = Form.useWatch('sortBy', form) ?? 'leave';
   const maxStayDays = Form.useWatch('maxStayDays', form) ?? DEFAULT_MAX_STAY_DAYS;
   const triggeredRef = useRef(false);
@@ -554,7 +613,17 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
 
       if (urlParams?.maxTransfers !== undefined) {
         const parsed = parseInt(urlParams.maxTransfers, 10);
-        if (Number.isFinite(parsed)) form.setFieldValue('maxTransfers', parsed);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 2) form.setFieldValue('maxTransfers', parsed);
+      }
+      if (urlParams?.flightType && VALID_FLIGHT_TYPES.has(urlParams.flightType)) {
+        form.setFieldValue('flightType', urlParams.flightType);
+      }
+      if (urlParams?.sortBy && VALID_SORT_VALUES.has(urlParams.sortBy)) {
+        form.setFieldValue('sortBy', urlParams.sortBy);
+      }
+      if (urlParams?.maxStayDays !== undefined) {
+        const parsed = parseInt(urlParams.maxStayDays, 10);
+        if (Number.isFinite(parsed) && parsed >= 0) form.setFieldValue('maxStayDays', parsed);
       }
 
       const [initDepStart, initDepEnd] = form.getFieldValue('departureRange') || [];
@@ -629,6 +698,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
         [0, 1].every(index => current?.[index]?.format('YYYY-MM-DD') === original?.[index]?.format('YYYY-MM-DD'));
       return latest.origin === values.origin && latest.destination === values.destination &&
         latest.maxTransfers === values.maxTransfers && latest.flightType === values.flightType &&
+        latest.sortBy === values.sortBy && latest.maxStayDays === values.maxStayDays &&
         sameRange(latest.departureRange, values.departureRange) && sameRange(latest.returnRange, values.returnRange);
     };
     const retryAlignedDates = () => retryDateWindow && canRetryDateWindow()
@@ -636,6 +706,9 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
       : Promise.resolve(false);
 
     const flightType = toFlightTypeParam(values.flightType);
+    const sortByValue = values.sortBy ?? sortBy;
+    // 地址栏同步当前条件，用户复制浏览器地址也能得到同样的分享链接。
+    setSearchParams(new URLSearchParams(routeShareParams(values)), { replace: true });
 
     setLoading(true);
     setSearched(true);
@@ -739,7 +812,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
           minLayoverHours: 2,
           maxLayoverHours: 24,
           flightType,
-          sortBy,
+          sortBy: sortByValue,
           maxStayDays: values.maxStayDays ?? DEFAULT_MAX_STAY_DAYS,
         };
         const cacheKey = snapshotKey('plan-round-trip', planParams);
@@ -773,7 +846,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
             minLayoverHours: 2,
             maxLayoverHours: 24,
             flightType,
-            sortBy: sortBy === 'duration' ? 'duration' : sortBy === 'departure' ? 'departure' : 'score',
+            sortBy: sortByValue === 'duration' ? 'duration' : sortByValue === 'departure' ? 'departure' : 'score',
           });
           if (isStale()) return;
           setOneWayRoutes(oneWay.routes);
@@ -794,7 +867,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
           minLayoverHours: 2,
           maxLayoverHours: 24,
           flightType,
-          sortBy: sortBy === 'duration' ? 'duration' : sortBy === 'departure' ? 'departure' : 'score',
+          sortBy: sortByValue === 'duration' ? 'duration' : sortByValue === 'departure' ? 'departure' : 'score',
         } satisfies PlanRouteParams;
         const cacheKey = snapshotKey('plan-one-way', planParams);
         const snap = readSnapshot<RouteResult[]>(cacheKey, SNAPSHOT_TTL_MS);
@@ -862,6 +935,35 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
     return rel ? `${rel}的周末` : `${w.startDate.slice(5)} 周末`;
   };
 
+  const openShare = () => {
+    const values = form.getFieldsValue();
+    const origin = typeof values.origin === 'string' ? values.origin.trim() : '';
+    const destination = typeof values.destination === 'string' ? values.destination.trim() : '';
+    const [depStart] = values.departureRange || [];
+    const [retStart] = values.returnRange || [];
+    if (!origin) {
+      message.warning('请先选择出发地');
+      return;
+    }
+    if (!depStart) {
+      message.warning('请先选择去程日期');
+      return;
+    }
+    if (!destination && !retStart) {
+      message.warning('探索模式请选择返程日期');
+      return;
+    }
+    const shareValues = {
+      ...form.getFieldsValue(),
+      origin,
+      destination,
+      departureRange: values.departureRange,
+      returnRange: values.returnRange,
+    };
+    setShareSummary(routeShareSummary(shareValues));
+    setShareUrl(buildHashShareUrl('/route-planner', routeShareParams(shareValues)));
+  };
+
   const isRoundTrip = roundTripRoutes.length > 0;
   const hasPlanResults = oneWayRoutes.length > 0 || roundTripRoutes.length > 0;
   const hasResults = mode === 'explore' ? exploreResults.length > 0 : hasPlanResults;
@@ -901,6 +1003,9 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
             <span style={{ flex: 1, fontSize: '0.8125rem', color: 'var(--label)', lineHeight: 1.5 }}>
               {searchSummary}
             </span>
+            <Button size="small" icon={<ShareAltOutlined />} onClick={openShare}>
+              分享
+            </Button>
             <Button size="small" onClick={() => setFormCollapsed(false)}>
               修改
             </Button>
@@ -923,12 +1028,12 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
           {/* 所有筛选项排在同一行：出发地 → 目的地 → 去程 → 返程 → 中转 → 权益卡 → 查询。
               宽屏（xl）一屏排满，不再让次要选项单独占一行、左边空出一大片 */}
           <Row gutter={[12, 12]} style={{ width: '100%' }}>
-            <Col xs={12} md={12} xl={4}>
+            <Col xs={12} md={12} xl={3}>
               <Form.Item name="origin" label="出发地" rules={[{ required: true, message: '请选择出发地' }]} style={{ marginBottom: 0 }}>
                 {originSelect}
               </Form.Item>
             </Col>
-            <Col xs={12} md={12} xl={4}>
+            <Col xs={12} md={12} xl={3}>
               <Form.Item name="destination" label="目的地" style={{ marginBottom: 0 }}>
                 {destinationSelect}
               </Form.Item>
@@ -973,11 +1078,16 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
                 </Select>
               </Form.Item>
             </Col>
-            <Col xs={24} md={12} xl={2} style={{ textAlign: 'right' }}>
+            <Col xs={24} md={12} xl={4}>
               <Form.Item label=" " colon={false} style={{ marginBottom: 0 }}>
-                <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={loading} block={isMobile}>
-                  查询
-                </Button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={loading} style={{ flex: 1 }}>
+                    查询
+                  </Button>
+                  <Button icon={<ShareAltOutlined />} onClick={openShare} style={{ flex: 1 }}>
+                    分享
+                  </Button>
+                </div>
               </Form.Item>
             </Col>
           </Row>
@@ -1091,6 +1201,9 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
                   }}
                 />
               </Space>
+              <Button size="small" icon={<ShareAltOutlined />} onClick={openShare}>
+                分享
+              </Button>
             </Space>
           </div>
           <Row gutter={[12, 12]}>
@@ -1147,6 +1260,13 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
           航班数据更新于 {freshnessLabel(dataFreshness)}，为海航「随心飞」公开班表快照；实际余票请以海航 App 实时查询为准。
         </div>
       )}
+      <ShareLinkModal
+        open={Boolean(shareUrl)}
+        title="分享行程"
+        summary={shareSummary}
+        url={shareUrl}
+        onClose={() => setShareUrl('')}
+      />
     </div>
   );
 }
@@ -1172,6 +1292,9 @@ function RoutePlanner() {
     // tab 只用于兼容老链接，实际模式由"目的地是否为空"决定
     tab: searchParams.get('tab') || '',
     maxTransfers: searchParams.get('maxTransfers') || undefined,
+    flightType: searchParams.get('flightType') || undefined,
+    sortBy: searchParams.get('sortBy') || undefined,
+    maxStayDays: searchParams.get('maxStayDays') || undefined,
   };
 
   useEffect(() => {

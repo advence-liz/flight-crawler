@@ -29,6 +29,7 @@ import {
   ClockCircleOutlined,
   InfoCircleOutlined,
   CompassOutlined,
+  ShareAltOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -48,7 +49,9 @@ import { getDefaultOrigin, setOriginCookie, getDefaultDateRange } from '@/utils/
 import { PRESET_CITIES, mergeOriginOptions } from '@/utils/cities';
 import { formatFlightTime } from '@/utils/datetime';
 import { readSnapshot, writeSnapshot, snapshotKey, formatAge } from '@/utils/snapshot-cache';
+import { buildHashShareUrl } from '@/utils/share';
 import CuteLoader from '@/components/CuteLoader';
+import ShareLinkModal from '@/components/ShareLinkModal';
 import styles from './DestinationQuery.module.css';
 
 const { RangePicker } = DatePicker;
@@ -231,6 +234,8 @@ function DestinationQuery() {
   const [roundTripFlights, setRoundTripFlights] = useState<RoundTripFlights | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [isModalVisible, setIsModalVisible] = useState(false);
+  const [shareUrl, setShareUrl] = useState('');
+  const [shareSummary, setShareSummary] = useState('');
 
   // 中转方案 Modal 状态（点击气泡后弹出，直接用已有数据）
   const [transferModalCity, setTransferModalCity] = useState<string | null>(null);
@@ -264,6 +269,7 @@ function DestinationQuery() {
       ...(shouldIncludeReturn && startDate ? { returnDate: startDate.format('YYYY-MM-DD') } : {}),
       ...(shouldIncludeReturn && endDate ? { returnDateEnd: endDate.format('YYYY-MM-DD') } : {}),
       maxTransfers: isDirectFlight ? '0' : '1',
+      ...(values.flightType ? { flightType: values.flightType } : {}),
     });
     navigate(`/route-planner?${params.toString()}`);
   };
@@ -280,22 +286,27 @@ function DestinationQuery() {
       departureDateEnd: end,
       returnDate: start,
       returnDateEnd: end,
+      ...(values.flightType ? { flightType: values.flightType } : {}),
     });
     navigate(`/route-planner?${params.toString()}`);
   };
 
   useEffect(() => {
-    // 优先读取 URL 参数（从行程规划页面返回时携带）
+    // 优先读取 URL 参数（从行程规划页面返回、或打开分享链接时携带）
     const urlOrigin = searchParams.get('origin');
     const urlDepartureDate = searchParams.get('departureDate');
-    const urlReturnDate = searchParams.get('returnDate');
+    const urlDepartureDateEnd = searchParams.get('departureDateEnd') || searchParams.get('returnDate');
+    const urlFlightType = searchParams.get('flightType');
 
     form.setFieldValue('origin', urlOrigin || getDefaultOrigin());
-    if (urlDepartureDate && urlReturnDate) {
-      form.setFieldValue('dateRange', [dayjs(urlDepartureDate), dayjs(urlReturnDate)]);
+    if (urlDepartureDate && urlDepartureDateEnd) {
+      form.setFieldValue('dateRange', [dayjs(urlDepartureDate), dayjs(urlDepartureDateEnd)]);
     } else {
       const [defStart, defEnd] = getDefaultDateRange();
       form.setFieldValue('dateRange', [dayjs(defStart), dayjs(defEnd)]);
+    }
+    if (urlFlightType === '666权益卡航班' || urlFlightType === '2666权益卡航班') {
+      form.setFieldValue('flightType', urlFlightType);
     }
 
     // 预设出发地先用着（首屏即可选），接口回来后只做并集补新机场，
@@ -429,6 +440,30 @@ function DestinationQuery() {
   // 点击中转目的地气泡，弹出该城市的中转路线 Modal（直接用已有数据，无需再请求）
   const handleShowTransferRoutes = (city: string) => {
     setTransferModalCity(city);
+  };
+
+  const openShare = () => {
+    const values = form.getFieldsValue();
+    const origin = typeof values.origin === 'string' ? values.origin.trim() : '';
+    const [startDate, endDate] = values.dateRange || [];
+    if (!origin) {
+      message.warning('请先选择出发地');
+      return;
+    }
+    if (!startDate || !endDate) {
+      message.warning('请先选择日期范围');
+      return;
+    }
+    const departureDate = startDate.format('YYYY-MM-DD');
+    const departureDateEnd = endDate.format('YYYY-MM-DD');
+    const flightType = values.flightType || '2666权益卡航班';
+    setShareSummary(`分享当前查询条件：从 ${origin} 出发 · ${departureDate} ~ ${departureDateEnd} · 权益卡 ${flightType.replace('权益卡航班', '')}`);
+    setShareUrl(buildHashShareUrl('/destination', {
+      origin,
+      departureDate,
+      departureDateEnd,
+      flightType,
+    }));
   };
 
   // 统计
@@ -705,7 +740,7 @@ function DestinationQuery() {
           }}
         >
           <Row gutter={[12, 12]} align="bottom">
-            <Col xs={24} sm={12} md={6}>
+            <Col xs={24} sm={12} md={5}>
               <Form.Item name="origin" label="出发地" rules={[{ required: true, message: '请选择出发地' }]}>
                 <Select
                   placeholder="请选择出发地"
@@ -720,7 +755,7 @@ function DestinationQuery() {
                 </Select>
               </Form.Item>
             </Col>
-            <Col xs={24} sm={24} md={10}>
+            <Col xs={24} sm={24} md={9}>
               <Form.Item name="dateRange" label="日期范围" rules={[{ required: true, message: '请选择日期范围' }]}>
                 <RangePicker
                   getPopupContainer={(trigger) => trigger.parentElement || document.body}
@@ -736,18 +771,23 @@ function DestinationQuery() {
                 </Select>
               </Form.Item>
             </Col>
-            <Col xs={24} sm={12} md={4}>
+            <Col xs={24} sm={12} md={6}>
               <Form.Item label={isMobile ? undefined : ' '} colon={false}>
-                <Button
-                  type="primary"
-                  htmlType="submit"
-                  icon={<SearchOutlined />}
-                  loading={loading}
-                  block
-                  className={styles.searchButton}
-                >
-                  查询
-                </Button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <Button
+                    type="primary"
+                    htmlType="submit"
+                    icon={<SearchOutlined />}
+                    loading={loading}
+                    style={{ flex: 1 }}
+                    className={styles.searchButton}
+                  >
+                    查询
+                  </Button>
+                  <Button icon={<ShareAltOutlined />} onClick={openShare} style={{ flex: 1 }} className={styles.searchButton}>
+                    分享
+                  </Button>
+                </div>
               </Form.Item>
             </Col>
           </Row>
@@ -804,7 +844,10 @@ function DestinationQuery() {
               )}
             </div>
             <div className={styles.summaryAction}>
-              <Button icon={<AimOutlined />} onClick={goToExplore}>行程规划</Button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <Button icon={<ShareAltOutlined />} onClick={openShare}>分享</Button>
+                <Button icon={<AimOutlined />} onClick={goToExplore}>行程规划</Button>
+              </div>
             </div>
           </div>
 
@@ -1032,6 +1075,13 @@ function DestinationQuery() {
           </div>
         </div>
       </Modal>
+      <ShareLinkModal
+        open={Boolean(shareUrl)}
+        title="分享查询"
+        summary={shareSummary}
+        url={shareUrl}
+        onClose={() => setShareUrl('')}
+      />
     </div>
   );
 }

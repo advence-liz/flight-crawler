@@ -40,8 +40,9 @@ const allBrowserSuites = browserSuites.map(([name]) => name);
 const frontendRules = [
   [/^frontend\/src\/(?:pages\/Account\.|components\/PasswordAuth\.|components\/RecoveryCodes\.|api\/site-auth\.ts$|hooks\/useSiteSession\.ts$)/, accountAuthSuites],
   [/^frontend\/src\/(?:pages\/Analytics\.|api\/analytics\.ts$|analytics\/pageview\.ts$|components\/PageviewTracker\.tsx$)/, ['website-analytics']],
-  [/^frontend\/src\/(?:pages\/DestinationQuery\.|api\/flight\.ts$|api\/airport\.ts$|api\/route\.ts$|utils\/cities\.ts$|utils\/datetime\.ts$|utils\/snapshot-cache\.ts$)/, ['destination-preview', 'search-performance', 'flight-map-navigation', 'account', 'guide']],
-  [/^frontend\/src\/pages\/(?:FlightMap|RoutePlanner)\./, ['flight-map-navigation', 'search-performance']],
+  [/^frontend\/src\/(?:pages\/DestinationQuery\.|api\/flight\.ts$|api\/airport\.ts$|api\/route\.ts$|utils\/cities\.ts$|utils\/datetime\.ts$|utils\/snapshot-cache\.ts$)/, ['destination-preview', 'search-performance', 'share-link', 'flight-map-navigation', 'account', 'guide']],
+  [/^frontend\/src\/pages\/(?:FlightMap|RoutePlanner)\./, ['flight-map-navigation', 'search-performance', 'share-link']],
+  [/^frontend\/src\/(?:components\/ShareLinkModal\.|utils\/share\.ts$)/, ['share-link']],
   [/^frontend\/src\/pages\/UsageGuide\./, ['guide']],
   [/^frontend\/src\/pages\/(?:TripLab|AiSettings)\./, ['trip-assistant-ui', 'trip-costs-ui']],
   [/^frontend\/src\/(?:components\/(?:TripAgent|TripAgentHost|TripToolActivity|TripMarkdown)\.|api\/(?:ai-trip|trip-chat-transport)\.ts$)/, tripBrowserSuites],
