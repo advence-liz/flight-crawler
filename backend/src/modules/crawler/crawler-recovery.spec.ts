@@ -15,6 +15,13 @@ jest.mock('puppeteer', () => ({ launch: jest.fn() }));
 // Real SQLite recovery tests can exceed Jest's 5s default under parallel CI load.
 jest.setTimeout(30000);
 
+async function openDatabase(directory: string): Promise<DataSource> {
+  const db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), busyTimeout: 10000, entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+  await db.query('PRAGMA journal_mode = WAL;');
+  await db.query('PRAGMA synchronous = NORMAL;');
+  return db;
+}
+
 // The source is injected; repositories and the replacement transaction are real native SQLite.
 describe('bounded failed-pair recovery', () => {
   let db: DataSource;
@@ -31,7 +38,7 @@ describe('bounded failed-pair recovery', () => {
   const logs = () => db.getRepository(CrawlerLog);
   beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), 'crawler-recovery-'));
-    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), busyTimeout: 10000, entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    db = await openDatabase(directory);
     await db.getRepository(Airport).save(origins.map(name => ({ name, city: name, enableCrawl: true })));
     service = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     const start = new Date(Date.now() - 60000), end = new Date(Date.now() - 30000);
@@ -59,7 +66,7 @@ describe('bounded failed-pair recovery', () => {
     const query = jest.fn(async (origin: string, date: string) => date === dates[0] ? [flight(origin, date, 'HU2001')] : []);
     const created = jest.fn();
     const result = await recover(query, { onRootCreated: created });
-    expect(result.success).toBe(true);
+    expect(result).toMatchObject({ success: true });
     // Bounded workers may begin in either order; verify the exact pair multiset.
     expect(query.mock.calls.map(args => args.slice(0, 2)).sort()).toEqual(dates.map(date => ['宁波', date]).sort());
     expect(await history()).toEqual(before);
@@ -86,7 +93,7 @@ describe('bounded failed-pair recovery', () => {
       return [];
     });
     const result = await recover(query);
-    expect(result.success).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(query).toHaveBeenCalledTimes(4);
     expect(result.coverageReport).toMatchObject({ success: 1, empty: 5, failed: 0, unqueried: 0 });
   });
@@ -145,6 +152,7 @@ describe('bounded failed-pair recovery', () => {
       if (attempt === 1) throw Error('retry');
       return [];
     });
+    if (!result.success) throw new Error(`recovery failed: ${result.error}`);
     expect(result.success).toBe(true);
     expect(peak).toBe(3);
     expect([...calls.values()]).toEqual([2, 2, 2, 2, 2, 2]);
@@ -214,7 +222,7 @@ describe('bounded failed-pair recovery', () => {
       cacheKey, data: JSON.stringify({ destinations: [] }), createdAt: new Date(), expireAt: new Date(Date.now() + 3600000),
     })));
     const result = await recover(async () => []);
-    expect(result.success).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(await db.getRepository(QueryCache).count()).toBe(0);
   });
   it('fails closed if flight query cache cleanup fails after otherwise successful repairs', async () => {
@@ -349,7 +357,7 @@ describe('12-18 donor evidence compatibility and bounded repair', () => {
   });
   beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), 'crawler-recovery-12-18-'));
-    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    db = await openDatabase(directory);
     await db.getRepository(Airport).save(origins.map(name => ({ name, city: name, enableCrawl: true })));
     service = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     const logs = db.getRepository(CrawlerLog);
@@ -403,7 +411,7 @@ describe('12-18 donor evidence compatibility and bounded repair', () => {
       flightRepository: db.getRepository(Flight), flightService: service,
       parentId: donorId, githubRunId: '50287637021', runStart: new Date().toISOString(), query,
     });
-    expect(result.success).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(query).toHaveBeenCalledTimes(3);
     expect(query.mock.calls.map(call => call.slice(0, 2)).sort()).toEqual(failedPairs.map(pair => [...pair]).sort());
     expect(result.coverageReport).toMatchObject({ expected: 3540, failed: 0, unqueried: 0, complete: true });
@@ -425,7 +433,7 @@ describe('12-18 donor evidence compatibility and bounded repair', () => {
       logRepository: logs, airportRepository: db.getRepository(Airport), flightRepository: db.getRepository(Flight),
       flightService: service, parentId: donorId, githubRunId: '50287637021', runStart: new Date().toISOString(), query,
     });
-    expect(result.success).toBe(true);
+    expect(result).toMatchObject({ success: true });
     expect(query).toHaveBeenCalledTimes(3);
     expect(result.coverageReport).toMatchObject({ expected: 3540, failed: 0, unqueried: 0, complete: true });
   });
@@ -454,7 +462,7 @@ describe('repair error classification and sanitized evidence', () => {
   const origins = ['宁波', '广州'];
   beforeEach(async () => {
     directory = mkdtempSync(join(tmpdir(), 'crawler-recovery-errors-'));
-    db = await new DataSource({ type: 'sqlite', database: join(directory, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    db = await openDatabase(directory);
     await db.getRepository(Airport).save(origins.map(name => ({ name, city: name, enableCrawl: true })));
     service = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     const logs = db.getRepository(CrawlerLog);

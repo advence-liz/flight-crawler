@@ -13,6 +13,13 @@ import { recoverCrawlCoverage } from './crawler-recovery';
 
 jest.mock('puppeteer', () => ({ launch: jest.fn(async () => ({ close: jest.fn(async () => {}) })) }));
 
+async function openDatabase(dir: string): Promise<DataSource> {
+  const db = await new DataSource({ type: 'sqlite', database: join(dir, 'flights.db'), busyTimeout: 10000, entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+  await db.query('PRAGMA journal_mode = WAL;');
+  await db.query('PRAGMA synchronous = NORMAL;');
+  return db;
+}
+
 describe('real persisted crawler → independent readonly publication gate', () => {
   let dir: string;
   let db: DataSource;
@@ -21,7 +28,7 @@ describe('real persisted crawler → independent readonly publication gate', () 
   const dates = [2, 3].map(offset => new Date(Date.now() + 8 * 3600000 + offset * 86400000).toISOString().slice(0, 10));
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'flight-coverage-integration-'));
-    db = await new DataSource({ type: 'sqlite', database: join(dir, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    db = await openDatabase(dir);
     await db.getRepository(Airport).save(['广州', '宁波'].map(name => ({ name, city: name, enableCrawl: true })));
     flights = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     crawler = new CrawlerService(flights, {} as any, {} as any, db.getRepository(CrawlerLog));
@@ -62,6 +69,12 @@ describe('real persisted crawler → independent readonly publication gate', () 
         cardType: '666权益卡航班,2666权益卡航班', crawledAt: new Date(),
       }]);
       const result = await crawler.triggerCrawl();
+      if (!result.success) {
+        const logger = (crawler as any).logger;
+        const messages = ['error', 'warn'].flatMap(kind => logger[kind].mock.calls.map((args: unknown[]) => args
+          .map(arg => arg instanceof Error ? arg.message : String(arg)).join(' ')));
+        throw new Error(`triggerCrawl failed: ${messages.join(' | ')}`);
+      }
       expect(result.success).toBe(true);
       expect(result.count).toBeGreaterThan(0);
       const roots = (await db.getRepository(CrawlerLog).find()).filter(log => log.parentId === null);
@@ -108,7 +121,7 @@ describe('12-18 regression: task exception preserves persisted coverage evidence
   });
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'flight-coverage-12-18-'));
-    db = await new DataSource({ type: 'sqlite', database: join(dir, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    db = await openDatabase(dir);
     await db.getRepository(Airport).save(origins.map(name => ({ name, city: name, enableCrawl: true })));
     flights = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     crawler = new CrawlerService(flights, {} as any, {} as any, db.getRepository(CrawlerLog));
@@ -162,7 +175,7 @@ describe('12-18 regression: task exception preserves persisted coverage evidence
     expect(gate(parent.id, start).status).toBe(1);
 
     // Reopen the same real SQLite database and repair only the failed pair.
-    db = await new DataSource({ type: 'sqlite', database: join(dir, 'flights.db'), entities: [Flight, Airport, QueryCache, CrawlerLog], synchronize: true }).initialize();
+    db = await openDatabase(dir);
     flights = new FlightService(db.getRepository(Flight), db.getRepository(Airport), db.getRepository(QueryCache));
     const recoveryStart = new Date().toISOString();
     const query = jest.fn(async (origin: string, date: string) => [makeFlight(origin, date, 'HUNEW')]);
