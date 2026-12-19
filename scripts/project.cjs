@@ -90,26 +90,37 @@ function checkKnowledge(directory) {
   if (readFileSync(resolve(directory, 'CLAUDE.md'), 'utf8').split('\n').length > 200) errors.push('CLAUDE.md exceeds 200 lines');
   return errors;
 }
-function browserPath() {
-  if (process.env.PUPPETEER_EXECUTABLE_PATH) {
-    if (!isAbsolute(process.env.PUPPETEER_EXECUTABLE_PATH)) throw new Error('PUPPETEER_EXECUTABLE_PATH must be absolute');
-    return process.env.PUPPETEER_EXECUTABLE_PATH;
-  }
+const browserKinds = {
+  chrome: { browser: 'CHROME', revision: 'chrome' },
+  'headless-shell': { browser: 'CHROMEHEADLESSSHELL', revision: 'chrome-headless-shell' },
+};
+function browserConfig(env = process.env) {
+  const kind = env.FLIGHT_TEST_BROWSER?.trim() || 'chrome';
+  if (!Object.hasOwn(browserKinds, kind)) throw new Error('FLIGHT_TEST_BROWSER must be chrome or headless-shell');
+  const override = env.PUPPETEER_EXECUTABLE_PATH;
+  if (override && !isAbsolute(override)) throw new Error('PUPPETEER_EXECUTABLE_PATH must be absolute');
   const { computeExecutablePath, Browser } = backend('@puppeteer/browsers');
   const { PUPPETEER_REVISIONS } = backend('puppeteer');
-  return computeExecutablePath({ cacheDir: resolve(local, 'browsers'), browser: Browser.CHROME,
-    buildId: PUPPETEER_REVISIONS.chrome });
+  const spec = browserKinds[kind];
+  const cacheDir = resolve(local, 'browsers');
+  const browser = Browser[spec.browser];
+  const buildId = PUPPETEER_REVISIONS[spec.revision];
+  return { kind, cacheDir, browser, buildId, install: !override,
+    executablePath: override ?? computeExecutablePath({ cacheDir, browser, buildId }) };
+}
+function browserPath(env = process.env) {
+  return browserConfig(env).executablePath;
 }
 async function bootstrap() {
   const env = { ...safeEnv(), PUPPETEER_SKIP_DOWNLOAD: 'true' };
   for (const directory of ['backend', 'frontend']) await npm(['ci', '--prefix', directory, '--include=dev', '--include=optional', '--no-audit', '--no-fund'], { env, timeout: 600000 });
   mkdirSync(resolve(root, 'logs'), { recursive: true });
   mkdirSync(local, { recursive: true });
-  if (!process.env.PUPPETEER_EXECUTABLE_PATH) {
-    const { install, Browser } = backend('@puppeteer/browsers');
-    const { PUPPETEER_REVISIONS } = backend('puppeteer');
-    console.log('Installing the lockfile-pinned test browser into .local/browsers');
-    await install({ cacheDir: resolve(local, 'browsers'), browser: Browser.CHROME, buildId: PUPPETEER_REVISIONS.chrome });
+  const browser = browserConfig();
+  if (browser.install) {
+    const { install } = backend('@puppeteer/browsers');
+    console.log(`Installing the lockfile-pinned ${browser.kind} test browser into .local/browsers`);
+    await install({ cacheDir: browser.cacheDir, browser: browser.browser, buildId: browser.buildId });
   }
   console.log('Bootstrap complete; no dotenv file, production connection or account credential was created');
 }
@@ -119,7 +130,7 @@ async function doctor() {
   for (const name of ['sqlite3', 'pg', 'puppeteer']) backend(name);
   await run(process.execPath, ['scripts/flight.cjs', 'help'], { env: safeEnv(), capture: true });
   require('./flight-login.cjs');
-  const executablePath = browserPath();
+  const { executablePath, kind } = browserConfig();
   if (!existsSync(executablePath)) throw new Error('Test browser missing; run npm run bootstrap');
   const browser = await backend('puppeteer').launch({ executablePath, headless: 'new', timeout: 20000, env: safeEnv() });
   try {
@@ -131,7 +142,7 @@ async function doctor() {
   if (tracked.status === 0 && resolve(tracked.stdout.trim()) === root) {
     for (const name of skillNames) await run('git', ['ls-files', '--error-unmatch', `.claude/skills/${name}/SKILL.md`], { capture: true });
   }
-  console.log('Doctor passed: Node 24, native SQLite, PostgreSQL client, browser, project skills and local links');
+  console.log(`Doctor passed: Node 24, native SQLite, PostgreSQL client, ${kind} browser, project skills and local links`);
 }
 function freePort(port = 0) {
   return new Promise((resolvePort, reject) => {
@@ -283,7 +294,7 @@ async function regression() {
   } finally { await cleanup(); cleanups.delete(cleanup); }
 }
 async function main() {
-  const explicit = Object.fromEntries(['PUPPETEER_EXECUTABLE_PATH', 'TEST_TRIP_AI_DATABASE_URL', 'FLIGHT_UNIT_WORKERS', 'FLIGHT_E2E_WORKERS', 'FLIGHT_TEST_PIPELINE']
+  const explicit = Object.fromEntries(['FLIGHT_TEST_BROWSER', 'PUPPETEER_EXECUTABLE_PATH', 'TEST_TRIP_AI_DATABASE_URL', 'FLIGHT_UNIT_WORKERS', 'FLIGHT_E2E_WORKERS', 'FLIGHT_TEST_PIPELINE']
     .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
   process.env = { ...safeEnv(), ...explicit };
   assertRuntime();
@@ -311,5 +322,5 @@ async function main() {
   if (command === 'test') return regression();
   throw new Error('Use bootstrap, doctor, dev, smoke or test');
 }
-module.exports = { assertRuntime, safeEnv, parsePorts, checkKnowledge, parseInstruction, databaseReady, browserPath };
+module.exports = { assertRuntime, safeEnv, parsePorts, checkKnowledge, parseInstruction, databaseReady, browserConfig, browserPath };
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
