@@ -48,6 +48,7 @@ async function recoveryEvidence(source, currentId, all, airports, dates, started
   const children = await all('SELECT * FROM crawler_logs WHERE parentId=? ORDER BY id LIMIT ?', [donor.id, MAX_LOGS + 1]);
   check(children.length > 0 && children.length <= MAX_LOGS, 'Recovery donor child logs missing/oversized');
   const outcomes = new Map(), counts = { expected: expected.size, success: 0, empty: 0, failed: 0, unqueried: 0 };
+  const failedChildren = [];
   for (const child of children) {
     check(child.taskType === 'refresh_flights_daily' && ['success', 'failed'].includes(child.status), 'Recovery donor child status invalid');
     const cs = timestamp(child.startTime, 'donor child start'), ce = timestamp(child.endTime, 'donor child end');
@@ -64,20 +65,125 @@ async function recoveryEvidence(source, currentId, all, airports, dates, started
       seen.add(r.origin);
       check(Number.isSafeInteger(r.count) && r.count >= 0 && Number.isSafeInteger(r.attempts) && r.attempts >= 1 && r.attempts <= 2
         && (r.status === 'success' ? r.count > 0 : r.count === 0), 'Recovery donor count/attempts invalid');
+      check(r.errorCode === undefined || (typeof r.errorCode === 'string' && /^[A-Za-z][A-Za-z0-9_:-]{0,63}$/.test(r.errorCode)),
+        'Recovery donor errorCode invalid');
       const key = JSON.stringify([r.origin, date]);
       check(expected.has(key) && !outcomes.has(key), 'Recovery donor duplicate/conflicting pair');
       outcomes.set(key, r); counts[r.status]++;
       failed ||= r.status === 'failed';
     }
     check(child.status === (failed ? 'failed' : 'success'), 'Recovery donor child status conflicts with outcomes');
+    if (failed) failedChildren.push({
+      date,
+      keys: detail.originResults.map(r => JSON.stringify([r.origin, date])),
+      s: detail.originResults.filter(r => r.status === 'success').length,
+      e: detail.originResults.filter(r => r.status === 'empty').length,
+      f: detail.originResults.filter(r => r.status === 'failed').length,
+    });
   }
   check(outcomes.size === expected.size && counts.failed > 0 && counts.failed <= 32, 'Recovery donor must have complete attempts and 1-32 failed pairs');
   check(d.coverageComplete === false && d.coverageReport?.version === 1 && d.coverageReport.complete === false && d.coverageReport.invalid === 0,
     'Recovery donor coverage flags invalid');
-  for (const [key, value] of Object.entries(counts)) check(d.coverageReport[key] === value, `Recovery donor report mismatch: ${key}`);
-  const sample = d.coverageReport.incompleteSample;
-  check(Array.isArray(sample) && sample.length === Math.min(counts.failed, 20)
-    && sample.every(r => r?.status === 'failed' && outcomes.get(JSON.stringify([r.origin, r.date]))?.status === 'failed'), 'Recovery donor gap sample invalid');
+  const reportKeys = ['version', 'expected', 'success', 'empty', 'failed', 'unqueried', 'invalid', 'complete'];
+  const sameSample = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  const exactSample = d.coverageReport.incompleteSample;
+  const exactCounts = { version: 1, expected: counts.expected, success: counts.success, empty: counts.empty,
+    failed: counts.failed, unqueried: counts.unqueried, invalid: 0, complete: false };
+  const exactReport = reportKeys.every(key => d.coverageReport[key] === exactCounts[key]);
+  const exactSampleOk = Array.isArray(exactSample) && exactSample.length === Math.min(counts.failed, 20)
+    && exactSample.every(r => r?.status === 'failed' && outcomes.get(JSON.stringify([r.origin, r.date]))?.status === 'failed');
+  if (!(exactReport && exactSampleOk)) {
+    // Legacy 12-18 donor: a task-exception day was summarized without originResults, so its pairs were
+    // reported unqueried although child logs persisted complete outcomes. Accept only an exact summary
+    // reconstructable by collapsing failed child days or from validated taskResults.
+    const stored = d.coverageReport;
+    const ds = counts.success - stored.success, de = counts.empty - stored.empty, df = counts.failed - stored.failed;
+    const planOrigins = names(d.executionPlan.airportList, 'donor airports');
+    const planDates = names(d.executionPlan.dateRange, 'donor dates');
+    let legacyAccepted = false;
+    if (ds >= 0 && de >= 0 && df >= 0 && stored.unqueried === ds + de + df
+      && stored.expected === counts.expected && stored.invalid === 0 && stored.complete === false) {
+      const suffix = failedChildren.map(() => ({ s: 0, e: 0, f: 0 }));
+      for (let i = failedChildren.length - 1; i >= 0; i--) {
+        suffix[i] = { s: failedChildren[i].s, e: failedChildren[i].e, f: failedChildren[i].f };
+        if (i + 1 < failedChildren.length) {
+          suffix[i].s += suffix[i + 1].s; suffix[i].e += suffix[i + 1].e; suffix[i].f += suffix[i + 1].f;
+        }
+      }
+      const picked = new Set();
+      let visited = 0;
+      const search = (index, rs, re, rf) => {
+        if (rs > ds || re > de || rf > df || ++visited > 500000) return false;
+        if (index === failedChildren.length) {
+          if (rs !== ds || re !== de || rf !== df) return false;
+          const collapsed = new Set();
+          for (const group of picked) for (const key of group.keys) collapsed.add(key);
+          const legacyCounts = { expected: expected.size, success: 0, empty: 0, failed: 0, unqueried: 0 };
+          const legacySample = [];
+          for (const date of planDates) for (const origin of planOrigins) {
+            const key = JSON.stringify([origin, date]);
+            const status = collapsed.has(key) ? 'unqueried' : outcomes.get(key).status;
+            legacyCounts[status]++;
+            if ((status === 'failed' || status === 'unqueried') && legacySample.length < 20) {
+              legacySample.push({ origin, date, status });
+            }
+          }
+          const legacyReport = { version: 1, ...legacyCounts, invalid: 0, complete: false };
+          return reportKeys.every(key => stored[key] === legacyReport[key]) && sameSample(stored.incompleteSample, legacySample);
+        }
+        if (rs + suffix[index].s < ds || re + suffix[index].e < de || rf + suffix[index].f < df) return false;
+        if (search(index + 1, rs, re, rf)) return true;
+        const candidate = failedChildren[index];
+        picked.add(candidate);
+        const found = search(index + 1, rs + candidate.s, re + candidate.e, rf + candidate.f);
+        picked.delete(candidate);
+        return found;
+      };
+      if ((ds || de || df) && search(0, 0, 0, 0)) legacyAccepted = true;
+    }
+    if (!legacyAccepted) {
+      const tasks = d.taskResults;
+      check(Array.isArray(tasks) && tasks.length > 0 && tasks.length <= 10000, 'Recovery donor report mismatch');
+      for (const task of tasks) {
+        check(task && typeof task === 'object' && typeof task.date === 'string' && dates.includes(task.date),
+          'Recovery donor taskResult invalid');
+        if (Object.prototype.hasOwnProperty.call(task, 'originResults')) {
+          check(Array.isArray(task.originResults) && task.originResults.length > 0 && task.originResults.length <= airports.length,
+            'Recovery donor taskResult outcomes invalid');
+          const local = new Set();
+          for (const row of task.originResults) {
+            check(row && typeof row === 'object' && airports.includes(row.origin) && !local.has(row.origin),
+              'Recovery donor taskResult origin invalid');
+            local.add(row.origin);
+            const expectedRow = outcomes.get(JSON.stringify([row.origin, task.date]));
+            check(expectedRow && expectedRow.status === row.status && expectedRow.count === row.count
+              && expectedRow.attempts === row.attempts, 'Recovery donor taskResult disagrees with child evidence');
+          }
+        } else {
+          check(task.success === false && task.count === 0 && task.fullySucceeded !== true,
+            'Recovery donor collapsed taskResult invalid');
+          check([...outcomes].some(([key, row]) => row.status === 'failed' && JSON.parse(key)[1] === task.date),
+            'Recovery donor collapsed taskResult lacks failed child evidence');
+        }
+      }
+      const pairs = new Map();
+      for (const key of expected) { const [origin, date] = JSON.parse(key); pairs.set(key, { origin, date, status: 'unqueried', count: 0, attempts: 0 }); }
+      const seen = new Set(); let invalid = 0;
+      for (const task of tasks) for (const row of task.originResults || []) {
+        const key = JSON.stringify([row.origin, task.date]);
+        if (!pairs.has(key) || seen.has(key)) { invalid++; continue; }
+        seen.add(key); pairs.set(key, row);
+      }
+      const legacyCounts = { expected: pairs.size, success: 0, empty: 0, failed: 0, unqueried: 0 };
+      for (const row of pairs.values()) legacyCounts[row.status]++;
+      const legacySample = [...pairs].filter(([, row]) => row.status === 'failed' || row.status === 'unqueried').slice(0, 20)
+        .map(([key, row]) => { const [origin, date] = JSON.parse(key); return { origin, date, status: row.status }; });
+      check(invalid === 0 && legacyCounts.unqueried > 0, 'Recovery donor legacy report shape invalid');
+      const legacyReport = { version: 1, ...legacyCounts, invalid: 0, complete: false };
+      check(reportKeys.every(key => stored[key] === legacyReport[key]) && sameSample(stored.incompleteSample, legacySample),
+        'Recovery donor report mismatch');
+    }
+  }
   return { started: ds, ended: de, confirmed: new Map([...outcomes].filter(([, r]) => r.status === 'success' || r.status === 'empty')) };
 }
 async function main() {

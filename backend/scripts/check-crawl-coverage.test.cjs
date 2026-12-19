@@ -384,3 +384,88 @@ test('workflow restores persisted seed before startup and gates twice without wh
   assert(steps.some(s => s.uses === 'actions/checkout@v4' && s.with?.ref === 'data'));
   assert(steps.some(s => s.if?.includes('failure()') && s.run?.includes('GITHUB_STEP_SUMMARY')));
 });
+
+async function legacyRecoveryFixture(t, mutate) {
+  const f = await fixture(t, async db => {
+    const legacyTaskResults = [
+      { taskId: 1, date: dates[0], success: false, count: 0 },
+      { taskId: 2, date: dates[1], success: true, count: 1, originResults: child(dates[1]).originResults },
+    ];
+    const legacyReport = {
+      version: 1, expected: 4, success: 1, empty: 1, failed: 0, unqueried: 2, invalid: 0, complete: false,
+      incompleteSample: [
+        { origin: 'Alpha', date: dates[0], status: 'unqueried' },
+        { origin: 'Beta', date: dates[0], status: 'unqueried' },
+      ],
+    };
+    const donor = {
+      executionPlan: plan, taskResults: legacyTaskResults, coverageComplete: false, coverageReport: legacyReport,
+    };
+    await run(db, 'UPDATE crawler_logs SET status=?, details=? WHERE id=1', ['failed', JSON.stringify(donor)]);
+    await run(db, 'UPDATE crawler_logs SET status=? WHERE id=2', ['failed']);
+    await setChild(db, d => { d.originResults[0] = { origin: 'Alpha', status: 'failed', count: 0, attempts: 1 }; });
+    const repaired = { ...details(), recoverySource: { parentId: 1, githubRunId: '50287637021' } };
+    await run(db, 'INSERT INTO crawler_logs VALUES (20,NULL,?,?,?, ?,?)', ['refresh_flights', 'success', JSON.stringify(repaired), iso(-8000), iso(-1000)]);
+    await run(db, 'INSERT INTO crawler_logs VALUES (21,20,?,?,?, ?,?)', ['refresh_flights_daily', 'success', JSON.stringify({ date: dates[0], airports: ['Alpha'],
+      originResults: [{ origin: 'Alpha', status: 'success', count: 1, attempts: 1 }] }), iso(-7000), iso(-2000)]);
+    await run(db, 'UPDATE flights SET crawledAt=? WHERE origin=? AND departureTime=?', [iso(-3000), 'Alpha', `${dates[0]} 12:00:00`]);
+    if (mutate) await mutate(db);
+  });
+  return { ...f, recoveryRunStart: iso(-9000) };
+}
+function legacyAudit(f) {
+  return spawnSync(process.execPath, [script, f.file, '20', '--run-start', f.recoveryRunStart, '--closed'], {
+    encoding: 'utf8', timeout: 15000, env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: join(f.dir, 'summary') },
+  });
+}
+test('recovery accepts a legacy 12-18 donor whose stored report collapsed a task-exception day but children are complete', async t => {
+  const f = await legacyRecoveryFixture(t), before = digest(f.file);
+  const result = legacyAudit(f);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /expected=4.*success=2.*empty=2.*failed=0.*unqueried=0/);
+  assert.equal(digest(f.file), before);
+});
+const invalidLegacy = {
+  'legacy report tampered': db => patchDetails(db, 1, d => { d.coverageReport.success = 2; }),
+  'legacy report unqueried wrong': db => patchDetails(db, 1, d => { d.coverageReport.unqueried = 1; }),
+  'legacy report hides failure count': db => patchDetails(db, 1, d => { d.coverageReport.failed = 1; }),
+  'legacy report sample tampered': db => patchDetails(db, 1, d => { d.coverageReport.incompleteSample = []; }),
+};
+for (const [name, mutate] of Object.entries(invalidLegacy)) test(`recovery rejects legacy donor: ${name}`, async t => {
+  const f = await legacyRecoveryFixture(t, mutate), before = digest(f.file);
+  assert.equal(legacyAudit(f).status, 1, name);
+  assert.equal(digest(f.file), before);
+});
+test('recovery accepts legacy donor evidence reconstructed from complete children without taskResults', async t => {
+  const f = await legacyRecoveryFixture(t, db => patchDetails(db, 1, d => { delete d.taskResults; }));
+  const result = legacyAudit(f);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+test('recovery CLI failure formatter prints a sanitized truncated reason and step summary', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'crawl-recovery-error-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const formatter = join(__dirname, 'format-recovery-error.cjs');
+  const result = spawnSync(process.execPath, [formatter], {
+    encoding: 'utf8', timeout: 10000,
+    input: JSON.stringify({ success: false, error: `https://private.example.invalid/a?token=abc Cookie=session-secret Authorization: Bearer xyz ${'x'.repeat(600)}` }),
+    env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: join(dir, 'summary') },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const output = result.stdout + result.stderr;
+  assert.match(output, /Crawl recovery|恢复 CLI/);
+  assert(!output.includes('private.example.invalid'));
+  assert(!output.includes('session-secret'));
+  assert(!output.includes('Bearer xyz'));
+  assert(output.length < 700);
+  const summary = readFileSync(join(dir, 'summary'), 'utf8');
+  assert.match(summary, /Crawl recovery|恢复 CLI/);
+  assert(!summary.includes('private.example.invalid'));
+});
+test('workflow reports sanitized recovery CLI failures and never silently exits on taskId parse failure', () => {
+  const workflow = require('js-yaml').load(readFileSync(join(root, '.github/workflows/daily-crawl.yml'), 'utf8'));
+  const refresh = workflow.jobs['crawl-and-publish'].steps.find(s => s.run?.includes('/initialize/refresh'));
+  assert(refresh.run.includes('format-recovery-error.cjs'));
+  assert(refresh.run.includes('run_recovery_cli') || refresh.run.includes('恢复 CLI 失败'));
+  assert(refresh.run.includes('恢复 CLI 执行失败'));
+  assert(refresh.run.includes('不发布'));
+});

@@ -14,6 +14,24 @@ const exec = promisify(execFile);
 const row = (name, status, evidence) => ({ name, status, evidence });
 const time = value => typeof value === 'string' ? Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`) : NaN;
 
+export const DEFAULT_MAX_SNAPSHOT_AGE_HOURS = 36;
+
+/** Detect a long-running lack of newly published snapshots even when the last publish itself succeeded. */
+export function snapshotFreshnessRow(commitDate, served, {
+  now = Date.now(),
+  maxAgeHours = Number(process.env.SNAPSHOT_MAX_AGE_HOURS) || DEFAULT_MAX_SNAPSHOT_AGE_HOURS,
+} = {}) {
+  const published = time(commitDate);
+  const crawled = time(served?.crawledAt);
+  const limitMs = maxAgeHours * 3600_000;
+  const age = now - published;
+  const stale = !Number.isFinite(published) || !Number.isFinite(crawled)
+    || age > limitMs || now - crawled > limitMs;
+  const ageLabel = Number.isFinite(age) ? `${Math.round(age / 60000)}min` : 'unknown';
+  return row('snapshot-freshness', stale ? 'failed' : 'passed',
+    `last data publish ${ageLabel} ago; limit ${maxAgeHours}h (SNAPSHOT_MAX_AGE_HOURS)`);
+}
+
 export function auditRows(run, commitDate, source, served) {
   const stages = run?.steps ?? [];
   const crawl = stages.find(step => step.name === crawlStep);
@@ -76,7 +94,10 @@ async function audit() {
       'SELECT COUNT(*) AS total, MAX(crawledAt) AS crawledAt FROM flights;'], { timeout: 5000, maxBuffer: 8192 });
     [source] = JSON.parse(stdout);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-  const rows = auditRows({ ...run, steps: jobs.find(job => job.name === 'crawl-and-publish')?.steps }, head.commit.committer.date, source, served);
+  const rows = [
+    ...auditRows({ ...run, steps: jobs.find(job => job.name === 'crawl-and-publish')?.steps }, head.commit.committer.date, source, served),
+    snapshotFreshnessRow(head.commit.committer.date, served),
+  ];
   const summary = `\nCrawler: ${runLink(run.id)} · data SHA: \`${head.sha}\`\n\n| Stage | Status | Evidence |\n|---|---|---|\n`
     + rows.map(({ name, status, evidence }) => `| ${name} | ${status} | ${evidence.replace(/[\r\n|]/g, ' ')} |`).join('\n') + '\n';
   console.log(summary);

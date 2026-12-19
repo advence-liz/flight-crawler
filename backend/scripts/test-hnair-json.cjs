@@ -36,8 +36,8 @@ const fixtures = [
   { name: 'risk rejection', body: { success: false, errorCode: 'E000163' } },
   { name: 'forbidden', status: 403, body: {} },
   { name: 'rate limit', status: 429, body: {} },
-  { name: 'malformed JSON', raw: '{invalid' },
-  { name: 'missing schema', body: { success: true, data: {} } },
+  { name: 'malformed JSON', raw: '{invalid', errorCode: 'invalid_json' },
+  { name: 'missing schema', body: { success: true, data: {} }, errorCode: 'invalid_schema' },
   { name: 'network failure', abort: true },
   { name: 'cancellation', cancel: true },
 ];
@@ -129,7 +129,9 @@ describe('JSON schedule: real Chrome, fully intercepted network, disposable SQLi
       const refresh = crawler.crawlFlightsByDate('北京首都', '2026-12-16', ['666权益卡航班', '2666权益卡航班'])
         .then(flights => service.replaceFlightsByOriginAndDate('北京首都', '2026-12-16', flights));
       if (fixture.count === undefined) {
-        await assert.rejects(refresh, /schedule_(query_(failed|aborted)|upstream_rejected|network_failure)/);
+        // Deterministic parse/schema failures now preserve their structured code instead of schedule_query_failed.
+        if (fixture.errorCode) await assert.rejects(refresh, { code: fixture.errorCode });
+        else await assert.rejects(refresh, /schedule_(query_(failed|aborted)|upstream_rejected|network_failure)/);
         assert.equal((await db.getRepository(Flight).find())[0].flightNo, 'HU0001');
       } else {
         await refresh;

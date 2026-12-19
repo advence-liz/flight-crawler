@@ -1,6 +1,9 @@
 name: Flight regression
 "on":
   pull_request:
+  schedule:
+    # Low-frequency read-only freshness/stability audit; never triggers a crawl or deployment.
+    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       suite:
@@ -97,7 +100,7 @@ jobs:
           node-version-file: .nvmrc
       - run: node frontend/scripts/run-production-smoke.mjs
   snapshot-audit:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.suite == 'snapshot-audit'
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.suite == 'snapshot-audit') || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     permissions:

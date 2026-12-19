@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { auditRows } from './regression-snapshot.mjs';
+import { auditRows, snapshotFreshnessRow } from './regression-snapshot.mjs';
 
 const crawl = '爬取并立即独立审计（仅 origin 内部两次尝试，不重跑整轮）';
 const publish = '最终覆盖门禁并发布 db 和首页快照到 data 分支';
@@ -43,4 +43,22 @@ test('a successful Render trigger does not prove it loaded the published snapsho
   for (const mismatch of [{ ...served, total: 16041 }, { ...served, crawledAt: '2026-12-01T07:58:22.900Z' }, { ...served, crawledAt: null }]) {
     assert.equal(statuses(auditRows(run(['success', 'success', 'success']), commit, source, mismatch))['served-snapshot'], 'failed');
   }
+});
+
+test('long-running lack of new data publication fails the read-only freshness audit', () => {
+  const now = Date.parse('2026-12-19T08:00:00Z');
+  const fresh = snapshotFreshnessRow('2026-12-19T02:00:00Z', { crawledAt: '2026-12-19T01:58:00Z' }, { now, maxAgeHours: 36 });
+  assert.equal(fresh.status, 'passed');
+  const stale = snapshotFreshnessRow('2026-12-17T02:00:00Z', { crawledAt: '2026-12-17T01:58:00Z' }, { now, maxAgeHours: 36 });
+  assert.equal(stale.status, 'failed');
+  assert.match(stale.evidence, /limit 36h/);
+  assert.equal(snapshotFreshnessRow('bad', { crawledAt: null }, { now, maxAgeHours: 36 }).status, 'failed');
+});
+
+test('flight regression schedules a read-only snapshot audit without adding any crawl trigger', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/flight-regression.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /schedule:\s*\n\s*#.*\n\s*- cron: '0 3 \* \* \*'/);
+  assert.match(workflow, /snapshot-audit:\s*\n\s*if: .*github\.event_name == 'schedule'/);
+  assert(!workflow.includes('/initialize/refresh'));
+  assert(!workflow.includes('daily-crawl.yml'));
 });
