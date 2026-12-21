@@ -49,7 +49,7 @@ import { getDefaultOrigin, setOriginCookie, getDefaultDateRange } from '@/utils/
 import { PRESET_CITIES, mergeOriginOptions } from '@/utils/cities';
 import { formatFlightTime } from '@/utils/datetime';
 import { readSnapshot, writeSnapshot, snapshotKey, formatAge } from '@/utils/snapshot-cache';
-import { buildHashShareUrl } from '@/utils/share';
+import { buildHashShareUrl, compactShareParams, normalizeShareParams } from '@/utils/share';
 import CuteLoader from '@/components/CuteLoader';
 import ShareLinkModal from '@/components/ShareLinkModal';
 import styles from './DestinationQuery.module.css';
@@ -259,7 +259,7 @@ function DestinationQuery() {
     // 中转目的地：判断是否有往返中转方案
     const hasTransferReturn = validTransferRoundTrip.some(i => i.city === destination);
     const shouldIncludeReturn = canReturn || hasTransferReturn;
-    const params = new URLSearchParams({
+    const params = compactShareParams({
       tab: 'plan',
       origin: values.origin || '',
       destination,
@@ -279,7 +279,7 @@ function DestinationQuery() {
     const [startDate, endDate] = values.dateRange || [];
     const start = startDate ? startDate.format('YYYY-MM-DD') : '';
     const end = endDate ? endDate.format('YYYY-MM-DD') : '';
-    const params = new URLSearchParams({
+    const params = compactShareParams({
       tab: 'explore',
       origin: values.origin || '',
       departureDate: start,
@@ -292,11 +292,12 @@ function DestinationQuery() {
   };
 
   useEffect(() => {
-    // 优先读取 URL 参数（从行程规划页面返回、或打开分享链接时携带）
-    const urlOrigin = searchParams.get('origin');
-    const urlDepartureDate = searchParams.get('departureDate');
-    const urlDepartureDateEnd = searchParams.get('departureDateEnd') || searchParams.get('returnDate');
-    const urlFlightType = searchParams.get('flightType');
+    // 优先读取 URL 参数（从行程规划页面返回、或打开分享链接时携带），兼容新旧短链格式
+    const urlParams = normalizeShareParams(searchParams);
+    const urlOrigin = urlParams.get('origin');
+    const urlDepartureDate = urlParams.get('departureDate');
+    const urlDepartureDateEnd = urlParams.get('departureDateEnd') || urlParams.get('returnDate');
+    const urlFlightType = urlParams.get('flightType');
 
     form.setFieldValue('origin', urlOrigin || getDefaultOrigin());
     if (urlDepartureDate && urlDepartureDateEnd) {

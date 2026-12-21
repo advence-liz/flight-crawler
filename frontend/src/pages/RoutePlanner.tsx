@@ -45,7 +45,7 @@ import { getDefaultOrigin, setOriginCookie, getDefaultDateRange, getDefaultFligh
 import { PRESET_CITIES, mergeOriginOptions } from '@/utils/cities';
 import { formatFlightTime } from '@/utils/datetime';
 import { readSnapshot, writeSnapshot, snapshotKey, formatAge } from '@/utils/snapshot-cache';
-import { buildHashShareUrl } from '@/utils/share';
+import { buildHashShareUrl, compactShareParams, normalizeShareParams } from '@/utils/share';
 import CuteLoader from '@/components/CuteLoader';
 import ShareLinkModal from '@/components/ShareLinkModal';
 
@@ -707,8 +707,8 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
 
     const flightType = toFlightTypeParam(values.flightType);
     const sortByValue = values.sortBy ?? sortBy;
-    // 地址栏同步当前条件，用户复制浏览器地址也能得到同样的分享链接。
-    setSearchParams(new URLSearchParams(routeShareParams(values)), { replace: true });
+    // 地址栏同步当前条件（使用紧凑参数），用户复制浏览器地址也能得到同样的分享链接。
+    setSearchParams(compactShareParams(routeShareParams(values)), { replace: true });
 
     setLoading(true);
     setSearched(true);
@@ -1281,20 +1281,21 @@ function RoutePlanner() {
   const [freshness, setFreshness] = useState<string | null>(null);
   const [searchParams] = useSearchParams();
 
-  // 从 URL params 解析初始参数
+  // 从 URL params 解析初始参数（兼容紧凑分享参数和旧的长参数）
+  const shareParams = normalizeShareParams(searchParams);
   const urlParams = {
-    origin: searchParams.get('origin') || '',
-    destination: searchParams.get('destination') || '',
-    departureDate: searchParams.get('departureDate') || '',
-    departureDateEnd: searchParams.get('departureDateEnd') || undefined,
-    returnDate: searchParams.get('returnDate') || '',
-    returnDateEnd: searchParams.get('returnDateEnd') || undefined,
+    origin: shareParams.get('origin') || '',
+    destination: shareParams.get('destination') || '',
+    departureDate: shareParams.get('departureDate') || '',
+    departureDateEnd: shareParams.get('departureDateEnd') || undefined,
+    returnDate: shareParams.get('returnDate') || '',
+    returnDateEnd: shareParams.get('returnDateEnd') || undefined,
     // tab 只用于兼容老链接，实际模式由"目的地是否为空"决定
-    tab: searchParams.get('tab') || '',
-    maxTransfers: searchParams.get('maxTransfers') || undefined,
-    flightType: searchParams.get('flightType') || undefined,
-    sortBy: searchParams.get('sortBy') || undefined,
-    maxStayDays: searchParams.get('maxStayDays') || undefined,
+    tab: shareParams.get('tab') || '',
+    maxTransfers: shareParams.get('maxTransfers') || undefined,
+    flightType: shareParams.get('flightType') || undefined,
+    sortBy: shareParams.get('sortBy') || undefined,
+    maxStayDays: shareParams.get('maxStayDays') || undefined,
   };
 
   useEffect(() => {

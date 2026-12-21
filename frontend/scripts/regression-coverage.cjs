@@ -40,6 +40,7 @@ const browserSuiteRequirements = Object.freeze({
 
 const regressionContractTests = Object.freeze([
   'frontend/scripts/friendly-links.test.cjs',
+  'frontend/scripts/share-links.test.cjs',
   'frontend/scripts/trip-streaming.test.cjs',
   'frontend/scripts/trip-agent-ux.test.cjs',
   'frontend/scripts/trip-cost.test.cjs',
