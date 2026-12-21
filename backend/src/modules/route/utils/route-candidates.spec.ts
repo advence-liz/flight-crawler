@@ -1,5 +1,10 @@
 import { RouteResultDto } from '../dto/route-result.dto';
 import {
+  diversifyByDepartDate,
+  EXPLORE_MAX_PER_DEPART_DATE,
+  EXPLORE_RESULT_LIMIT,
+} from '../round-trip.service';
+import {
   outboundBucket,
   returnBucket,
   pickCandidatesPerDate,
@@ -136,9 +141,21 @@ describe('diversifyByDepartDate（探索结果按出发日打散）', () => {
       { departDate: '2026-11-20', city: 'e' },
     ];
     // 用 service 里的实现验证：3 个 11-13 + 1 个 11-20 优先，溢出的补后面
-    const { diversifyByDepartDate } = require('../round-trip.service');
     const out = diversifyByDepartDate(items, 5, 3).map((x: any) => x.city);
     expect(out.slice(0, 4)).toEqual(['a', 'b', 'c', 'e']);
     expect(out).toHaveLength(5);
+  });
+
+  it('探索展示扩到 24 个时保留每出发日 3 个主名额，并带出第 5 个溢出城市', () => {
+    expect(EXPLORE_RESULT_LIMIT).toBe(24);
+    expect(EXPLORE_MAX_PER_DEPART_DATE).toBe(3);
+    const dates = ['2026-12-25', '2027-01-01', '2027-01-08', '2027-01-15'];
+    const items = dates.flatMap(date => Array.from({ length: 8 }, (_, index) => ({
+      departDate: date, city: `${date}-${index}`,
+    })));
+    const out = diversifyByDepartDate(items, EXPLORE_RESULT_LIMIT, EXPLORE_MAX_PER_DEPART_DATE).map((x: any) => x.city);
+    expect(out).toHaveLength(24);
+    expect(out.slice(0, 12)).toEqual(dates.flatMap(date => [0, 1, 2].map(index => `${date}-${index}`)));
+    expect(out).toContain('2026-12-25-7');
   });
 });

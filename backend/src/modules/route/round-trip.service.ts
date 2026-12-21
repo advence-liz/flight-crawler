@@ -45,11 +45,14 @@ const CANDIDATES_PER_DATE = 2;
 /** 默认返回多少个方案：每个周末只给最优的一条，5 条足够覆盖近期可选出行 */
 const DEFAULT_RESULT_LIMIT = 5;
 
-/** 探索模式最多返回多少个目的地：再多就是噪声，用户挑不过来 */
-const EXPLORE_RESULT_LIMIT = 12;
+/** 探索模式最多返回多少个目的地：展示更多周末可去城市，仍限制长度避免噪声 */
+export const EXPLORE_RESULT_LIMIT = 24;
 
-/** 探索结果里同一个出发日最多出现几个城市，避免 12 个名额被一个周末占满 */
-const EXPLORE_MAX_PER_DEPART_DATE = 3;
+/** AI 候选池保持原有 12 个，避免扩大模型上下文和既有排序结果 */
+const AI_EXPLORE_RESULT_LIMIT = 12;
+
+/** 探索结果里同一个出发日最多出现几个城市，避免名额被一个周末占满 */
+export const EXPLORE_MAX_PER_DEPART_DATE = 3;
 
 /**
  * 往返组合在目的地的最短停留时间。
@@ -473,8 +476,8 @@ export class RoundTripService {
     const returnDateEnd = dto.returnDateEnd || dto.returnDate;
 
     // 检查 DB 缓存
-    // v2：结果里新增了请假成本字段，旧缓存（无这些字段）不能复用
-    const cacheKey = `explore-v3|${dto.origin}|${dto.departureDate}|${departureDateEnd}|${dto.returnDate}|${returnDateEnd}|${maxTransfers}|${dto.flightType || 'all'}`;
+    // v4：探索结果从 12 个扩到 24 个，旧缓存（仅 12 个）不能复用
+    const cacheKey = `explore-v4|${dto.origin}|${dto.departureDate}|${departureDateEnd}|${dto.returnDate}|${returnDateEnd}|${maxTransfers}|${dto.flightType || 'all'}`;
     const cached = filter ? null : await readCache<ExplorePlanResponseDto>(this.queryCacheRepository, cacheKey);
     if (cached) {
       this.logger.log(`探索查询命中缓存: ${cacheKey}`);
@@ -620,13 +623,13 @@ export class RoundTripService {
       return b.score - a.score;
     });
 
-    // 只给最优的若干个：一次列 30 个目的地，用户根本挑不过来，
-    // 排在后面的既不是最省假也不是最舒服，等于噪声
+    // 只给最优的若干个：展示 24 个覆盖更多周末可去城市，仍避免整页过长
     const totalDestinations = mergedDestinations.length;
+    const resultLimit = filter ? AI_EXPLORE_RESULT_LIMIT : EXPLORE_RESULT_LIMIT;
     // 先保证不同周末都有代表，再拿剩下的补满名额
     const topDestinations = diversifyByDepartDate(
       mergedDestinations,
-      EXPLORE_RESULT_LIMIT,
+      resultLimit,
       EXPLORE_MAX_PER_DEPART_DATE,
     );
 
