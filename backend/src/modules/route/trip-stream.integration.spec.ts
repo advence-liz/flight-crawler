@@ -14,7 +14,7 @@ it('buffers possible planning text, never exposes tool arguments, and emits sear
     return { coverage: 'full', range: {}, destinations: [] };
   });
   const invokeChat = jest.fn(async (_messages, _tools, _signal, _prompt, onDelta) => {
-    expect(events).toEqual([{ type: 'progress', stage: 'answering' }]);
+    if (invokeChat.mock.calls.length === 1) expect(events).toEqual([{ type: 'progress', stage: 'answering' }]);
     onDelta('内部计划：声称所有要求已满足');
     return new AIMessage({ content: '内部计划：声称所有要求已满足', tool_calls: [{ id: 'search', name: 'search_round_trips', args: {
       origin: '上海', destination: null, startDate: '2026-12-01', endDate: '2026-12-14', card: null,

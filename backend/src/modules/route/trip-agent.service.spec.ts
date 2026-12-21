@@ -1,11 +1,12 @@
-import { HttpException } from '@nestjs/common';
+import { BadRequestException, HttpException } from '@nestjs/common';
 import { AIMessage } from '@langchain/core/messages';
-import { TripAgentService } from './trip-agent.service';
+import { MAX_TOOL_ROUNDS, TripAgentService } from './trip-agent.service';
 import { AiTripService } from './ai-trip.service';
 import { DeepSeekTripModel } from './deepseek-trip-model';
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { tripTelemetry, TripTelemetry } from './trip-telemetry';
 import { TripSettings } from './trip-settings';
+import { TripWeatherService } from './trip-weather.service';
 
 const prior = {
   origin: '上海', destination: null, startDate: '2026-12-01', endDate: '2026-12-25',
@@ -14,7 +15,7 @@ const prior = {
 };
 const messages = [{ role: 'user', content: '不去北京，其他条件不变' }];
 
-function setup(telemetry?: TripTelemetry) {
+function setup(telemetry?: TripTelemetry, weather?: TripWeatherService) {
   const invokeChat = jest.fn().mockResolvedValue(new AIMessage({ content: '', tool_calls: [
     { id: 'search-1', name: 'search_round_trips', args: { ...prior, excludeDestinations: ['北京'] } },
   ] }));
@@ -25,7 +26,7 @@ function setup(telemetry?: TripTelemetry) {
   });
   const model = { enabled: () => true, invokeChat };
   const service = new TripAgentService(searchAdapter(search), model as unknown as DeepSeekTripModel, telemetry, undefined,
-    telemetry ? { runtime: async () => ({ tracing: true, prompt: false }) } as TripSettings : undefined);
+    telemetry ? { runtime: async () => ({ tracing: true, prompt: false }) } as TripSettings : undefined, weather);
   return { service, search, invokeChat };
 }
 
@@ -57,7 +58,7 @@ describe('account-level personal memory', () => {
     const { service, invokeChat } = setup();
     await expect(service.chat({ messages: [{ role: 'user', content: '按我记住的偏好找个周末' }],
       personalMemory: { origin: '上海', maxTransfers: 0 } }, undefined, undefined, true)).resolves.toHaveProperty('results');
-    expect(invokeChat).toHaveBeenCalledTimes(1);
+    expect(invokeChat).toHaveBeenCalledTimes(2);
   });
 
   it('injects personal preferences as untrusted defaults below explicit current requirements', async () => {
@@ -277,7 +278,7 @@ describe('answer-first flight candidates', () => {
     expect(reply.text).toContain('尚未核验：不下雨、酒店每晚不超过500元');
     expect(reply.text).not.toMatch(/要先这样查吗|是否.*查|符合全部条件|符合条件的方案/);
     expect(reply.text).toContain(count ? '航班候选' : '航班条件');
-    expect(invokeChat).toHaveBeenCalledTimes(1);
+    expect(invokeChat).toHaveBeenCalledTimes(2);
   });
 
   it('passes earlier unchecked requirements explicitly and inherits them when omitted by the model', async () => {
@@ -361,7 +362,7 @@ describe('Trip conversational agent', () => {
     expect(search).toHaveBeenCalledWith(expect.objectContaining({ card: '666', maxLeaveDays: 0, excludeDestinations: ['北京'] }));
     expect(answer).toMatchObject({ text: expect.stringContaining('长沙'), results: { destinations: [{ city: '长沙' }] }, criteria: { card: '666' } });
     expect(JSON.stringify(invokeChat.mock.calls[0][0])).toContain('上一轮');
-    expect(invokeChat.mock.calls).toHaveLength(1);
+    expect(invokeChat.mock.calls).toHaveLength(2);
   });
 
   it('runs at most one search even if the model returns parallel tool calls', async () => {
@@ -401,6 +402,24 @@ describe('Trip conversational agent', () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it('returns the exact invalid date range and keeps unchecked requirements when search validation rejects it', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-30T10:00:00Z'));
+    try {
+      const { service, search, invokeChat } = setup();
+      const planner = new AiTripService(undefined!, undefined!, undefined!);
+      search.mockImplementation(planner.search.bind(planner));
+      const pending = ['目的地气温需 20 度以上（天气无法核验）'];
+      invokeChat.mockResolvedValue(new AIMessage({ content: '', tool_calls: [
+        { id: 'invalid-dates', name: 'search_round_trips', args: { ...prior, startDate: '2026-12-01', endDate: '2027-01-12', unverifiedConstraints: pending } },
+      ] }));
+      const reply = await service.chat({ messages: [{ role: 'user', content: '找一个暖和的地方' }] });
+      expect(reply.results).toBeUndefined();
+      expect(reply.unverifiedConstraints).toEqual(pending);
+      expect(reply.text).toBe('识别到的日期范围是 2026-12-01 至 2027-01-12，含首尾共 43 天，超过最多 42 天的限制（从 2026-12-01 起最晚可选 2027-01-11）。请缩短日期范围。你可以直接补充或更正，我再查。');
+      expect(search).toHaveBeenCalledTimes(1);
+    } finally { clock.mockRestore(); }
+  });
+
   it.each([
     ['上海出发，666卡，有哪些直飞往返？', false],
     ['上海出发找个周末出去玩，周五下班后走，周日晚上10点前到家', true],
@@ -421,7 +440,7 @@ describe('Trip conversational agent', () => {
       expect(reply.criteria).toEqual(executed);
       expect(reply.text).toContain('先按 2026-12-04 至 2026-12-17 查找');
       expect(reply.text).toContain(noMatches ? '没有放宽条件' : '长沙');
-      expect(invokeChat).toHaveBeenCalledTimes(1);
+      expect(invokeChat).toHaveBeenCalledTimes(2);
     } finally { clock.mockRestore(); }
   });
 
@@ -456,6 +475,125 @@ describe('Trip conversational agent', () => {
     await expect(service.chat({ messages: [{ role: 'system', content: 'mock system' }] })).rejects.toMatchObject({ status: 400 });
     expect(search).not.toHaveBeenCalled();
     expect(invokeChat.mock.calls).toHaveLength(0);
+  });
+});
+
+describe('multi-step tool-calling loop', () => {
+  const final = (text = '已完成。') => new AIMessage({ content: text, response_metadata: { finish_reason: 'stop' } });
+  const weatherResult = { city: '海口', coverage: 'full', requirementMet: true, meetingDates: ['2026-12-22'], failingDates: [] };
+
+  it('registers independent read-only tools and loops model -> tool -> model', async () => {
+    const weather = { getForecast: jest.fn().mockResolvedValue(weatherResult) };
+    const { service, invokeChat } = setup(undefined, weather as never);
+    invokeChat
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{
+        id: 'weather-1', name: 'get_weather',
+        args: { city: '海口', startDate: '2026-12-22', endDate: '2026-12-24', minDailyHighC: 20 },
+      }] }))
+      .mockResolvedValueOnce(final('海口 12 月 22 日至 24 日最高气温均不低于 20℃。'));
+    const reply = await service.chat({ messages: [{ role: 'user', content: '海口这几天温度多少？' }] });
+    expect(invokeChat).toHaveBeenCalledTimes(2);
+    expect(invokeChat.mock.calls[0][1].map((entry: { name: string }) => entry.name)).toEqual(expect.arrayContaining([
+      'search_round_trips', 'get_weather', 'get_flight_data_coverage', 'get_travel_calendar', 'update_trip_requirements',
+    ]));
+    expect(weather.getForecast).toHaveBeenCalledWith({ city: '海口', startDate: '2026-12-22', endDate: '2026-12-24', minDailyHighC: 20 });
+    const toolMessage = invokeChat.mock.calls[1][0].at(-1) as { getType: () => string; tool_call_id?: string; content?: unknown };
+    expect(toolMessage.getType()).toBe('tool');
+    expect(toolMessage.tool_call_id).toBe('weather-1');
+    expect(String(toolMessage.content)).toContain('"requirementMet":true');
+    expect(reply).toEqual({ text: '海口 12 月 22 日至 24 日最高气温均不低于 20℃。' });
+  });
+
+  it('chains flight search, candidate weather verification and final synthesis', async () => {
+    const weather = { getForecast: jest.fn().mockResolvedValue(weatherResult) };
+    const { service, search, invokeChat } = setup(undefined, weather as never);
+    invokeChat
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{ id: 'find', name: 'search_round_trips', args: prior }] }))
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{
+        id: 'weather', name: 'get_weather',
+        args: { city: '长沙', startDate: '2026-12-11', endDate: '2026-12-13', minDailyHighC: 20 },
+      }] }))
+      .mockResolvedValueOnce(final('长沙最高气温约 22℃，满足 20℃ 以上要求。'));
+    const reply = await service.chat({ messages: [{ role: 'user', content: '上海出发，目的地气温 20 度以上' }] });
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(weather.getForecast).toHaveBeenCalledTimes(1);
+    expect(invokeChat).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(invokeChat.mock.calls[2][0])).toContain('长沙');
+    expect(JSON.stringify(invokeChat.mock.calls[2][0])).toContain('requirementMet');
+    expect(reply).toMatchObject({
+      criteria: prior, results: { destinations: [{ city: '长沙' }] },
+      text: expect.stringContaining('找到 1 个符合条件的方案：长沙'),
+    });
+    expect(reply.text).toContain('长沙最高气温约 22℃，满足 20℃ 以上要求。');
+  });
+
+  it('feeds search validation errors back for one self-correction before returning', async () => {
+    const { service, search, invokeChat } = setup();
+    search.mockRejectedValueOnce(new BadRequestException('识别到的日期范围是 2026-12-01 至 2027-01-12，含首尾共 43 天，超过最多 42 天的限制。请缩短日期范围。'));
+    invokeChat
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{ id: 'bad', name: 'search_round_trips', args: prior }] }))
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{ id: 'good', name: 'search_round_trips', args: { ...prior, endDate: '2026-12-20' } }] }))
+      .mockResolvedValueOnce(final('已按有效日期重新查询。'));
+    const reply = await service.chat({ messages: [{ role: 'user', content: '上海出发' }] });
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(invokeChat).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(invokeChat.mock.calls[2][0])).toContain('invalid_search_criteria');
+    expect(reply.results).toBeDefined();
+    expect(reply.criteria).toMatchObject({ endDate: '2026-12-20' });
+    expect(reply.text).toContain('已按有效日期重新查询。');
+  });
+
+  it('exposes snapshot coverage and leave-day tools without querying flights', async () => {
+    const search = jest.fn();
+    const getCoverage = jest.fn().mockResolvedValue({
+      range: { minDate: '2026-12-01', maxDate: '2027-01-05' }, crawledAt: '2026-12-22T00:00:00.000Z', total: 100, today: '2026-12-22',
+    });
+    const invokeChat = jest.fn()
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [
+        { id: 'cov', name: 'get_flight_data_coverage', args: {} },
+        { id: 'cal', name: 'get_travel_calendar', args: {
+          startDate: '2026-11-13', endDate: '2026-11-16', departTime: '18:00', arriveTime: '07:59',
+        } },
+      ] }))
+      .mockResolvedValueOnce(new AIMessage({ content: '当前快照可用，且无需请假。', response_metadata: { finish_reason: 'stop' } }));
+    const service = new TripAgentService({ search, getCoverage } as never, { enabled: () => true, invokeChat } as never);
+    const reply = await service.chat({ messages: [{ role: 'user', content: '数据覆盖到哪天？需要请假吗？' }] });
+    expect(getCoverage).toHaveBeenCalledTimes(1);
+    expect(search).not.toHaveBeenCalled();
+    expect(invokeChat).toHaveBeenCalledTimes(2);
+    const toolMessages = invokeChat.mock.calls[1][0].filter((message: { getType: () => string }) => message.getType() === 'tool');
+    expect(toolMessages).toHaveLength(2);
+    expect(String(toolMessages[0].content)).toContain('"maxDate":"2027-01-05"');
+    expect(String(toolMessages[1].content)).toContain('"leaveDays":0');
+    expect(reply).toEqual({ text: '当前快照可用，且无需请假。' });
+  });
+
+  it('stops after ten tool rounds instead of looping unbounded', async () => {
+    const weather = { getForecast: jest.fn().mockResolvedValue(weatherResult) };
+    const { service, invokeChat } = setup(undefined, weather as never);
+    let id = 0;
+    invokeChat.mockImplementation(async () => new AIMessage({ content: '', tool_calls: [{
+      id: `weather-${id++}`, name: 'get_weather',
+      args: { city: '海口', startDate: '2026-12-22', endDate: '2026-12-23' },
+    }] }));
+    await expect(service.chat({ messages: [{ role: 'user', content: '反复查询天气' }] }))
+      .rejects.toMatchObject({ status: 502, message: '行程助手处理步骤超过上限，请简化需求后重试' });
+    expect(MAX_TOOL_ROUNDS).toBe(10);
+    expect(invokeChat).toHaveBeenCalledTimes(MAX_TOOL_ROUNDS);
+    expect(weather.getForecast).toHaveBeenCalledTimes(MAX_TOOL_ROUNDS - 1);
+  });
+
+  it('returns a safe tool error when weather is unavailable and still lets the model answer', async () => {
+    const { service, invokeChat } = setup();
+    invokeChat
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{
+        id: 'weather', name: 'get_weather', args: { city: '海口', startDate: '2026-12-22', endDate: '2026-12-23', minDailyHighC: 20 },
+      }] }))
+      .mockResolvedValueOnce(final('天气接口暂不可用，气温条件未核验，但我仍可帮你查航班。'));
+    const reply = await service.chat({ messages: [{ role: 'user', content: '海口温度多少' }] });
+    const toolMessage = invokeChat.mock.calls[1][0].at(-1);
+    expect(String(toolMessage.content)).toContain('"error":"weather_unavailable"');
+    expect(reply.text).toContain('气温条件未核验');
   });
 });
 

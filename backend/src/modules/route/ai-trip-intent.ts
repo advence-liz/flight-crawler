@@ -36,6 +36,22 @@ export function beijingNow() {
   return new Date(Date.now() + 8 * 3_600_000).toISOString();
 }
 
+/** 返回可操作的具体日期范围错误；合法时返回 null。起止日期均按北京时间自然日、含首尾。 */
+export function searchDateRangeError(startDate: string, endDate: string, today: string) {
+  if (startDate > endDate) {
+    return `识别到的日期范围是 ${startDate} 至 ${endDate}，结束日期不能早于开始日期。请确认有效的出发和返程日期。`;
+  }
+  if (startDate < today) {
+    return `识别到的开始日期 ${startDate} 早于今天（${today}，北京时间）。请选择从今天起、最多 ${MAX_SEARCH_DAYS} 天的日期范围。`;
+  }
+  const days = Math.round((Date.parse(endDate) - Date.parse(startDate)) / DAY_MS) + 1;
+  if (days > MAX_SEARCH_DAYS) {
+    const latestEnd = new Date(Date.parse(startDate) + (MAX_SEARCH_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
+    return `识别到的日期范围是 ${startDate} 至 ${endDate}，含首尾共 ${days} 天，超过最多 ${MAX_SEARCH_DAYS} 天的限制（从 ${startDate} 起最晚可选 ${latestEnd}）。请缩短日期范围。`;
+  }
+  return null;
+}
+
 const example: AiTripIntent = {
   origin: '上海', destination: null, startDate: '2026-12-01', endDate: '2026-12-31',
   card: '666', maxTransfers: 0, maxLeaveDays: 0, minStayHours: 30, maxStayHours: 72,

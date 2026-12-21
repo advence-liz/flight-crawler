@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { FlightService } from '../flight/flight.service';
-import { aiTripIntent, aiTripRequest, beijingNow, DAY_MS, MAX_SEARCH_DAYS, tripSearchCriteria } from './ai-trip-intent';
+import { aiTripIntent, aiTripRequest, beijingNow, searchDateRangeError, tripSearchCriteria } from './ai-trip-intent';
 import { DeepSeekTripModel } from './deepseek-trip-model';
 import { RoundTripService } from './round-trip.service';
 import { RouteResultDto } from './dto/route-result.dto';
@@ -58,6 +58,19 @@ export class AiTripService {
     return rankTripBatch(batch, 'existing');
   }
 
+  async getCoverage() {
+    const [range, freshness] = await Promise.all([
+      this.flights.getFlightDateRange(),
+      this.flights.getDataFreshness(),
+    ]);
+    return {
+      range,
+      crawledAt: freshness.crawledAt ? stamp(freshness.crawledAt) : null,
+      total: freshness.total,
+      today: beijingNow().slice(0, 10),
+    };
+  }
+
   async searchCandidates(input: unknown, lane: 'site' | 'mcp' = 'site') {
     const result = tripSearchCriteria.safeParse(input);
     if (!result.success) throw new BadRequestException('行程条件格式不正确');
@@ -68,10 +81,8 @@ export class AiTripService {
     const now = beijingNow();
     if (unresolved.length) throw new BadRequestException('请先重新描述尚未支持或不明确的条件');
     if (!origin || !startDate || !endDate) throw new BadRequestException('请确认出发地与起止日期');
-    if (startDate > endDate || startDate < now.slice(0, 10) ||
-      (Date.parse(endDate) - Date.parse(startDate)) / DAY_MS >= MAX_SEARCH_DAYS) {
-      throw new BadRequestException('请选择从今天起、最多 42 天的有效日期区间');
-    }
+    const dateError = searchDateRangeError(startDate, endDate, now.slice(0, 10));
+    if (dateError) throw new BadRequestException(dateError);
     if (minStayHours !== null && maxStayHours !== null && minStayHours > maxStayHours) {
       throw new BadRequestException('最短停留时间不能大于最长停留时间');
     }
