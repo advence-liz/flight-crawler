@@ -46,7 +46,7 @@ const CANDIDATES_PER_DATE = 2;
 const DEFAULT_RESULT_LIMIT = 5;
 
 /** 探索模式最多返回多少个目的地：展示更多周末可去城市，仍限制长度避免噪声 */
-export const EXPLORE_RESULT_LIMIT = 24;
+export const EXPLORE_RESULT_LIMIT = 30;
 
 /** AI 候选池保持原有 12 个，避免扩大模型上下文和既有排序结果 */
 const AI_EXPLORE_RESULT_LIMIT = 12;
@@ -476,8 +476,8 @@ export class RoundTripService {
     const returnDateEnd = dto.returnDateEnd || dto.returnDate;
 
     // 检查 DB 缓存
-    // v4：探索结果从 12 个扩到 24 个，旧缓存（仅 12 个）不能复用
-    const cacheKey = `explore-v4|${dto.origin}|${dto.departureDate}|${departureDateEnd}|${dto.returnDate}|${returnDateEnd}|${maxTransfers}|${dto.flightType || 'all'}`;
+    // v5：探索结果扩到 30 个，旧缓存（仅 24/12 个）不能复用
+    const cacheKey = `explore-v5|${dto.origin}|${dto.departureDate}|${departureDateEnd}|${dto.returnDate}|${returnDateEnd}|${maxTransfers}|${dto.flightType || 'all'}`;
     const cached = filter ? null : await readCache<ExplorePlanResponseDto>(this.queryCacheRepository, cacheKey);
     if (cached) {
       this.logger.log(`探索查询命中缓存: ${cacheKey}`);
@@ -623,7 +623,7 @@ export class RoundTripService {
       return b.score - a.score;
     });
 
-    // 只给最优的若干个：展示 24 个覆盖更多周末可去城市，仍避免整页过长
+    // 只给最优的若干个：展示 30 个覆盖更多周末可去城市，仍避免整页过长
     const totalDestinations = mergedDestinations.length;
     const resultLimit = filter ? AI_EXPLORE_RESULT_LIMIT : EXPLORE_RESULT_LIMIT;
     // 先保证不同周末都有代表，再拿剩下的补满名额

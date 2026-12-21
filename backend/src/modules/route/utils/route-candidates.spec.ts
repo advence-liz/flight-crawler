@@ -146,16 +146,23 @@ describe('diversifyByDepartDate（探索结果按出发日打散）', () => {
     expect(out).toHaveLength(5);
   });
 
-  it('探索展示扩到 24 个时保留每出发日 3 个主名额，并带出第 5 个溢出城市', () => {
-    expect(EXPLORE_RESULT_LIMIT).toBe(24);
+  it('探索展示扩到 30 个时覆盖多出发日主名额，并带出第 5 个溢出城市', () => {
+    expect(EXPLORE_RESULT_LIMIT).toBe(30);
     expect(EXPLORE_MAX_PER_DEPART_DATE).toBe(3);
-    const dates = ['2026-12-25', '2027-01-01', '2027-01-08', '2027-01-15'];
-    const items = dates.flatMap(date => Array.from({ length: 8 }, (_, index) => ({
-      departDate: date, city: `${date}-${index}`,
-    })));
+    const mainDates = ['2026-12-25', '2027-01-01', '2027-01-08', '2027-01-15'];
+    const otherDates = Array.from({ length: 10 }, (_, index) => `2026-12-${String(index + 1).padStart(2, '0')}`);
+    const items = [
+      ...mainDates.flatMap(date => Array.from({ length: 8 }, (_, index) => ({
+        departDate: date, city: `${date}-${index}`,
+      }))),
+      ...otherDates.map((date, index) => ({ departDate: date, city: `${date}-only-${index}` })),
+    ];
     const out = diversifyByDepartDate(items, EXPLORE_RESULT_LIMIT, EXPLORE_MAX_PER_DEPART_DATE).map((x: any) => x.city);
-    expect(out).toHaveLength(24);
-    expect(out.slice(0, 12)).toEqual(dates.flatMap(date => [0, 1, 2].map(index => `${date}-${index}`)));
+    expect(out).toHaveLength(30);
+    expect(out.slice(0, 22)).toEqual([
+      ...mainDates.flatMap(date => [0, 1, 2].map(index => `${date}-${index}`)),
+      ...otherDates.map((date, index) => `${date}-only-${index}`),
+    ]);
     expect(out).toContain('2026-12-25-7');
   });
 });
