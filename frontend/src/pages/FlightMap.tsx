@@ -29,7 +29,7 @@ import dayjs from 'dayjs';
 import { queryDestinations, getAvailableCities, DestinationResult, discoverTransferDestinations, TransferRoundTripDest, TransferOneWayDest } from '@/api/flight';
 import { getDefaultOrigin, setOriginCookie, getDefaultDateRange } from '@/utils/cookie';
 import { PRESET_CITIES, mergeOriginOptions } from '@/utils/cities';
-import { buildHashShareUrl } from '@/utils/share';
+import { buildHashShareUrl, compactShareParams, normalizeShareParams } from '@/utils/share';
 import ShareLinkModal from '@/components/ShareLinkModal';
 
 const { useBreakpoint } = Grid;
@@ -135,13 +135,14 @@ function FlightMap() {
   };
 
   useEffect(() => {
-    // 优先读取 URL 参数（从行程规划页面返回、或打开分享链接时携带）
-    const urlOrigin = searchParams.get('origin');
-    const urlDepartureDate = searchParams.get('departureDate');
-    const urlReturnDate = searchParams.get('returnDate');
-    const urlDepartureDateEnd = searchParams.get('departureDateEnd') || urlReturnDate;
-    const urlFlightType = searchParams.get('flightType');
-    const urlViewMode = searchParams.get('viewMode');
+    // 优先读取 URL 参数（从行程规划页面返回、或打开分享链接时携带），兼容新旧短链格式
+    const urlParams = normalizeShareParams(searchParams);
+    const urlOrigin = urlParams.get('origin');
+    const urlDepartureDate = urlParams.get('departureDate');
+    const urlReturnDate = urlParams.get('returnDate');
+    const urlDepartureDateEnd = urlParams.get('departureDateEnd') || urlReturnDate;
+    const urlFlightType = urlParams.get('flightType');
+    const urlViewMode = urlParams.get('viewMode');
 
     const defaultOrigin = urlOrigin || getDefaultOrigin();
     form.setFieldValue('origin', defaultOrigin);
@@ -496,7 +497,7 @@ function FlightMap() {
     const start = startDate ? startDate.format('YYYY-MM-DD') : '';
     const end = endDate ? endDate.format('YYYY-MM-DD') : '';
     const roundTrip = isRoundTripDest(destination);
-    const p = new URLSearchParams({
+    const p = compactShareParams({
       tab: 'plan',
       origin,
       destination,

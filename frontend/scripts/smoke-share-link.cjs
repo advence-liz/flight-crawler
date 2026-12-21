@@ -25,6 +25,8 @@ function hashQuery(url) {
   return new URLSearchParams(hash.slice(hash.indexOf('?') + 1));
 }
 
+const encodedCity = city => `.${Buffer.from(city, 'utf8').toString('base64url')}`;
+
 (async () => {
   const { preview } = await import('vite');
   const server = await preview({ root: resolve(__dirname, '..'), preview: { host: '127.0.0.1', port: 0 } });
@@ -120,13 +122,15 @@ function hashQuery(url) {
     await clickButton(page, '分享');
     const routeShareUrl = await readShareModalUrl(page);
     assert.ok(routeShareUrl.startsWith(`${origin}/#/route-planner?`), `share link must stay on route planner: ${routeShareUrl}`);
+    const legacyRouteShareUrl = `${origin}/#/route-planner?${plannerParams.toString()}`;
+    assert.ok(routeShareUrl.length < legacyRouteShareUrl.length * 0.7, `compact share link must be much shorter: ${routeShareUrl.length} vs ${legacyRouteShareUrl.length}`);
+    assert.ok(!routeShareUrl.includes('%E'), `compact share link must not percent-encode CJK city names: ${routeShareUrl}`);
     const shared = hashQuery(routeShareUrl);
     assert.deepEqual(Object.fromEntries(shared), {
-      tab: 'plan', origin: '上海', destination: '北京',
-      departureDate: '2026-12-01', departureDateEnd: '2026-12-02',
-      returnDate: '2026-12-05', returnDateEnd: '2026-12-07',
-      maxTransfers: '0', flightType: '666权益卡航班', sortBy: 'stay', maxStayDays: '7',
-    }, 'share link must include origin, destination, dates and all planner options');
+      t: 'plan', o: encodedCity('上海'), d: encodedCity('北京'),
+      a: '261201', b: '261202', c: '261205', e: '261207',
+      x: '0', f: '666', s: 'stay', m: '7',
+    }, 'share link must include origin, destination, dates and all planner options in compact form');
 
     await clickButton(page, '复制链接');
     await waitForText(page, '已复制');
@@ -143,23 +147,24 @@ function hashQuery(url) {
     await durationOption.asElement().evaluate(option => option.click());
     await page.waitForFunction(() => {
       const hash = new URL(location.href).hash;
-      return hash.includes('sortBy=duration') && hash.includes('maxStayDays=7');
+      return hash.includes('s=duration') && hash.includes('m=7');
     });
     const synced = hashQuery(page.url());
-    assert.equal(synced.get('origin'), '上海');
-    assert.equal(synced.get('destination'), '北京');
-    assert.equal(synced.get('departureDate'), '2026-12-01');
-    assert.equal(synced.get('departureDateEnd'), '2026-12-02');
-    assert.equal(synced.get('returnDate'), '2026-12-05');
-    assert.equal(synced.get('returnDateEnd'), '2026-12-07');
-    assert.equal(synced.get('maxTransfers'), '0');
-    assert.equal(synced.get('flightType'), '666权益卡航班');
-    assert.equal(synced.get('sortBy'), 'duration');
-    assert.equal(synced.get('maxStayDays'), '7');
+    assert.equal(synced.get('o'), encodedCity('上海'));
+    assert.equal(synced.get('d'), encodedCity('北京'));
+    assert.equal(synced.get('a'), '261201');
+    assert.equal(synced.get('b'), '261202');
+    assert.equal(synced.get('c'), '261205');
+    assert.equal(synced.get('e'), '261207');
+    assert.equal(synced.get('x'), '0');
+    assert.equal(synced.get('f'), '666');
+    assert.equal(synced.get('s'), 'duration');
+    assert.equal(synced.get('m'), '7');
+    assert.ok(!page.url().includes('origin='), 'address bar must keep compact params after search');
     await page.waitForFunction(() => document.querySelectorAll('.ant-btn').length > 0);
     await clickButton(page, '分享');
     const updatedShare = hashQuery(await readShareModalUrl(page));
-    assert.equal(updatedShare.get('sortBy'), 'duration', 'share link must reflect the changed sort option');
+    assert.equal(updatedShare.get('s'), 'duration', 'share link must reflect the changed sort option');
 
     // Recipient opening the original link gets the same restored query.
     const recipient = await browser.newPage();
@@ -196,9 +201,20 @@ function hashQuery(url) {
     await clickButton(destinationPage, '分享');
     const destinationShare = await readShareModalUrl(destinationPage);
     assert.ok(destinationShare.startsWith(`${origin}/#/destination?`), `destination share must stay on destination page: ${destinationShare}`);
+    assert.ok(!destinationShare.includes('%E'), `destination share must use compact city encoding: ${destinationShare}`);
     assert.deepEqual(Object.fromEntries(hashQuery(destinationShare)), {
-      origin: '北京', departureDate: '2026-12-03', departureDateEnd: '2026-12-09', flightType: '666权益卡航班',
+      o: encodedCity('北京'), a: '261203', b: '261209', f: '666',
     });
+    const destinationRecipient = await browser.newPage();
+    const destinationRecipientCalls = [];
+    await setupPage(destinationRecipient, destinationRecipientCalls);
+    await destinationRecipient.setViewport({ width: 1280, height: 900 });
+    await destinationRecipient.goto(destinationShare);
+    await waitForText(destinationRecipient, '广州');
+    assert.deepEqual(Object.fromEntries(destinationRecipientCalls.find(c => c.path === '/api/flights/destinations').query), {
+      origin: '北京', startDate: '2026-12-03', endDate: '2026-12-09', flightType: '666权益卡航班', includeReturn: 'true',
+    }, 'opening a compact destination link must restore every query field');
+    await destinationRecipient.close();
     // Error path: when clipboard access is blocked, keep the link selectable and explain the fallback.
     await destinationPage.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', {
@@ -234,10 +250,20 @@ function hashQuery(url) {
     await clickButton(mapPage, '分享');
     const mapShare = await readShareModalUrl(mapPage);
     assert.ok(mapShare.startsWith(`${origin}/#/flight-map?`), `map share must stay on flight map: ${mapShare}`);
+    assert.ok(!mapShare.includes('%E'), `map share must use compact city encoding: ${mapShare}`);
     assert.deepEqual(Object.fromEntries(hashQuery(mapShare)), {
-      origin: '北京', departureDate: '2026-12-03', departureDateEnd: '2026-12-09',
-      flightType: '666权益卡航班', viewMode: 'return',
+      o: encodedCity('北京'), a: '261203', b: '261209', f: '666', v: 'return',
     });
+    const mapRecipient = await browser.newPage();
+    const mapRecipientCalls = [];
+    await setupPage(mapRecipient, mapRecipientCalls);
+    await mapRecipient.setViewport({ width: 1280, height: 900 });
+    await mapRecipient.goto(mapShare);
+    await waitForText(mapRecipient, '航线关系图');
+    assert.deepEqual(Object.fromEntries(mapRecipientCalls.find(c => c.path === '/api/flights/destinations').query), {
+      origin: '北京', startDate: '2026-12-03', endDate: '2026-12-09', flightType: '666权益卡航班',
+    }, 'opening a compact map link must restore origin, dates and card type');
+    await mapRecipient.close();
     await mapPage.close();
 
     // 4. Mobile planner keeps sharing reachable after the search form collapses.
@@ -249,11 +275,11 @@ function hashQuery(url) {
     await waitForText(mobile, '修改');
     await clickButton(mobile, '分享');
     const mobileShare = await readShareModalUrl(mobile);
-    assert.equal(hashQuery(mobileShare).get('destination'), '北京');
+    assert.equal(hashQuery(mobileShare).get('d'), encodedCity('北京'));
     assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'mobile share controls must not overflow');
     await mobile.close();
 
-    console.log('PASS: planner, destination and flight-map share links restore selections, dedupe buttons, copy, and work on mobile');
+    console.log('PASS: compact share links restore selections, legacy long links still work, dedupe buttons, copy, and work on mobile');
   } finally {
     await browser?.close();
     const closed = once(server.httpServer, 'close');

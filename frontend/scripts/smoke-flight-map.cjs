@@ -181,13 +181,14 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
         }
         const hash = await page.evaluate(() => location.hash);
         const params = new URLSearchParams(hash.split('?')[1]);
-        assert.equal(params.get('tab'), 'plan');
-        assert.equal(params.get('origin'), '上海');
-        assert.equal(params.get('destination'), city);
-        assert.equal(params.get('departureDate'), '2026-12-15');
-        assert.equal(params.get('departureDateEnd'), '2026-12-20');
-        assert.equal(params.get('returnDate'), roundTrip ? '2026-12-15' : null);
-        assert.equal(params.get('returnDateEnd'), roundTrip ? '2026-12-20' : null);
+        const decodeCity = value => value?.startsWith('.') ? Buffer.from(value.slice(1), 'base64url').toString('utf8') : value;
+        assert.equal(params.get('t'), 'plan');
+        assert.equal(decodeCity(params.get('o')), '上海');
+        assert.equal(decodeCity(params.get('d')), city);
+        assert.equal(params.get('a'), '261215');
+        assert.equal(params.get('b'), '261220');
+        assert.equal(params.get('c'), roundTrip ? '261215' : null);
+        assert.equal(params.get('e'), roundTrip ? '261220' : null);
         console.log(`PASS ${mobile ? 'mobile tap' : 'desktop click'} ${city}: ${roundTrip ? 'round trip' : 'one way'} planning`);
       }
     }
