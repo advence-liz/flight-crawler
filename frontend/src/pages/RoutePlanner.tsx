@@ -762,7 +762,7 @@ function TripTab({ cities, urlParams, dateRange, dataFreshness }: TripTabProps) 
         maxTransfers: values.maxTransfers ?? 1,
         flightType,
       };
-      const cacheKey = snapshotKey('explore-v2', exploreParams);
+      const cacheKey = snapshotKey('explore-v3', exploreParams);
       // 先上本地快照：有的话立刻可见，不用干等后端（可能是 15~40 秒的冷启动）
       const snap = readSnapshot<{ items: ExploreDestination[]; total: number }>(cacheKey, SNAPSHOT_TTL_MS);
       if (snap) {
