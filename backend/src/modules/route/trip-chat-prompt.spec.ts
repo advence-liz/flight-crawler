@@ -30,6 +30,12 @@ it.each([
     expect(result.text).toContain('周五下班后走、周日晚上十点前回来，是每个候选周末的时段限制，不是指定某一周');
     expect(result.text).toContain('不问是哪一周');
     expect(result.text).toContain('先给可用内容，不把确认偏好作为查航班的前置步骤');
+    expect(result.text).toContain('endDate 与 startDate 的日差不超过 41 天');
+    expect(result.text).toContain('不要把 42 天上限或两周默认窗口当成用户日期');
+    expect(result.text).toContain('多步 tool-calling loop');
+    expect(result.text).toContain('最多 10 轮');
+    expect(result.text).toContain('get_weather');
+    expect(result.text).toContain('excludeDestinations');
     expect(result.text).toContain('unverifiedConstraints');
     expect(result.text).toContain('不是已满足全部要求的推荐');
     expect(result.text).toContain('update_trip_requirements');

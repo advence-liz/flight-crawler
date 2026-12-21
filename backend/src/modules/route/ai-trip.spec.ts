@@ -60,6 +60,23 @@ describe('AI trip planning', () => {
     expect(routes.exploreDestinations).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['reversed dates', '2026-12-10', '2026-12-05', /2026-12-10 至 2026-12-05.*结束日期不能早于开始日期/],
+    ['start date before today', '2026-11-29', '2026-12-05', /2026-11-29.*早于今天（2026-11-30，北京时间）/],
+    ['range over 42 days', '2026-12-01', '2027-01-12', /2026-12-01 至 2027-01-12.*含首尾共 43 天.*最多 42 天.*从 2026-12-01 起最晚可选 2027-01-11/],
+  ])('explains the exact invalid date range before searching: %s', async (_name, startDate, endDate, message) => {
+    const { service, routes } = setup();
+    await expect(service.search({ ...intent, startDate, endDate })).rejects.toMatchObject({ status: 400, message: expect.stringMatching(message) });
+    expect(routes.exploreDestinations).not.toHaveBeenCalled();
+  });
+
+  it('accepts an inclusive 42-day range boundary', async () => {
+    const { service, routes } = setup();
+    await expect(service.search({ ...intent, startDate: '2026-12-01', endDate: '2027-01-11' }))
+      .resolves.toMatchObject({ coverage: 'partial' });
+    expect(routes.exploreDestinations).toHaveBeenCalledTimes(1);
+  });
+
   it('enforces destination exclusions at city and airport level and a separate return takeoff cutoff', async () => {
     const { service, flights, routes } = setup();
     flights.getAirportCityMap.mockResolvedValue(new Map([['上海浦东', '上海'], ['北京首都', '北京']]));

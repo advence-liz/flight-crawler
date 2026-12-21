@@ -54,6 +54,10 @@ async function check() {
         const input = await request.json();
         assert.equal(input.tools[0].function.name, 'search_round_trips');
         modelCalls++;
+        if (input.messages.at(-1)?.role === 'tool') {
+          return Response.json({ id: 'cli-model-final', model: 'deepseek-flash', usage: { prompt_tokens: 41, completion_tokens: 13, total_tokens: 54 },
+            choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '已根据工具结果完成查询。' } }] });
+        }
         return Response.json({ id: 'cli-model-fixture', model: 'deepseek-flash', usage: { prompt_tokens: 41, completion_tokens: 13, total_tokens: 54 },
           choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null,
             tool_calls: [{ id: 'cli-flight-search', type: 'function', function: { name: 'search_round_trips', arguments: JSON.stringify(criteria) } }] } }] });
@@ -239,7 +243,7 @@ async function check() {
     const foundFlights = await business(['flights'], { origin: '上海浦东', destination: '长沙', startDate: day(3), endDate: day(5), flightType: '666权益卡航班' });
     assert.equal(foundFlights[0].flightNo, 'HU1001');
     const turn = await business(['chat', 'send', '--allow-write', '--allow-model'], { id: 'cli-fixture-message', text: '上海浦东到长沙，666卡，有哪些直飞往返？' });
-    assert.equal(modelCalls, 1);
+    assert.equal(modelCalls, 2);
     assert.equal(turn.reply.results.destinations[0].city, '长沙');
     const sessionId = turn.sessionId;
     assert.equal((await business(['sessions', 'list'])).sessions[0].id, sessionId);
@@ -253,7 +257,7 @@ async function check() {
     await business(['sessions', 'new', '--allow-write']);
     await business(['sessions', 'resume', sessionId, '--allow-write']);
     await business(['sessions', 'update', sessionId, '--allow-write'], { archived: true });
-    assert.equal(modelCalls, 1, 'session and plan operations must not call a model');
+    assert.equal(modelCalls, 2, 'session and plan operations must not call a model');
     console.log('PASS cli-business: real CLI → verified account → SQLite flight tool → PostgreSQL conversation/plan, revision conflict and history restore; model network fixture only');
     await pool.query(`UPDATE ${schema}.flight_mcp_users SET active = false`);
     assert.equal((await realFetch(`${origin}/api/account`, { headers: cliHeaders })).status, 403, 'account disablement applies immediately to CLI sessions');

@@ -27,6 +27,7 @@ const puppeteer = backend('puppeteer');
     endDate: new Date(Date.now() + 8 * 3600000 + 8 * 86400000).toISOString().slice(0, 10),
     returnDepartAfter: null };
   const requests = [];
+  const continuationRequests = [];
   const summaryRequests = [];
   let pausedModel;
   const provider = createServer(async (req, res) => {
@@ -42,11 +43,18 @@ const puppeteer = backend('puppeteer');
           choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '用户在查询上海浦东出发的随心飞往返航班；明确航班条件与取消项以最新结构化状态为准。' } }] }));
         return;
       }
-      requests.push(input);
       assert.equal(input.tools[0].function.name, 'search_round_trips');
       assert.equal(input.tools[1].function.name, 'update_trip_requirements');
       assert.equal(input.max_tokens, 4096);
       assert.deepEqual(input.thinking, { type: 'disabled' });
+      if (input.messages.at(-1)?.role === 'tool') {
+        continuationRequests.push(input);
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ id: 'fixture-final', model: 'deepseek-flash', usage: { prompt_tokens: 41, completion_tokens: 13, total_tokens: 54 },
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '已根据工具结果完成查询。' } }] }));
+        return;
+      }
+      requests.push(input);
       const latest = input.messages.at(-1).content;
       if (pausedModel?.text === latest) {
         const gate = pausedModel;
