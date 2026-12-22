@@ -169,6 +169,21 @@ html {
   text-size-adjust: 100%;
 }
 
+/* iOS Safari lets the whole page pan sideways when any descendant overhangs.
+   `clip` blocks that without turning body into a scroll container, which would
+   break the sticky header; browsers without clip fall back to hidden. */
+html,
+body {
+  overflow-x: clip;
+}
+
+@supports not (overflow-x: clip) {
+  html,
+  body {
+    overflow-x: hidden;
+  }
+}
+
 body {
   font-family: var(--font-sans);
   font-size: 0.875rem;
