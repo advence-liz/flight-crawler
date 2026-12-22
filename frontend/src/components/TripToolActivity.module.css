@@ -1,6 +1,9 @@
 .activity { margin: 12px 0; color: var(--slate); font-size: 0.75rem; border-left: 2px solid var(--line); padding-left: 12px; }
 .activity summary { cursor: pointer; color: var(--navy); line-height: 1.8; }
 .activity ul { padding: 0; margin: 8px 0; list-style: none; }
-.activity li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.activity li { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 4px 0; }
+.activity li > small { flex: 0 0 auto; padding-top: 1px; white-space: nowrap; }
+.activity .stepMain { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.activity .detail { display: block; color: var(--slate); font-size: 0.6875rem; line-height: 1.5; overflow-wrap: anywhere; }
 .activity small { color: var(--slate); font-size: 0.6875rem; }
 .activity p { font-size: 0.6875rem; line-height: 1.6; margin: 8px 0 0; }

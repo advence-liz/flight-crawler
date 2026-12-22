@@ -8,7 +8,7 @@ import { DeepSeekTripModel } from './deepseek-trip-model';
 import { TripTelemetry, type TripTrace } from './trip-telemetry';
 import { resolveTripChatPrompt, TripChatPrompt } from './trip-chat-prompt';
 import { TripSettings } from './trip-settings';
-import type { TripStreamObserver } from './trip-stream';
+import type { TripStreamObserver, TripToolEvent, TripToolName } from './trip-stream';
 import { authorizeMemoryChanges, hasMemoryConsent, personalMemoryCommand, personalMemorySchema, type PersonalMemoryChanges } from './trip-personal-memory';
 import { TripWeatherService } from './trip-weather.service';
 import { calcLeaveDays, holidaysInRange, isWorkday } from './utils/leave-days';
@@ -61,7 +61,7 @@ type SearchState = {
 
 type WeatherThresholds = { minDailyHighC?: number; maxDailyHighC?: number; minDailyLowC?: number };
 type WeatherFailure = { city: string; startDate: string; endDate: string; failingDates?: string[] };
-const normalizeCityName = (city: string) => city.trim().replace(/市$/, '');
+const normalizeCityName = (city: string) => city.trim().replace(/\s+/g, '').replace(/市$/, '');
 const cancelsWeather = (text: string) => /(?:取消|不要|去掉|不限|不用)/.test(text) && /(?:气温|温度|天气)/.test(text);
 const NON_WEATHER_TERMS = /(酒店|住宿|预算|景点|门票|提醒|余票|餐饮|美食|购物|行李|签证)/;
 const DEGREE_NUMBER = /(?:零下\s*)?-?\d+(?:\.\d+)?\s*(?:度|℃|°C)/g;
@@ -102,6 +102,39 @@ function mergeWeatherThresholds(target: WeatherThresholds, source: WeatherThresh
   if (source.minDailyLowC !== undefined) target.minDailyLowC = Math.max(target.minDailyLowC ?? -Infinity, source.minDailyLowC);
 }
 type AnswerOutcome = { reply: AgentReply; nativeDeltas?: string[] };
+type ToolOutcome = NonNullable<TripToolEvent['outcome']>;
+
+const TOOL_LABELS: Record<TripToolName, string> = {
+  search_round_trips: '查询航班快照',
+  get_weather: '气象核验',
+  get_flight_data_coverage: '查询数据覆盖',
+  get_travel_calendar: '核算请假日期',
+  update_trip_requirements: '更新行程要求',
+  update_travel_memory: '更新旅行偏好',
+};
+const MEMORY_FIELD_LABELS: Record<string, string> = {
+  origin: '出发地', card: '权益卡', maxTransfers: '中转', departAfter: '出发时段',
+  returnDepartAfter: '返程时段', excludeDestinations: '排除目的地',
+};
+
+function clipSummary(value: string, max = 160) {
+  const clean = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function weatherThresholdText(threshold: { minDailyHighC?: number | null; maxDailyHighC?: number | null; minDailyLowC?: number | null }) {
+  const parts: string[] = [];
+  if (threshold.minDailyHighC != null) parts.push(`最高≥${threshold.minDailyHighC}°C`);
+  if (threshold.maxDailyHighC != null) parts.push(`最高≤${threshold.maxDailyHighC}°C`);
+  if (threshold.minDailyLowC != null) parts.push(`最低≥${threshold.minDailyLowC}°C`);
+  return parts.length ? parts.join('、') : '仅天气预报';
+}
+
+function searchCriteriaSummary(criteria: { origin: string | null; destination: string | null; startDate: string | null; endDate: string | null; card: string | null }) {
+  const route = criteria.destination ? `${criteria.origin ?? '未定'} → ${criteria.destination}` : `${criteria.origin ?? '未定'} 出发`;
+  const card = criteria.card ? ` · ${criteria.card}卡` : '';
+  return clipSummary(`${route} · ${criteria.startDate} 至 ${criteria.endDate}${card}`);
+}
 
 const DEFAULT_WINDOW_DAYS = 14;
 
@@ -285,8 +318,8 @@ export class TripAgentService {
     state.pending = remaining.length ? remaining : undefined;
   }
 
-  private excludeWeatherFailures(state: SearchState, failures: WeatherFailure[]) {
-    if (!failures.length) return;
+  private excludeWeatherFailures(state: SearchState, failures: WeatherFailure[]): string[] {
+    if (!failures.length) return [];
     const matches = (item: SearchState['results']['destinations'][number]) => failures.some(failure => {
       if (normalizeCityName(failure.city) !== normalizeCityName(item.city)) return false;
       if (failure.failingDates?.length) {
@@ -297,9 +330,11 @@ export class TripAgentService {
         && (!item.returnDate || item.returnDate >= failure.startDate);
     });
     const removed = state.results.destinations.filter(matches);
-    if (!removed.length) return;
-    state.excludedByWeather = [...new Set([...(state.excludedByWeather ?? []), ...removed.map(item => item.city)])];
+    if (!removed.length) return [];
+    const cities = [...new Set(removed.map(item => item.city))];
+    state.excludedByWeather = [...new Set([...(state.excludedByWeather ?? []), ...cities])];
     state.results = { ...state.results, destinations: state.results.destinations.filter(item => !matches(item)) };
+    return cities;
   }
 
   private async verifyPendingWeather(state: SearchState) {
@@ -406,6 +441,18 @@ export class TripAgentService {
       let lastFailedSearch: { signature: string; message: string; pending?: string[] } | undefined;
       let lastRoundSearchSignatures = new Set<string>();
       const weatherFailures: WeatherFailure[] = [];
+      // Fixed server-side summaries only: never expose model planning text or raw tool arguments.
+      let toolSequence = 0;
+      const toolActivity = (name: TripToolName, summary: string) => {
+        const id = `t${++toolSequence}`;
+        const report = (status: TripToolEvent['status'], doneSummary: string, outcome?: ToolOutcome) => {
+          if (!emit) return;
+          emit({ type: 'tool', id, name, label: TOOL_LABELS[name], status, summary: clipSummary(doneSummary),
+            ...(outcome ? { outcome } : {}) });
+        };
+        report('running', summary);
+        return { done: report };
+      };
       let modelMs = 0;
       const finishWithSearch = async (modelText: string): Promise<AnswerOutcome> => {
         const state = searchState!;
@@ -464,6 +511,9 @@ export class TripAgentService {
           if (!parsed.success) throw new BadGatewayException('请明确说明需要记住或忘记的长期旅行偏好');
           const changes = authorizeMemoryChanges(messages.at(-1)!.content, parsed.data.evidence, parsed.data.changes);
           if (!changes) throw new BadGatewayException('请明确说明需要记住或忘记的长期旅行偏好');
+          const fields = Object.keys(changes).map(field => MEMORY_FIELD_LABELS[field] ?? field);
+          const memoryActivity = toolActivity('update_travel_memory', '更新跨会话旅行偏好');
+          memoryActivity.done('completed', fields.length ? `已更新：${fields.join('、')}` : '没有需要更新的偏好', 'ok');
           spans?.outcome('assistant_reply');
           return { reply: { text: parsed.data.text, memoryChanges: changes } };
         }
@@ -472,6 +522,9 @@ export class TripAgentService {
           if (toolCalls.length !== 1) throw new BadGatewayException('没能确定这轮是查询还是更新要求，请重试');
           const parsed = requirementsUpdate.safeParse(updates[0].args);
           if (!parsed.success) throw new BadGatewayException('没能保存这次要求，请换一种说法重试');
+          const count = parsed.data.unverifiedConstraints.length;
+          const updateActivity = toolActivity('update_trip_requirements', '保存尚未核验的附加要求');
+          updateActivity.done('completed', count ? `保存 ${count} 项未核验要求` : '已清空未核验要求', 'ok');
           spans?.outcome('assistant_reply');
           return { reply: parsed.data };
         }
@@ -520,6 +573,7 @@ export class TripAgentService {
             const criteria = assumed ? { ...flightCriteria, startDate: today,
               endDate: new Date(Date.parse(today) + (DEFAULT_WINDOW_DAYS - 1) * DAY_MS).toISOString().slice(0, 10) } : flightCriteria;
             const assumption = assumed ? `你没限定日期，我先按 ${criteria.startDate} 至 ${criteria.endDate} 查找（北京时间）。\n` : '';
+            const searchActivity = toolActivity('search_round_trips', searchCriteriaSummary(criteria));
             const cacheKey = JSON.stringify(criteria);
             let cached = searchCache.get(cacheKey);
             if (!cached) {
@@ -538,6 +592,7 @@ export class TripAgentService {
                 searchCache.set(cacheKey, cached);
               } catch (error) {
                 if (error instanceof BadRequestException) {
+                  searchActivity.done('failed', '查询条件未通过校验', 'error');
                   lastFailedSearch = { signature, message: error.message, pending };
                   toolMessages.push(new ToolMessage({
                     content: JSON.stringify({ error: 'invalid_search_criteria', message: error.message.replace(/[。.!！]+$/, '') }),
@@ -545,13 +600,28 @@ export class TripAgentService {
                   }));
                   continue;
                 }
+                searchActivity.done('failed', '航班搜索暂不可用', 'error');
                 if (error instanceof HttpException) throw error;
                 throw new BadGatewayException('航班搜索暂不可用，请稍后重试');
               }
             }
             lastFailedSearch = undefined;
             searchState = { criteria, results: cached.results, pending, assumption: cached.assumption };
-            this.excludeWeatherFailures(searchState, weatherFailures);
+            const excludedCities = this.excludeWeatherFailures(searchState, weatherFailures);
+            const destinations = searchState.results.destinations;
+            if (cached.results.coverage === 'none') {
+              searchActivity.done('completed', '数据未覆盖该日期范围', 'unverified');
+            } else if (!destinations.length) {
+              searchActivity.done('completed', excludedCities.length
+                ? `未找到候选 · 已排除：${excludedCities.join('、')}` : '未找到匹配的往返候选',
+              excludedCities.length ? 'excluded' : 'empty');
+            } else {
+              const cities = destinations.map(item => item.city);
+              const shown = `${cities.slice(0, 6).join('、')}${cities.length > 6 ? ' 等' : ''}`;
+              searchActivity.done('completed', excludedCities.length
+                ? `找到 ${cities.length} 个候选：${shown} · 已排除：${excludedCities.join('、')}`
+                : `找到 ${cities.length} 个候选：${shown}`, excludedCities.length ? 'excluded' : 'ok');
+            }
             spans?.outcome(cached.results.coverage === 'none' ? 'outside_coverage' : searchState.results.destinations.length ? 'matches' : 'no_matches');
             toolMessages.push(new ToolMessage({
               content: JSON.stringify(searchToolPayload(searchState)), tool_call_id: toolCallId, name: call.name,
@@ -560,27 +630,69 @@ export class TripAgentService {
           }
           if (call.name === weatherTool.name) {
             const query = weatherQuery.safeParse(call.args);
+            const weatherActivity = toolActivity('get_weather', query.success
+              ? `${query.data.city} · ${query.data.startDate} 至 ${query.data.endDate} · ${weatherThresholdText(query.data)}`
+              : '参数格式不正确');
             const result = await this.runWeatherTool(call.args);
-            if (query.success && result && typeof result === 'object' && 'requirementMet' in result
-              && result.requirementMet === false) {
-              const failingDates = 'failingDates' in result && Array.isArray(result.failingDates)
-                ? result.failingDates.filter((date: unknown): date is string => typeof date === 'string') : undefined;
-              const failure = { city: query.data.city, startDate: query.data.startDate, endDate: query.data.endDate,
-                ...(failingDates?.length ? { failingDates } : {}) };
-              weatherFailures.push(failure);
-              if (searchState) this.excludeWeatherFailures(searchState, [failure]);
+            if (!query.success) {
+              weatherActivity.done('failed', '天气查询参数不正确', 'error');
+            } else if (result && typeof result === 'object' && 'error' in result && typeof result.error === 'string') {
+              weatherActivity.done('failed', result.error === 'weather_query_rejected' ? '城市或日期暂不支持' : '天气服务暂不可用', 'error');
+            } else if (result && typeof result === 'object' && 'requirementMet' in result) {
+              const city = 'city' in result && typeof result.city === 'string' ? result.city : query.data.city;
+              const days = 'days' in result && Array.isArray(result.days) ? result.days.length : 0;
+              const coverage = 'coverage' in result && typeof result.coverage === 'string' ? result.coverage : 'none';
+              if (result.requirementMet === false) {
+                const failingDates = 'failingDates' in result && Array.isArray(result.failingDates)
+                  ? result.failingDates.filter((date: unknown): date is string => typeof date === 'string') : undefined;
+                const failure = { city: query.data.city, startDate: query.data.startDate, endDate: query.data.endDate,
+                  ...(failingDates?.length ? { failingDates } : {}) };
+                weatherFailures.push(failure);
+                const removed = searchState ? this.excludeWeatherFailures(searchState, [failure]) : [];
+                const detail = failingDates?.length
+                  ? `不满足日期：${failingDates.slice(0, 4).join('、')}${failingDates.length > 4 ? ' 等' : ''}`
+                  : '存在不满足的日期';
+                weatherActivity.done('completed', `${city} · ${detail}${removed.length ? ` · 已排除候选：${removed.join('、')}` : ''}`, 'excluded');
+              } else if (result.requirementMet === true) {
+                weatherActivity.done('completed', `${city} · ${days} 天预报满足要求`, 'ok');
+              } else {
+                const hasThreshold = query.data.minDailyHighC != null || query.data.maxDailyHighC != null || query.data.minDailyLowC != null;
+                weatherActivity.done('completed', hasThreshold
+                  ? `${city} · ${coverage === 'none' ? '无预报覆盖' : '部分日期无预报，暂未核验'}`
+                  : `${city} · 已返回 ${days} 天天气预报`, hasThreshold ? 'unverified' : 'ok');
+              }
+            } else {
+              weatherActivity.done('failed', '天气查询未返回有效结果', 'error');
             }
             toolMessages.push(new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name }));
             continue;
           }
           if (call.name === coverageTool.name) {
+            const coverageActivity = toolActivity('get_flight_data_coverage', '读取航班快照覆盖范围');
             const parsedArgs = coverageQuery.safeParse(call.args);
             const result = parsedArgs.success ? await this.runCoverageTool() : { error: 'invalid_coverage_query', message: '不需要参数，请传空对象 {}' };
+            if (result && typeof result === 'object' && 'error' in result) {
+              coverageActivity.done('failed', '航班快照范围暂不可用', 'error');
+            } else {
+              const range = result && typeof result === 'object' && 'range' in result
+                ? result.range as { minDate?: string | null; maxDate?: string | null } | undefined : undefined;
+              coverageActivity.done('completed', range?.minDate && range?.maxDate
+                ? `覆盖 ${range.minDate} 至 ${range.maxDate}` : '暂无航班快照覆盖', range?.minDate && range?.maxDate ? 'ok' : 'empty');
+            }
             toolMessages.push(new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name }));
             continue;
           }
           if (call.name === calendarTool.name) {
+            const parsedCalendar = calendarQuery.safeParse(call.args);
+            const calendarActivity = toolActivity('get_travel_calendar', parsedCalendar.success
+              ? `${parsedCalendar.data.startDate} 至 ${parsedCalendar.data.endDate}` : '参数格式不正确');
             const result = this.runCalendarTool(call.args);
+            if ('error' in result) {
+              calendarActivity.done('failed', '日期范围或时间无效', 'error');
+            } else {
+              const holidays = result.holidays.length;
+              calendarActivity.done('completed', `${result.startDate} 至 ${result.endDate} · ${result.noLeaveNeeded ? '无需请假' : `需请假 ${result.leaveDays} 天`}${holidays ? ` · 节假日 ${holidays} 天` : ''}`, 'ok');
+            }
             toolMessages.push(new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name }));
           }
         }

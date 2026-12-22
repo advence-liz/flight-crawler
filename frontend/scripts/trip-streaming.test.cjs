@@ -1,5 +1,4 @@
 /* eslint-env node */
-/* eslint-disable @typescript-eslint/no-var-requires -- Node regression harness. */
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
@@ -158,6 +157,54 @@ test('completed recovery refuses a different current session even if message ID 
   await assert.rejects(collect(createTripChatTransport({ fetch: async (_, options) => options.method === 'POST'
     ? fixture([envelope(1, { type: 'start', sessionId: 'expected-session' })]).response : new Response('{}', { status: 404 }),
     get: async () => ({ sessionId: 'another-session', turns: [final] }), send: async () => { throw new Error('no fallback'); } })), /会话已切换/);
+});
+
+
+test('tool events build a detailed timeline and suppress duplicate legacy search phases', async () => {
+  const chunks = await collect(createTripChatTransport({ fetch: async () => fixture([
+    event({ type: 'start' }), event({ type: 'progress', stage: 'answering' }),
+    event({ type: 'tool', id: 't1', name: 'search_round_trips', label: '查询航班快照', status: 'running', summary: '上海 出发 · 2026-12-24 至 2026-12-26' }),
+    event({ type: 'progress', stage: 'searching' }),
+    event({ type: 'tool', id: 't1', name: 'search_round_trips', label: '查询航班快照', status: 'completed', summary: '找到 2 个候选：福州、哈尔滨', outcome: 'ok' }),
+    event({ type: 'progress', stage: 'answering' }),
+    event({ type: 'tool', id: 't2', name: 'get_weather', label: '气象核验', status: 'running', summary: '福州 · 2026-12-24 至 2026-12-26 · 最高≥20°C' }),
+    event({ type: 'tool', id: 't2', name: 'get_weather', label: '气象核验', status: 'completed', summary: '福州 · 不满足日期：2026-12-26', outcome: 'excluded' }),
+    event({ type: 'progress', stage: 'answering' }),
+    event({ type: 'result', ...final }),
+  ]).response, send: async () => { throw new Error('no fallback'); } }));
+  const processes = chunks.filter(chunk => chunk.type === 'data-trip-process');
+  const last = processes.at(-1).data.steps;
+  assert.deepEqual(JSON.parse(JSON.stringify(last.map(step => [step.label, step.status, step.outcome]))), [
+    ['查询航班快照', 'completed', 'ok'],
+    ['气象核验', 'completed', 'excluded'],
+    ['整理回答', 'completed', null],
+  ]);
+  assert.equal(last[0].detail, '找到 2 个候选：福州、哈尔滨');
+  assert.equal(last[1].detail, '福州 · 不满足日期：2026-12-26');
+  const runningWeather = processes.map(chunk => chunk.data.steps).find(steps => steps.some(step => step.label === '气象核验' && step.status === 'running'));
+  assert.deepEqual(JSON.parse(JSON.stringify(runningWeather?.map(step => step.label))), ['查询航班快照', '气象核验']);
+});
+test('completed tool turns add a final synthesis step even without a new answering progress event', async () => {
+  const chunks = await collect(createTripChatTransport({ fetch: async () => fixture([
+    event({ type: 'start' }), event({ type: 'progress', stage: 'answering' }),
+    event({ type: 'tool', id: 't1', name: 'get_travel_calendar', label: '核算请假日期', status: 'running', summary: '2026-12-24 至 2026-12-27' }),
+    event({ type: 'tool', id: 't1', name: 'get_travel_calendar', label: '核算请假日期', status: 'completed', summary: '2026-12-24 至 2026-12-27 · 无需请假', outcome: 'ok' }),
+    event({ type: 'result', ...final }),
+  ]).response, send: async () => { throw new Error('no fallback'); } }));
+  const last = chunks.filter(chunk => chunk.type === 'data-trip-process').at(-1).data.steps;
+  assert.deepEqual(JSON.parse(JSON.stringify(last.map(step => [step.label, step.status, step.outcome]))), [
+    ['核算请假日期', 'completed', 'ok'], ['整理回答', 'completed', null],
+  ]);
+});
+test('legacy progress events still render phase steps without tool events', async () => {
+  const chunks = await collect(createTripChatTransport({ fetch: async () => fixture([
+    event({ type: 'start' }), event({ type: 'progress', stage: 'answering' }), event({ type: 'progress', stage: 'searching' }),
+    event({ type: 'progress', stage: 'answering' }), event({ type: 'result', ...final }),
+  ]).response, send: async () => { throw new Error('no fallback'); } }));
+  const last = chunks.filter(chunk => chunk.type === 'data-trip-process').at(-1).data.steps;
+  assert.deepEqual(JSON.parse(JSON.stringify(last.map(step => [step.label, step.status]))), [
+    ['整理回答', 'completed'], ['查询航班快照', 'completed'], ['整理回答', 'completed'],
+  ]);
 });
 
 test('guest transport uses guest stream endpoint and recovers only from guest history', async () => {
