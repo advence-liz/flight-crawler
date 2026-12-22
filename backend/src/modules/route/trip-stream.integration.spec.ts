@@ -1,7 +1,7 @@
 import { AIMessage } from '@langchain/core/messages';
 import { TripAgentService } from './trip-agent.service';
 import type { TripStreamEnvelope } from './trip-stream-journal';
-import { type TripStreamEvent, TripSseWriter } from './trip-stream';
+import { type TripStreamEvent, type TripToolEvent, TripSseWriter } from './trip-stream';
 import { EventEmitter } from 'node:events';
 import { TripConversationService } from './trip-conversation.service';
 import { randomUUID } from 'node:crypto';
@@ -25,7 +25,66 @@ it('buffers possible planning text, never exposes tool arguments, and emits sear
   const agent = new TripAgentService({ search } as never, { enabled: () => true, invokeChat } as never);
   const result = await agent.chat({ messages: [{ role: 'user', content: '上海往返' }] }, undefined, undefined, true, event => events.push(event));
   expect(result.results).toBeDefined();
-  expect(events).toEqual([{ type: 'progress', stage: 'answering' }, { type: 'progress', stage: 'searching' }, { type: 'progress', stage: 'answering' }]);
+  expect(events).toEqual([
+    { type: 'progress', stage: 'answering' },
+    { type: 'tool', id: 't1', name: 'search_round_trips', label: '查询航班快照', status: 'running', summary: '上海 出发 · 2026-12-01 至 2026-12-14' },
+    { type: 'progress', stage: 'searching' },
+    { type: 'tool', id: 't1', name: 'search_round_trips', label: '查询航班快照', status: 'completed', summary: '未找到匹配的往返候选', outcome: 'empty' },
+    { type: 'progress', stage: 'answering' },
+  ]);
+});
+
+it('emits bounded sanitized tool timeline events with outcomes and never planning text or raw arguments', async () => {
+  const events: TripStreamEvent[] = [];
+  const search = jest.fn(async () => ({
+    coverage: 'full', range: { minDate: '2026-12-01', maxDate: '2027-01-05' }, crawledAt: '2026-12-22T00:00:00.000Z',
+    destinations: [{ city: '福州', departDate: '2026-12-24', returnDate: '2026-12-26' }, { city: '哈尔滨', departDate: '2026-12-24', returnDate: '2026-12-26' }],
+  }));
+  const getCoverage = jest.fn().mockResolvedValue({ range: { minDate: '2026-12-01', maxDate: '2027-01-05' }, crawledAt: null, total: 2, today: '2026-12-22' });
+  const getForecast = jest.fn().mockResolvedValue({
+    city: '福州', requestedCity: '福州', range: { startDate: '2026-12-24', endDate: '2026-12-26' }, coverage: 'full',
+    forecastRange: { from: '2026-12-22', to: '2027-01-06' }, source: 'open-meteo', timezone: 'Asia/Shanghai',
+    days: [{ date: '2026-12-24', maxC: 18, minC: 10, precipitationProbabilityMax: 10 }], uncoveredDates: [],
+    threshold: { minDailyHighC: 20, maxDailyHighC: null, minDailyLowC: null }, requirementMet: false,
+    meetingDates: [], failingDates: ['2026-12-26'], note: '',
+  });
+  const invokeChat = jest.fn()
+    .mockResolvedValueOnce(new AIMessage({ content: '内部思考：已核验所有要求', tool_calls: [
+      { id: 's', name: 'search_round_trips', args: { origin: '上海', destination: null, startDate: '2026-12-24', endDate: '2026-12-26',
+        card: null, maxTransfers: 0, maxLeaveDays: null, minStayHours: null, maxStayHours: null, departureWeekday: null,
+        arrivalWeekday: null, departAfter: null, arriveBefore: null, unresolved: [] } },
+      { id: 'w', name: 'get_weather', args: { city: '福州\n市', startDate: '2026-12-24', endDate: '2026-12-26', minDailyHighC: 20 } },
+      { id: 'c', name: 'get_travel_calendar', args: { startDate: '2026-12-24', endDate: '2026-12-27' } },
+      { id: 'v', name: 'get_flight_data_coverage', args: {} },
+    ] }))
+    .mockResolvedValueOnce(new AIMessage({ content: '核验完成。', response_metadata: { finish_reason: 'stop' } }));
+  const service = new TripAgentService({ search, getCoverage } as never, { enabled: () => true, invokeChat } as never,
+    undefined, undefined, undefined, { getForecast } as never);
+  const reply = await service.chat({ messages: [{ role: 'user', content: '上海出发找 20 度以上' }] }, undefined, undefined, true, event => events.push(event));
+  const tools = events.filter((event): event is TripToolEvent => event.type === 'tool');
+  expect(tools.map(event => [event.name, event.status, event.outcome])).toEqual([
+    ['search_round_trips', 'running', undefined],
+    ['search_round_trips', 'completed', 'ok'],
+    ['get_weather', 'running', undefined],
+    ['get_weather', 'completed', 'excluded'],
+    ['get_travel_calendar', 'running', undefined],
+    ['get_travel_calendar', 'completed', 'ok'],
+    ['get_flight_data_coverage', 'running', undefined],
+    ['get_flight_data_coverage', 'completed', 'ok'],
+  ]);
+  expect(tools[0].summary).toBe('上海 出发 · 2026-12-24 至 2026-12-26');
+  expect(tools[1].summary).toBe('找到 2 个候选：福州、哈尔滨');
+  expect(tools[2].summary).toBe('福州 市 · 2026-12-24 至 2026-12-26 · 最高≥20°C');
+  expect(tools[3].summary).toContain('不满足日期：2026-12-26');
+  expect(tools[3].summary).toContain('已排除候选：福州');
+  expect(tools[5].summary).toContain('2026-12-24 至 2026-12-27 ·');
+  expect(tools[7].summary).toBe('覆盖 2026-12-01 至 2027-01-05');
+  expect(tools.every(event => event.summary.length <= 160 && !/[\u0000-\u001f]/.test(event.summary))).toBe(true);
+  const serialized = JSON.stringify(events);
+  expect(serialized).not.toContain('内部思考');
+  expect(serialized).not.toContain('maxTransfers');
+  expect(serialized).not.toContain('unverifiedConstraints');
+  expect(reply.results?.destinations.map(item => item.city)).toEqual(['哈尔滨']);
 });
 
 it('releases validated native text boundaries before persistence but no text for invalid finish or memory claims', async () => {

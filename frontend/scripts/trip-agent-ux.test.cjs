@@ -1,5 +1,4 @@
 /* eslint-env node */
-/* eslint-disable @typescript-eslint/no-var-requires -- Node component regression harness. */
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
@@ -73,6 +72,19 @@ test('tool activity expands running/failed work and collapses completed work wit
   assert.match(completed, /不代表行程已保存/); assert.doesNotMatch(completed, /行程已保存成功/);
   const failed = renderToStaticMarkup(React.createElement(Activity, { steps: [{ ...steps[0], status: 'failed' }] }));
   assert.match(failed, /<details[^>]*open=""/); assert.match(failed, /未完成/);
+});
+test('tool timeline renders safe summaries and result outcomes', () => {
+  const Activity = load('../src/components/TripToolActivity.tsx').default;
+  const html = renderToStaticMarkup(React.createElement(Activity, { complete: true, steps: [
+    { id: 'tool-t1', label: '查询航班快照', status: 'completed', detail: '找到 2 个候选：福州、哈尔滨', outcome: 'ok' },
+    { id: 'tool-t2', label: '气象核验', status: 'completed', detail: '福州 · 不满足日期：2026-12-26', outcome: 'excluded' },
+    { id: 'tool-t3', label: '核算请假日期', status: 'failed', detail: '日期范围或时间无效', outcome: 'error' },
+    { id: 'tool-t4', label: '查询数据覆盖', status: 'completed', detail: '暂无航班快照覆盖', outcome: 'empty' },
+  ] }));
+  assert.match(html, /查询航班快照/); assert.match(html, /找到 2 个候选：福州、哈尔滨/);
+  assert.match(html, /气象核验/); assert.match(html, /已排除/);
+  assert.match(html, /核算请假日期/); assert.match(html, /未完成/);
+  assert.match(html, /查询数据覆盖/); assert.match(html, /无结果/);
 });
 
 test('guest assistant discloses quota, temporary session and no durable personal memory', () => {

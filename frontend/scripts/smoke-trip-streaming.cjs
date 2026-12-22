@@ -1,5 +1,4 @@
 /* eslint-env node */
-/* eslint-disable @typescript-eslint/no-var-requires -- Node browser regression harness. */
 // Real Nest + React + browser; only provider network, auth and quota are local fixtures.
 const assert = require('node:assert/strict');
 const { createServer, request: httpRequest } = require('node:http');
@@ -25,6 +24,24 @@ const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
       current?.entered.resolve();
       if (current) await current.release.promise;
       const content = '## 出发信息\n\n请告诉我出发城市和出行日期，我会帮你查询航班。\n\n- **出发城市**\n- 出行日期\n\n| 信息 | 用途 |\n| --- | --- |\n| 城市 | 查询起点 |\n\n![不自动加载](https://example.test/tracker.png)';
+      const lastMessage = input.messages.at(-1);
+      if (lastMessage?.role === 'user' && String(lastMessage.content).includes('核算')) {
+        const args = JSON.stringify({ startDate: '2026-12-24', endDate: '2026-12-27' });
+        res.setHeader('content-type', 'text/event-stream');
+        res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: { role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'calendar-1', type: 'function', function: { name: 'get_travel_calendar', arguments: '' } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args.slice(0, 10) } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args.slice(10) } }] }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 10 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
+      if (lastMessage?.role === 'tool') {
+        res.setHeader('content-type', 'text/event-stream');
+        res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: { content: '已核算请假天数。' }, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 10 } })}\n\n`);
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       if (input.stream) {
         res.setHeader('content-type', 'text/event-stream');
         for (const delta of [content.slice(0, 12), content.slice(12, 32), content.slice(32)]) res.write(`data: ${JSON.stringify({ id: 'fixture', model: 'deepseek-flash', choices: [{ index: 0, delta: { content: delta }, finish_reason: null }] })}\n\n`);
@@ -165,6 +182,25 @@ const backend = createRequire(resolve(__dirname, '../../backend/package.json'));
     assert.equal(calls, 3); assert.equal(reserves, 3); assert.deepEqual(errors, []);
     await mobile.close();
     console.log('PASS streaming browser: unsupported stream falls back once using same message ID; mobile fits');
+    await page.setViewport({ width: 1280, height: 800 });
+    await send('帮我核算 2026-12-24 到 2026-12-27 的请假天数');
+    await page.waitForFunction(() => [...document.querySelectorAll('[role=log] article')].at(-1)?.textContent.includes('已核算请假天数'));
+    const { timeline, open } = await page.evaluate(() => {
+      const last = [...document.querySelectorAll('[role=log] article')].at(-1);
+      return {
+        timeline: [...(last?.querySelectorAll('details li') ?? [])].map(item => ({
+          text: item.textContent, status: item.getAttribute('data-status'), outcome: item.getAttribute('data-outcome'),
+        })),
+        open: last?.querySelector('details')?.open,
+      };
+    });
+    assert.ok(timeline.some(item => item.text.includes('核算请假日期') && item.text.includes('2026-12-24 至 2026-12-27')
+      && item.status === 'completed' && item.outcome === 'ok'), JSON.stringify(timeline));
+    assert.ok(timeline.some(item => item.text.includes('整理回答')));
+    assert.equal(timeline.some(item => item.text.includes('查询航班快照')), false);
+    assert.equal(open, false);
+    assert.deepEqual(errors, []);
+    console.log('PASS streaming browser: tool call timeline shows summary/outcome, suppresses duplicate phases and collapses when done');
   } finally {
     gate?.release.resolve(); await browser?.close(); await web?.close(); await app?.close();
     if (gateway) { gateway.closeAllConnections(); await new Promise(resolve => gateway.close(resolve)); }
