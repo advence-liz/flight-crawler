@@ -60,7 +60,7 @@ type SearchState = {
 };
 
 type WeatherThresholds = { minDailyHighC?: number; maxDailyHighC?: number; minDailyLowC?: number };
-type WeatherFailure = { city: string; startDate: string; endDate: string };
+type WeatherFailure = { city: string; startDate: string; endDate: string; failingDates?: string[] };
 const normalizeCityName = (city: string) => city.trim().replace(/市$/, '');
 const cancelsWeather = (text: string) => /(?:取消|不要|去掉|不限|不用)/.test(text) && /(?:气温|温度|天气)/.test(text);
 const NON_WEATHER_TERMS = /(酒店|住宿|预算|景点|门票|提醒|余票|餐饮|美食|购物|行李|签证)/;
@@ -79,9 +79,10 @@ function parseWeatherThreshold(text: string): WeatherThresholds | null {
     const start = match.index ?? 0;
     const before = text.slice(Math.max(0, start - 10), start);
     const after = text.slice(start + raw.length, start + raw.length + 10);
-    const direction = /(?:不低于|不少于|至少|高于|超过|≥|>=)/.test(before) || /(?:以上|及以上|起)/.test(after)
+    const direction = /(?:不低于|不少于|至少|不能低于|不能少于|不得低于|不可低于|(?:^|[^不])(?:高于|超过)|≥|>=)/.test(before)
+      || /(?:以上|及以上|起)/.test(after)
       ? 'min' as const
-      : /(?:不超过|不高于|低于|最多|≤|<=)/.test(before) || /(?:以下|及以下|以内)/.test(after)
+      : /(?:不超过|不高于|(?:^|[^不])低于|最多|≤|<=)/.test(before) || /(?:以下|及以下|以内)/.test(after)
         ? 'max' as const
         : null;
     if (!direction) continue;
@@ -286,10 +287,15 @@ export class TripAgentService {
 
   private excludeWeatherFailures(state: SearchState, failures: WeatherFailure[]) {
     if (!failures.length) return;
-    const matches = (item: SearchState['results']['destinations'][number]) => failures.some(failure =>
-      normalizeCityName(failure.city) === normalizeCityName(item.city)
-      && (!item.departDate || item.departDate >= failure.startDate)
-      && (!item.returnDate || item.returnDate <= failure.endDate));
+    const matches = (item: SearchState['results']['destinations'][number]) => failures.some(failure => {
+      if (normalizeCityName(failure.city) !== normalizeCityName(item.city)) return false;
+      if (failure.failingDates?.length) {
+        return failure.failingDates.some(date => (!item.departDate || date >= item.departDate)
+          && (!item.returnDate || date <= item.returnDate));
+      }
+      return (!item.departDate || item.departDate <= failure.endDate)
+        && (!item.returnDate || item.returnDate >= failure.startDate);
+    });
     const removed = state.results.destinations.filter(matches);
     if (!removed.length) return;
     state.excludedByWeather = [...new Set([...(state.excludedByWeather ?? []), ...removed.map(item => item.city)])];
@@ -557,7 +563,10 @@ export class TripAgentService {
             const result = await this.runWeatherTool(call.args);
             if (query.success && result && typeof result === 'object' && 'requirementMet' in result
               && result.requirementMet === false) {
-              const failure = { city: query.data.city, startDate: query.data.startDate, endDate: query.data.endDate };
+              const failingDates = 'failingDates' in result && Array.isArray(result.failingDates)
+                ? result.failingDates.filter((date: unknown): date is string => typeof date === 'string') : undefined;
+              const failure = { city: query.data.city, startDate: query.data.startDate, endDate: query.data.endDate,
+                ...(failingDates?.length ? { failingDates } : {}) };
               weatherFailures.push(failure);
               if (searchState) this.excludeWeatherFailures(searchState, [failure]);
             }
