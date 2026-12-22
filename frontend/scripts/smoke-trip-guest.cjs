@@ -1,5 +1,4 @@
 /* eslint-env node */
-/* eslint-disable @typescript-eslint/no-var-requires -- Node browser regression harness. */
 // Real Nest + React + Chrome + PostgreSQL + SQLite; only the model network is a local fixture.
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
@@ -85,9 +84,11 @@ const puppeteer = backend('puppeteer');
     await page.setViewport({ width: 1280, height: 800 });
     await page.goto(`${origin}/#/guide`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('button[aria-label="打开游客行程助手"]');
+    assert.ok(await page.$('button[aria-label="打开游客行程助手"] [data-testid="trip-mascot"]'), 'guest launcher must show the mascot');
     await page.click('button[aria-label="打开游客行程助手"]');
     const composer = 'textarea[placeholder="说说你想怎么飞"]';
     await page.waitForSelector(`${composer}:not([disabled])`);
+    assert.ok(await page.$('[aria-label="游客行程助手"] header [data-testid="trip-mascot"]'), 'guest dialog header must show the mascot');
     await page.waitForFunction(() => document.body.innerText.includes('游客每天最多 20 次对话'));
     const guestRequestUrl = `${origin}/api/routes/ai-trip/guest/conversation`;
     const cookies = await page.cookies(guestRequestUrl);

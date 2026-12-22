@@ -227,9 +227,13 @@ const puppeteer = backend('puppeteer');
       await page.waitForSelector(`${composer}:not([disabled])`);
     };
     await page.waitForSelector('button[aria-label="打开浮动行程助手"]');
+    assert.equal(await page.$eval('button[aria-label="打开浮动行程助手"] [data-testid="trip-mascot"]', el => {
+      const rect = el.getBoundingClientRect(); return rect.width >= 24 && rect.height >= 24;
+    }), true, 'floating assistant launcher must show the mascot');
     assert.equal(await page.$('[role="dialog"][aria-label="浮动行程助手"]'), null, 'a closed floating window must not masquerade as an active dialog');
     await page.click('button[aria-label="打开浮动行程助手"]');
     await page.waitForSelector('[role="dialog"][aria-label="浮动行程助手"] textarea:not([disabled])');
+    assert.ok(await page.$('[role="dialog"][aria-label="浮动行程助手"] header [data-testid="trip-mascot"]'), 'floating dialog header must show the mascot');
     await setComposer('先保留这段浮动草稿');
     await page.click('button[aria-label="收起浮动行程助手"]');
     await page.click('button[aria-label="打开浮动行程助手"]');
