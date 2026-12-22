@@ -85,7 +85,7 @@ export default function GuestTripAgent({ enabled, guestDailyMessages }: { enable
     <main className={styles.conversation} data-testid="guest-conversation-pane">
       <header className={styles.conversationHeading}>
         <div className={styles.headingText}>
-          <p>每天 {guestDailyMessages} 次体验，不保存长期偏好，不提供跨设备历史</p>
+          <p>游客体验 · 每天 {guestDailyMessages} 次体验，不保存长期偏好，不提供跨设备历史</p>
         </div>
         <Link to="/account" className={styles.refreshConversation}><LoginOutlined /> 登录保存会话与行程</Link>
       </header>
