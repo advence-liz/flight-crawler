@@ -35,6 +35,7 @@ it.each([
     expect(result.text).toContain('多步 tool-calling loop');
     expect(result.text).toContain('最多 10 轮');
     expect(result.text).toContain('get_weather');
+    expect(result.text).toContain('每一次 search_round_trips 返回新的一批候选后');
     expect(result.text).toContain('excludeDestinations');
     expect(result.text).toContain('unverifiedConstraints');
     expect(result.text).toContain('不是已满足全部要求的推荐');

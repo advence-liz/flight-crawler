@@ -56,7 +56,50 @@ type SearchState = {
   results: SearchResult;
   pending?: string[];
   assumption: string;
+  excludedByWeather?: string[];
 };
+
+type WeatherThresholds = { minDailyHighC?: number; maxDailyHighC?: number; minDailyLowC?: number };
+type WeatherFailure = { city: string; startDate: string; endDate: string };
+const normalizeCityName = (city: string) => city.trim().replace(/市$/, '');
+const cancelsWeather = (text: string) => /(?:取消|不要|去掉|不限|不用)/.test(text) && /(?:气温|温度|天气)/.test(text);
+const NON_WEATHER_TERMS = /(酒店|住宿|预算|景点|门票|提醒|余票|餐饮|美食|购物|行李|签证)/;
+const DEGREE_NUMBER = /(?:零下\s*)?-?\d+(?:\.\d+)?\s*(?:度|℃|°C)/g;
+
+function parseWeatherThreshold(text: string): WeatherThresholds | null {
+  if (NON_WEATHER_TERMS.test(text)) return null;
+  const matches = [...text.matchAll(DEGREE_NUMBER)];
+  if (!matches.length) return null;
+  const thresholds: WeatherThresholds = {};
+  for (const match of matches) {
+    const raw = match[0];
+    const parsed = Number(raw.replace(/\s*(?:度|℃|°C)$/, '').replace(/\s+/g, '').replace(/^零下/, ''));
+    if (!Number.isFinite(parsed)) continue;
+    const value = raw.trimStart().startsWith('零下') ? -Math.abs(parsed) : parsed;
+    const start = match.index ?? 0;
+    const before = text.slice(Math.max(0, start - 10), start);
+    const after = text.slice(start + raw.length, start + raw.length + 10);
+    const direction = /(?:不低于|不少于|至少|高于|超过|≥|>=)/.test(before) || /(?:以上|及以上|起)/.test(after)
+      ? 'min' as const
+      : /(?:不超过|不高于|低于|最多|≤|<=)/.test(before) || /(?:以下|及以下|以内)/.test(after)
+        ? 'max' as const
+        : null;
+    if (!direction) continue;
+    if (direction === 'min') {
+      if (/(?:最低|夜间|夜里|晚上)/.test(text)) thresholds.minDailyLowC = Math.max(thresholds.minDailyLowC ?? -Infinity, value);
+      else thresholds.minDailyHighC = Math.max(thresholds.minDailyHighC ?? -Infinity, value);
+    } else {
+      thresholds.maxDailyHighC = Math.min(thresholds.maxDailyHighC ?? Infinity, value);
+    }
+  }
+  return Object.keys(thresholds).length ? thresholds : null;
+}
+
+function mergeWeatherThresholds(target: WeatherThresholds, source: WeatherThresholds) {
+  if (source.minDailyHighC !== undefined) target.minDailyHighC = Math.max(target.minDailyHighC ?? -Infinity, source.minDailyHighC);
+  if (source.maxDailyHighC !== undefined) target.maxDailyHighC = Math.min(target.maxDailyHighC ?? Infinity, source.maxDailyHighC);
+  if (source.minDailyLowC !== undefined) target.minDailyLowC = Math.max(target.minDailyLowC ?? -Infinity, source.minDailyLowC);
+}
 type AnswerOutcome = { reply: AgentReply; nativeDeltas?: string[] };
 
 const DEFAULT_WINDOW_DAYS = 14;
@@ -236,6 +279,59 @@ export class TripAgentService {
     };
   }
 
+  private removePending(state: SearchState, texts: Set<string>) {
+    const remaining = state.pending?.filter(text => !texts.has(text)) ?? [];
+    state.pending = remaining.length ? remaining : undefined;
+  }
+
+  private excludeWeatherFailures(state: SearchState, failures: WeatherFailure[]) {
+    if (!failures.length) return;
+    const matches = (item: SearchState['results']['destinations'][number]) => failures.some(failure =>
+      normalizeCityName(failure.city) === normalizeCityName(item.city)
+      && (!item.departDate || item.departDate >= failure.startDate)
+      && (!item.returnDate || item.returnDate <= failure.endDate));
+    const removed = state.results.destinations.filter(matches);
+    if (!removed.length) return;
+    state.excludedByWeather = [...new Set([...(state.excludedByWeather ?? []), ...removed.map(item => item.city)])];
+    state.results = { ...state.results, destinations: state.results.destinations.filter(item => !matches(item)) };
+  }
+
+  private async verifyPendingWeather(state: SearchState) {
+    if (!this.weather || !state.pending?.length) return;
+    const rules = state.pending
+      .map(text => ({ text, thresholds: parseWeatherThreshold(text) }))
+      .filter((rule): rule is { text: string; thresholds: WeatherThresholds } => rule.thresholds !== null);
+    if (!rules.length) return;
+    if (!state.results.destinations.length) {
+      if (state.excludedByWeather?.length) this.removePending(state, new Set(rules.map(rule => rule.text)));
+      return;
+    }
+    const thresholds: WeatherThresholds = {};
+    for (const rule of rules) mergeWeatherThresholds(thresholds, rule.thresholds);
+    const outcomes = await Promise.all(state.results.destinations.map(async item => {
+      if (!item.departDate || !item.returnDate) return { item, status: 'unverified' as const };
+      const startDate = item.departDate <= item.returnDate ? item.departDate : item.returnDate;
+      const endDate = item.departDate <= item.returnDate ? item.returnDate : item.departDate;
+      try {
+        const forecast = await this.weather!.getForecast({ city: item.city, startDate, endDate, ...thresholds });
+        if (forecast.requirementMet === true) return { item, status: 'met' as const };
+        if (forecast.requirementMet === false) return { item, status: 'failed' as const };
+        return { item, status: 'unverified' as const };
+      } catch {
+        return { item, status: 'unverified' as const };
+      }
+    }));
+    const failed = outcomes.filter(outcome => outcome.status === 'failed').map(outcome => outcome.item.city);
+    if (failed.length) {
+      state.excludedByWeather = [...new Set([...(state.excludedByWeather ?? []), ...failed])];
+      state.results = { ...state.results,
+        destinations: outcomes.filter(outcome => outcome.status !== 'failed').map(outcome => outcome.item) };
+    }
+    if (outcomes.every(outcome => outcome.status !== 'unverified')) {
+      this.removePending(state, new Set(rules.map(rule => rule.text)));
+    }
+  }
+
   private async answer(input: unknown, remotePrompt: boolean, timings?: LabTimings, allowMemory = false,
     emit?: TripStreamObserver): Promise<AnswerOutcome> {
     const spans = this.telemetry?.spans;
@@ -303,11 +399,18 @@ export class TripAgentService {
       let searchState: SearchState | undefined;
       let lastFailedSearch: { signature: string; message: string; pending?: string[] } | undefined;
       let lastRoundSearchSignatures = new Set<string>();
+      const weatherFailures: WeatherFailure[] = [];
       let modelMs = 0;
-      const finishWithSearch = (modelText: string): AnswerOutcome => {
+      const finishWithSearch = async (modelText: string): Promise<AnswerOutcome> => {
         const state = searchState!;
+        await this.verifyPendingWeather(state);
+        if (deadline.aborted) throw new GatewayTimeoutException('行程助手响应超时，请稍后重试');
+        spans?.outcome(state.results.coverage === 'none' ? 'outside_coverage' : state.results.destinations.length ? 'matches' : 'no_matches');
+        spans?.phase('response');
+        const filtered = state.excludedByWeather?.length
+          ? `已按气温要求排除：${state.excludedByWeather.join('、')}。\n` : '';
         const warning = state.pending?.length ? `尚未核验：${state.pending.join('、')}。以下仅为航班候选，不是已满足全部要求的推荐。\n` : '';
-        const base = state.assumption + warning + summarize(state.results, !!state.pending?.length);
+        const base = state.assumption + filtered + warning + summarize(state.results, !!state.pending?.length);
         const extra = modelText.trim() && !/^\s*(?:[\[{]|```)/.test(modelText) ? modelText.trim() : '';
         const text = (extra && !base.includes(extra) ? `${base}\n${extra}` : base).slice(0, 1500);
         const metadata = state.pending === undefined ? {} : { unverifiedConstraints: state.pending };
@@ -338,9 +441,7 @@ export class TripAgentService {
           if ('finish_reason' in metadata && metadata.finish_reason === 'stop' && response.text.trim()) {
             const finalText = response.text.trim().slice(0, 1500);
             if (searchState) {
-              spans?.outcome(searchState.results.coverage === 'none' ? 'outside_coverage' : searchState.results.destinations.length ? 'matches' : 'no_matches');
-              spans?.phase('response');
-              return finishWithSearch(finalText);
+              return await finishWithSearch(finalText);
             }
             spans?.outcome('assistant_reply');
             return { reply: { text: finalText }, nativeDeltas: roundDeltas };
@@ -376,9 +477,7 @@ export class TripAgentService {
           .map(call => JSON.stringify(call.args));
         if (searchState && roundSearchSignatures.length === toolCalls.length
           && roundSearchSignatures.every(signature => lastRoundSearchSignatures.has(signature))) {
-          spans?.phase('response');
-          spans?.outcome(searchState.results.coverage === 'none' ? 'outside_coverage' : searchState.results.destinations.length ? 'matches' : 'no_matches');
-          return finishWithSearch('');
+          return await finishWithSearch('');
         }
         lastRoundSearchSignatures = new Set(roundSearchSignatures);
 
@@ -392,7 +491,10 @@ export class TripAgentService {
             spans?.proposed(parsed.data);
             const signature = JSON.stringify(call.args);
             const { unverifiedConstraints: proposedUnverified, ...flightCriteria } = parsed.data;
-            const pending = proposedUnverified ?? searchState?.pending ?? unverifiedConstraints;
+            const proposed = proposedUnverified ?? searchState?.pending ?? unverifiedConstraints;
+            const carriedWeather = cancelsWeather(messages.at(-1)!.content) ? []
+              : (searchState?.pending ?? []).filter(text => parseWeatherThreshold(text) !== null && !(proposed ?? []).includes(text));
+            const pending = carriedWeather.length ? [...(proposed ?? []), ...carriedWeather] : proposed;
             const metadata = pending === undefined ? {} : { unverifiedConstraints: pending };
             if (lastFailedSearch && lastFailedSearch.signature === signature) {
               spans?.outcome('invalid_criteria');
@@ -443,14 +545,22 @@ export class TripAgentService {
             }
             lastFailedSearch = undefined;
             searchState = { criteria, results: cached.results, pending, assumption: cached.assumption };
-            spans?.outcome(cached.results.coverage === 'none' ? 'outside_coverage' : cached.results.destinations.length ? 'matches' : 'no_matches');
+            this.excludeWeatherFailures(searchState, weatherFailures);
+            spans?.outcome(cached.results.coverage === 'none' ? 'outside_coverage' : searchState.results.destinations.length ? 'matches' : 'no_matches');
             toolMessages.push(new ToolMessage({
               content: JSON.stringify(searchToolPayload(searchState)), tool_call_id: toolCallId, name: call.name,
             }));
             continue;
           }
           if (call.name === weatherTool.name) {
+            const query = weatherQuery.safeParse(call.args);
             const result = await this.runWeatherTool(call.args);
+            if (query.success && result && typeof result === 'object' && 'requirementMet' in result
+              && result.requirementMet === false) {
+              const failure = { city: query.data.city, startDate: query.data.startDate, endDate: query.data.endDate };
+              weatherFailures.push(failure);
+              if (searchState) this.excludeWeatherFailures(searchState, [failure]);
+            }
             toolMessages.push(new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name }));
             continue;
           }
