@@ -38,9 +38,8 @@ export default function TripAgentHost({ signedIn, enabled, guestEnabled, guestDa
     return <>
       {!isPage && <button type="button" className={styles.launcher}
         aria-label="打开游客行程助手" aria-expanded={guestOpen} onClick={() => setGuestOpen(value => !value)}>
-        <span className={styles.launcherAvatar}><TripMascot size={36} /></span>
+        <span className={styles.launcherAvatar}><TripMascot size={34} /></span>
         <span className={styles.launcherLabel}>体验行程助手</span>
-        <span className={styles.launcherSparkle} aria-hidden="true">✦</span>
       </button>}
       <section id="floating-guest-trip-agent" role={guestOpen ? 'dialog' : undefined} aria-modal="false" aria-label="游客行程助手"
         className={styles.window} hidden={!guestOpen} onKeyDown={event => { if (event.key === 'Escape') setGuestOpen(false); }}>
@@ -65,9 +64,8 @@ export default function TripAgentHost({ signedIn, enabled, guestEnabled, guestDa
     {!isPage && (enabled || started) && <button ref={launcher} type="button" className={styles.launcher}
       aria-label="打开浮动行程助手" aria-expanded={open} aria-controls="floating-trip-agent"
       onClick={() => { setStarted(true); setOpen(value => !value); }}>
-      <span className={styles.launcherAvatar}><TripMascot size={36} /></span>
+      <span className={styles.launcherAvatar}><TripMascot size={34} /></span>
       <span className={styles.launcherLabel}>行程助手</span>
-      <span className={styles.launcherSparkle} aria-hidden="true">✦</span>
     </button>}
     <section ref={dialog} id="floating-trip-agent" role={open && !isPage ? 'dialog' : undefined} aria-modal="false" aria-label="浮动行程助手"
       className={styles.window} hidden={!open || isPage} tabIndex={-1}
