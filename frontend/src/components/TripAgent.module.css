@@ -222,83 +222,34 @@
 .privacyDetails summary { cursor: pointer; }
 .privacyDetails p { margin: 6px 0 0; }
 .workbench.floatingWorkbench {
-  --paper: #fffaf2;
-  --porcelain: #fff1df;
-  --navy: #3b2a1c;
-  --cobalt: #b54717;
-  --teal: #1d7a5c;
-  --slate: #755f4c;
-  --line: #efd7b8;
   display: flex;
   height: 100%;
   min-height: 0;
 }
 .floatingWorkbench .conversation { width: 100%; }
-.floatingWorkbench .conversationHeading { padding: 10px 16px; gap: 8px; background: #fff5e6; border-bottom: 1px dashed var(--line); }
+.floatingWorkbench .conversationHeading { padding: 10px 16px; gap: 8px; background: var(--paper); border-bottom: 1px solid var(--line); }
 .floatingWorkbench .conversationHeading h1 { font-size: 1.125rem; }
 .floatingWorkbench .conversationHeading p { font-size: 0.6875rem; }
 .floatingWorkbench .mobileControls { display: flex; width: 100%; justify-content: space-between; }
-.floatingWorkbench .mobileControls > button { border-radius: 999px; border-color: var(--line); background: #fffaf2; color: var(--navy); }
 .floatingWorkbench .mobileControls > button:last-child { display: inline-flex; }
 .floatingWorkbench .groupEditor { padding: 7px 16px; }
-.floatingWorkbench .history {
-  padding: 16px;
-  background: radial-gradient(circle at 18px 18px, rgba(255, 206, 146, 0.22) 0 2px, transparent 2.5px) 0 0 / 36px 36px, var(--paper);
-}
+.floatingWorkbench .history { padding: 16px; }
 .floatingWorkbench .welcome { padding-top: 16px; }
-.floatingWorkbench .welcome h2 { font-size: 1.5rem; color: #3b2a1c; }
+.floatingWorkbench .welcome h2 { font-size: 1.5rem; }
 .floatingWorkbench .departureMark {
   width: 56px;
   height: 56px;
-  border-radius: 50%;
-  border-color: #f3d2b1;
-  background: #fffdf7;
-  box-shadow: 0 4px 12px rgba(160, 90, 40, 0.15);
+  border-radius: var(--radius-md);
+  border-color: var(--blue-border);
+  background: var(--accent-fill);
+  box-shadow: var(--shadow-composer);
 }
 .floatingWorkbench .departureMark svg { display: block; }
-.floatingWorkbench .starters button { border-radius: 14px; border-color: var(--line); background: #fff6e8; color: var(--navy); }
-.floatingWorkbench .starters button:hover { border-color: #f2b77f; background: #fff0d8; }
-.floatingWorkbench .userTurn {
-  margin-left: 28px;
-  border-radius: 16px 16px 6px 16px;
-  border-color: #f0c9a6;
-  background: linear-gradient(135deg, #ffe7c2, #ffd9cd);
-  color: #3b2a1c;
-}
-.floatingWorkbench .userTurn .messageRole { color: #8a5a34; }
+.floatingWorkbench .starters button { border-radius: var(--radius-sm); }
+.floatingWorkbench .userTurn { margin-left: 28px; border-radius: var(--radius-sm); }
 .floatingWorkbench .messageRole svg { display: block; flex: 0 0 auto; }
-.floatingWorkbench .composer { padding: 10px 16px; background: #fff5e6; border-top: 2px dashed var(--line); }
-.floatingWorkbench .composer :global(.ant-sender) {
-  border-color: var(--line);
-  border-radius: 16px;
-  background: #fffdf7;
-  box-shadow: 0 2px 8px rgba(150, 90, 40, 0.08);
-}
+.floatingWorkbench .composer { padding: 10px 16px; }
 .floatingWorkbench .composer > small { font-size: 0.6875rem; }
-@media (prefers-color-scheme: dark) {
-  .workbench.floatingWorkbench {
-    --paper: #221a14;
-    --porcelain: #2f2218;
-    --navy: #fff4e4;
-    --cobalt: #ffb37a;
-    --teal: #7fe0c0;
-    --slate: #d3bda7;
-    --line: #4b3728;
-  }
-  .floatingWorkbench .conversationHeading { background: #2a1f17; }
-  .floatingWorkbench .mobileControls > button { background: #2f2218; color: var(--navy); }
-  .floatingWorkbench .history {
-    background: radial-gradient(circle at 18px 18px, rgba(255, 255, 255, 0.05) 0 2px, transparent 2.5px) 0 0 / 36px 36px, var(--paper);
-  }
-  .floatingWorkbench .welcome h2 { color: #fff4e4; }
-  .floatingWorkbench .departureMark { background: #2f2218; border-color: #5a3f2c; box-shadow: none; }
-  .floatingWorkbench .starters button { background: #2f2218; border-color: var(--line); color: #fff4e4; }
-  .floatingWorkbench .starters button:hover { border-color: #8a6648; background: #3a2a1f; }
-  .floatingWorkbench .userTurn { border-color: #5a3f2c; background: linear-gradient(135deg, #3d2a1f, #40262a); color: #fff4e4; }
-  .floatingWorkbench .userTurn .messageRole { color: #ffcf9f; }
-  .floatingWorkbench .composer { background: #241a13; }
-  .floatingWorkbench .composer :global(.ant-sender) { background: #2e2118; border-color: var(--line); box-shadow: none; }
-}
 @media (prefers-reduced-motion: reduce) {
   .workbench *, .mobileDrawer * { scroll-behavior: auto; transition: none; }
 }

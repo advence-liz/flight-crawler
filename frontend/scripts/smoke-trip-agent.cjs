@@ -234,6 +234,39 @@ const puppeteer = backend('puppeteer');
     await page.click('button[aria-label="打开浮动行程助手"]');
     await page.waitForSelector('[role="dialog"][aria-label="浮动行程助手"] textarea:not([disabled])');
     assert.ok(await page.$('[role="dialog"][aria-label="浮动行程助手"] header [data-testid="trip-mascot"]'), 'floating dialog header must show the mascot');
+    const floatingStyle = await page.evaluate(() => {
+      const launcher = document.querySelector('button[aria-label="打开浮动行程助手"]');
+      const dialog = document.querySelector('[role="dialog"][aria-label="浮动行程助手"]');
+      const heading = dialog.querySelector('header');
+      const log = dialog.querySelector('[role=log]');
+      const probe = document.createElement('div');
+      probe.style.cssText = 'background-color: var(--bg); border-color: var(--separator); border-radius: var(--radius-lg);';
+      document.body.append(probe);
+      const expected = getComputedStyle(probe);
+      const result = {
+        launcherBackground: getComputedStyle(launcher).backgroundImage,
+        launcherColor: getComputedStyle(launcher).color,
+        dialogBackground: getComputedStyle(dialog).backgroundColor,
+        expectedBackground: expected.backgroundColor,
+        dialogBorder: getComputedStyle(dialog).borderTopColor,
+        expectedBorder: expected.borderTopColor,
+        dialogRadius: getComputedStyle(dialog).borderTopLeftRadius,
+        expectedRadius: expected.borderTopLeftRadius,
+        headingBackground: getComputedStyle(heading).backgroundImage,
+        headingBorderStyle: getComputedStyle(heading).borderBottomStyle,
+        logBackground: getComputedStyle(log).backgroundImage,
+      };
+      probe.remove();
+      return result;
+    });
+    assert.equal(floatingStyle.launcherBackground, 'none', 'floating launcher must use the site palette, not a decorative gradient');
+    assert.equal(floatingStyle.launcherColor, 'rgb(255, 255, 255)', 'floating launcher must use the header-contrast label color');
+    assert.equal(floatingStyle.dialogBackground, floatingStyle.expectedBackground, 'floating window must use the shared --bg surface token');
+    assert.equal(floatingStyle.dialogBorder, floatingStyle.expectedBorder, 'floating window border must use the shared --separator token');
+    assert.equal(floatingStyle.dialogRadius, floatingStyle.expectedRadius, 'floating window must use the shared large radius token');
+    assert.equal(floatingStyle.headingBackground, 'none', 'floating window header must not use a separate gradient');
+    assert.equal(floatingStyle.headingBorderStyle, 'solid', 'floating window header must use a standard separator, not a dashed border');
+    assert.equal(floatingStyle.logBackground, 'none', 'floating conversation must not use a decorative patterned background');
     await setComposer('先保留这段浮动草稿');
     await page.click('button[aria-label="收起浮动行程助手"]');
     await page.click('button[aria-label="打开浮动行程助手"]');
@@ -245,6 +278,12 @@ const puppeteer = backend('puppeteer');
       const notice = document.querySelector('textarea[placeholder="说说你想怎么飞"]')?.closest('[class*="composer"]')?.querySelector('small')?.getBoundingClientRect();
       return dialog && notice && dialog.left >= 0 && dialog.right <= innerWidth && notice.top >= dialog.top && notice.bottom <= dialog.bottom;
     });
+    const mobileHeaderControls = await page.$$eval('[role="dialog"][aria-label="浮动行程助手"] > header .ant-btn', buttons => buttons.map(button => {
+      const rect = button.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    }));
+    assert.equal(mobileHeaderControls.every(rect => rect.width >= 44 && rect.height >= 44), true,
+      `floating dialog controls must keep a 44px touch target on mobile: ${JSON.stringify(mobileHeaderControls)}`);
     if (process.env.ASSISTANT_SCREENSHOT_DIR) await page.screenshot({ path: resolve(process.env.ASSISTANT_SCREENSHOT_DIR, 'assistant-floating-mobile.png') });
     await page.setViewport({ width: 1280, height: 800 });
     await page.click('button[aria-label="打开完整行程助手"]');
