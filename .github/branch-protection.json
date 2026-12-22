@@ -2,9 +2,7 @@
   "required_status_checks": {
     "strict": true,
     "checks": [
-      { "context": "isolated", "app_id": 15368 },
-      { "context": "clean-machine", "app_id": 15368 },
-      { "context": "native-macos", "app_id": 15368 }
+      { "context": "isolated", "app_id": 15368 }
     ]
   },
   "enforce_admins": true,

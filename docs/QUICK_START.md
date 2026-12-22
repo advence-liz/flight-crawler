@@ -83,7 +83,7 @@ CI 的 `isolated` job 包含此项；干净容器入口不安装 Agent CLI。跨
 
 ## 合并门禁的策略保存在仓库，生效状态在 GitHub
 
-[门禁配置](../.github/branch-protection.json) 要求 `isolated`、`clean-machine`、`native-macos` 三项 GitHub Actions 检查在最新基线上通过，管理员同样遵守，必须走 PR；不要求单人仓库无法自批的人工 approval。修改策略前先回读远端现状并确认授权，不覆盖其他维护者的规则；不能仅凭本地 JSON 宣称门禁已生效。获准应用后使用 `gh api` 回读 `main` 的分支保护，核对 required checks、检查来源与 `enforce_admins`。
+[门禁配置](../.github/branch-protection.json) 只要求每次 PR 的 `isolated` 检查在最新基线上通过，管理员同样遵守，必须走 PR；不要求单人仓库无法自批的人工 approval。耗时的 `clean-machine` 干净容器全量回归和 `native-macos` 原生兼容检查保留在每日 `schedule`，也可通过 `workflow_dispatch` 的 `clean-machine`、`native-macos` 或 `all-safe` 手动运行，不阻塞日常 PR。修改策略前先回读远端现状并确认授权，不覆盖其他维护者的规则；不能仅凭本地 JSON 宣称门禁已生效。获准应用后使用 `gh api` 回读 `main` 的分支保护，核对 required checks、检查来源与 `enforce_admins`。
 
 ## 故障应定位处理，不应绕过边界
 

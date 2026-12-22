@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readdirSync } = require('node:fs');
+const { resolve } = require('node:path');
 const {
   parseAffectedArgs, planAffected, planChecks, filterCoveredChecks, cleanEnv,
   mapFrontendSourceE2E, mapBackendSourceE2E, rootContractTests, postgresSpecPaths,
@@ -93,6 +95,52 @@ test('maps frontend modules to browser suites and falls back conservatively for 
   assert.ok(unknown.fallbacks.some(message => message.includes('unmapped frontend source')));
   assert.equal(unknown.needsBackendBuild, true);
   assert.equal(unknown.needsDatabase, true);
+});
+
+test('shared trip, admin, cookie and route utility files map without falling back to every suite', () => {
+  for (const file of [
+    'frontend/src/components/GuestTripAgent.tsx',
+    'frontend/src/components/TripMascot.tsx',
+    'frontend/src/components/TripResult.tsx',
+    'frontend/src/components/TripToolActivity.module.css',
+    'frontend/src/utils/trip-process.ts',
+    'frontend/src/pages/TripFuture.tsx',
+    'frontend/src/api/trip-future.ts',
+  ]) {
+    const mapped = planAffected({ ...base, changed: [file] });
+    assert.equal(mapped.fallbacks.length, 0, file);
+    assert.ok(mapped.e2e.some(suite => suite.name === 'trip-streaming-ui'), file);
+  }
+  const cookie = planAffected({ ...base, changed: ['frontend/src/utils/cookie.ts'] });
+  assert.equal(cookie.fallbacks.length, 0);
+  assert.ok(cookie.e2e.some(suite => suite.name === 'destination-preview'));
+  assert.ok(cookie.e2e.some(suite => suite.name === 'user-management'));
+  const admin = planAffected({ ...base, changed: ['frontend/src/pages/DataManagement.tsx'] });
+  assert.deepEqual(admin.e2e.map(suite => suite.name), ['user-management']);
+  assert.equal(admin.fallbacks.length, 0);
+  const provider = planAffected({ ...base, changed: ['frontend/src/AppProviders.tsx'] });
+  assert.equal(provider.e2e.length, browserSuites.length);
+  assert.equal(provider.fallbacks.length, 0);
+  for (const file of [
+    'backend/src/modules/route/dto/plan-route.dto.ts',
+    'backend/src/modules/route/entities/query-cache.entity.ts',
+    'backend/src/modules/route/utils/flight-graph.ts',
+  ]) assert.deepEqual(mapBackendSourceE2E(file), []);
+  assert.ok(mapBackendSourceE2E('backend/src/modules/route/utils/leave-days.ts').includes('trip-streaming-ui'));
+});
+
+test('every current source file has an explicit affected mapping', () => {
+  const root = resolve(__dirname, '..');
+  const walk = dir => readdirSync(resolve(root, dir), { withFileTypes: true }).flatMap(entry => {
+    const rel = `${dir}/${entry.name}`;
+    return entry.isDirectory() ? walk(rel) : [rel];
+  });
+  for (const file of walk('frontend/src').filter(file => /\.(?:ts|tsx|css)$/.test(file) && !/\.test\./.test(file))) {
+    assert.notEqual(mapFrontendSourceE2E(file), null, `unmapped frontend source: ${file}`);
+  }
+  for (const file of walk('backend/src').filter(file => file.endsWith('.ts') && !file.endsWith('.spec.ts'))) {
+    assert.notEqual(mapBackendSourceE2E(file), null, `unmapped backend source: ${file}`);
+  }
 });
 
 test('maps backend modules and marks shared-database browser suites', () => {

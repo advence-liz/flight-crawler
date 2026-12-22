@@ -12,6 +12,8 @@
 **/.env*
 !**/.env.example
 .local
+.mcp.json
+skills-lock.json
 .claude/*
 !.claude/skills
 !.claude/rules

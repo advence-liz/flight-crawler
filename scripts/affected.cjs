@@ -34,24 +34,30 @@ const backendSuiteNames = browserSuites
 const authBrowserSuites = ['oauth-local-provider', 'password-auth-ui', 'user-management', 'database-budget', 'history-retention', 'trip-costs-ui'];
 const accountAuthSuites = ['account', ...authBrowserSuites];
 const tripBrowserSuites = ['trip-assistant-ui', 'trip-streaming-ui', 'trip-costs-ui', 'history-retention', 'database-budget'];
+const publicDataSuites = ['destination-preview', 'search-performance', 'share-link', 'flight-map-navigation', 'account', 'guide'];
 const quotaBrowserSuites = ['password-auth-ui', 'user-management', 'database-budget', 'history-retention', 'trip-assistant-ui', 'trip-streaming-ui', 'trip-costs-ui'];
 const allBrowserSuites = browserSuites.map(([name]) => name);
 
 const frontendRules = [
   [/^frontend\/src\/(?:pages\/Account\.|components\/PasswordAuth\.|components\/RecoveryCodes\.|api\/site-auth\.ts$|hooks\/useSiteSession\.ts$)/, accountAuthSuites],
   [/^frontend\/src\/(?:pages\/Analytics\.|api\/analytics\.ts$|analytics\/pageview\.ts$|components\/PageviewTracker\.tsx$)/, ['website-analytics']],
-  [/^frontend\/src\/(?:pages\/DestinationQuery\.|api\/flight\.ts$|api\/airport\.ts$|api\/route\.ts$|utils\/cities\.ts$|utils\/datetime\.ts$|utils\/snapshot-cache\.ts$)/, ['destination-preview', 'search-performance', 'share-link', 'flight-map-navigation', 'account', 'guide']],
+  [/^frontend\/src\/(?:pages\/DestinationQuery\.|api\/flight\.ts$|api\/airport\.ts$|api\/route\.ts$|utils\/cities\.ts$|utils\/datetime\.ts$|utils\/snapshot-cache\.ts$)/, publicDataSuites],
+  [/^frontend\/src\/utils\/cookie\.ts$/, [...publicDataSuites, 'user-management']],
   [/^frontend\/src\/pages\/(?:FlightMap|RoutePlanner)\./, ['flight-map-navigation', 'search-performance', 'share-link']],
   [/^frontend\/src\/(?:components\/ShareLinkModal\.|utils\/share\.ts$)/, ['share-link']],
   [/^frontend\/src\/pages\/UsageGuide\./, ['guide']],
   [/^frontend\/src\/pages\/(?:TripLab|AiSettings)\./, ['trip-assistant-ui', 'trip-costs-ui']],
-  [/^frontend\/src\/(?:components\/(?:TripAgent|TripAgentHost|TripToolActivity|TripMarkdown)\.|api\/(?:ai-trip|trip-chat-transport)\.ts$)/, tripBrowserSuites],
+  [/^frontend\/src\/(?:components\/(?:TripAgent|TripAgentHost|TripMascot|TripResult|TripToolActivity|TripMarkdown|GuestTripAgent)\.|api\/(?:ai-trip|trip-chat-transport)\.ts$|utils\/trip-)/, tripBrowserSuites],
   [/^frontend\/src\/(?:components\/TripCostStatistics\.|api\/trip-cost\.ts$)/, ['trip-costs-ui', 'trip-assistant-ui']],
+  [/^frontend\/src\/pages\/(?:AirportManagement|CacheManagement|CronManagement|DataManagement|FlightManagement)\./, ['user-management']],
   [/^frontend\/src\/pages\/DatabaseBudget\./, ['database-budget']],
   [/^frontend\/src\/(?:pages\/UserManagement\.|api\/mcp-users\.ts$)/, ['user-management', 'trip-costs-ui']],
   [/^frontend\/src\/pages\/CliAuthorize\./, ['oauth-local-provider']],
-  [/^frontend\/src\/(?:App\.tsx$|main\.tsx$|index\.css$|components\/Layout\.|api\/index\.ts$)/, allBrowserSuites],
+  [/^frontend\/src\/(?:App\.tsx$|AppProviders\.tsx$|main\.tsx$|index\.css$|components\/Layout\.|api\/index\.ts$)/, allBrowserSuites],
   [/^frontend\/src\/components\/CuteLoader\./, allBrowserSuites],
+  [/^frontend\/src\/components\/(?:Trip|GuestTrip)/, tripBrowserSuites],
+  [/^frontend\/src\/pages\/Trip/, tripBrowserSuites],
+  [/^frontend\/src\/api\/trip-/, tripBrowserSuites],
 ];
 
 function toPosix(value) {
@@ -86,6 +92,9 @@ function mapBackendSourceE2E(file) {
   if (file === 'backend/auth/site-auth.cjs' || file === 'backend/auth/site-password.cjs') return authBrowserSuites;
   if (file.startsWith('backend/auth/')) return [];
   if (file.startsWith('backend/src/modules/route/')) {
+    if (file.startsWith('backend/src/modules/route/dto/') || file.startsWith('backend/src/modules/route/entities/')) return [];
+    if (file === 'backend/src/modules/route/utils/leave-days.ts') return tripBrowserSuites;
+    if (file.startsWith('backend/src/modules/route/utils/')) return [];
     const base = path.posix.basename(file).replace(/\.ts$/, '');
     if (/^(?:site-auth\.module|site-auth\.service|site-password|site-account\.controller)/.test(base)) return authBrowserSuites;
     if (/^(?:flight-mcp-quota|flight-mcp-users\.controller|flight-mcp\.controller)/.test(base)) return quotaBrowserSuites;

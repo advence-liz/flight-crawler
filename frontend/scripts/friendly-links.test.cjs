@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-var-requires -- This Node regression script uses CommonJS, like the existing smoke scripts. */
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');

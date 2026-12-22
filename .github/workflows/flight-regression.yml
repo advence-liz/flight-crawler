@@ -10,7 +10,7 @@ name: Flight regression
         description: Regression lane
         type: choice
         default: all-safe
-        options: [all-safe, isolated, production-readonly, snapshot-audit, production-mcp, oauth-start]
+        options: [all-safe, isolated, clean-machine, native-macos, production-readonly, snapshot-audit, production-mcp, oauth-start]
 permissions:
   contents: read
 jobs:
@@ -60,7 +60,7 @@ jobs:
           npm run test:startup
           node frontend/scripts/run-isolated-regression.cjs
   clean-machine:
-    if: github.event_name == 'pull_request' || inputs.suite == 'isolated' || inputs.suite == 'all-safe'
+    if: (github.event_name == 'workflow_dispatch' && (inputs.suite == 'clean-machine' || inputs.suite == 'all-safe')) || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -72,7 +72,7 @@ jobs:
       - name: Verify bootstrap, startup and full isolated regression
         run: docker run --rm --init --shm-size=1g flight-crawler-clean
   native-macos:
-    if: github.event_name == 'pull_request' || inputs.suite == 'isolated' || inputs.suite == 'all-safe'
+    if: (github.event_name == 'workflow_dispatch' && (inputs.suite == 'native-macos' || inputs.suite == 'all-safe')) || github.event_name == 'schedule'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
