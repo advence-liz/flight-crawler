@@ -14,6 +14,7 @@ import TripMarkdown from './TripMarkdown';
 import { FlightDetails, FlightOptions, SearchCriteria } from './TripResult';
 import TripMascot from './TripMascot';
 import TripToolActivity from './TripToolActivity';
+import { tripActiveStep } from '../utils/trip-process';
 import styles from './TripAgent.module.css';
 
 const starters = ['上海出发，找个不用请假的周末，直飞往返。', '北京出发，666 卡，周五下班走、周日回，有哪些选择？'];
@@ -87,8 +88,13 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     },
   });
   const pending = status === 'submitted' || status === 'streaming';
-  const progress = messages[messages.length - 1]?.parts.slice().reverse().flatMap(part => part.type === 'data-trip-progress' ? [part.data.stage] : [])[0];
-  const pendingText = progress === 'searching' ? '正在查询航班快照…' : progress === 'answering' ? '正在整理回答…' : progress === 'recovering' ? '连接中断，正在恢复本次结果…' : '正在处理需求…';
+  const lastParts = messages[messages.length - 1]?.parts ?? [];
+  const progress = lastParts.slice().reverse().flatMap(part => part.type === 'data-trip-progress' ? [part.data.stage] : [])[0];
+  const processPart = lastParts.slice().reverse().find(part => part.type === 'data-trip-process');
+  const activeStep = processPart?.type === 'data-trip-process' ? tripActiveStep(processPart.data.steps) : undefined;
+  const pendingText = progress === 'recovering' ? '连接中断，正在恢复本次结果…'
+    : activeStep ? `正在${activeStep.label}${activeStep.detail ? `：${activeStep.detail}` : ''}…`
+      : progress === 'searching' ? '正在查询航班快照…' : progress === 'answering' ? '正在整理回答…' : '正在处理需求…';
   const busy = pending || loading || working || earlierLoading;
   const archived = session?.archived === true;
   const selectedPlan = plans.find(plan => plan.id === planId);

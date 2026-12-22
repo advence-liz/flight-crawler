@@ -1,7 +1,7 @@
 import type { ChatTransport, UIMessage, UIMessageChunk } from 'ai';
 import { getGuestTripConversation, getTripConversation, sendGuestTripMessage, sendTripMessage, SiteRequestError, type TripConversationTurn } from './site-auth';
 import type { TripAgentReply } from './ai-trip';
-import type { TripProcessStep } from '../components/TripToolActivity';
+import type { TripProcessStep } from '../utils/trip-process';
 
 export type TripChatUiMessage = UIMessage<{ sessionId: string | null }, {
   'flight-search': TripAgentReply;
@@ -28,6 +28,15 @@ type Dependencies = { fetch: typeof fetch; send: typeof sendTripMessage; get?: t
 class StreamInterrupted extends Error {}
 class ReplayUnavailable extends StreamInterrupted {}
 const MAX_EVENT = 2 * 1024 * 1024;
+const TOOL_LABELS: Record<string, string> = {
+  search_round_trips: '查询航班快照', get_weather: '气象核验', get_flight_data_coverage: '查询数据覆盖',
+  get_travel_calendar: '核算请假日期', update_trip_requirements: '更新行程要求', update_travel_memory: '更新旅行偏好',
+};
+const TOOL_OUTCOMES = new Set(['ok', 'empty', 'excluded', 'unverified', 'error']);
+const cleanToolSummary = (value: string) => value.split('')
+  .map(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? ' ' : char)
+  .join('').replace(/\s+/g, ' ').trim().slice(0, 160);
+type ToolPayload = { id: string; name: string; label?: unknown; status: 'running' | 'completed' | 'failed'; summary: string; outcome?: unknown };
 
 // Same-origin fetch preserves HttpOnly authentication; accepted requests are NEVER POSTed again.
 export function createTripChatTransport(dependencies: Dependencies): ChatTransport<TripChatUiMessage> {
@@ -48,6 +57,7 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
           let emitted = 0, emittedBytes = 0, readBytes = 0, frames = 0, cursor = 0, sequenced = false;
           let actualSession = input.sessionId;
           let steps: TripProcessStep[] = [];
+          let sawTool = false, pendingPlan = false;
           const emit = (chunk: UIMessageChunk) => {
             signal.throwIfAborted();
             if (cancelled || active !== operation) throw new Error('已停止等待');
@@ -59,6 +69,33 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
             if (!started) { emit({ type: 'start', messageId: `reply-${message.id}`, messageMetadata: { sessionId: input.sessionId } }); started = true; }
           };
           const process = () => { if (steps.length) emit({ type: 'data-trip-process', id: 'trip-process', data: { steps: steps.map(step => ({ ...step })) } }); };
+          const applyTool = (event: ToolPayload) => {
+            const id = `tool-${event.id}`;
+            const label = (typeof event.label === 'string' && event.label.trim() ? event.label : TOOL_LABELS[event.name] ?? '工具执行').slice(0, 40);
+            const detail = typeof event.summary === 'string' ? cleanToolSummary(event.summary) : '';
+            const outcome = typeof event.outcome === 'string' && TOOL_OUTCOMES.has(event.outcome) ? event.outcome as TripProcessStep['outcome'] : undefined;
+            sawTool = true;
+            if (event.status === 'running') {
+              let next = steps.map(step => step.status === 'running' ? { ...step, status: 'completed' as const } : step);
+              // The model's intermediate planning round is not a separate timeline step.
+              if (pendingPlan && next.length && next[next.length - 1].id.startsWith('answering-')) next = next.slice(0, -1);
+              pendingPlan = false;
+              const existing = next.findIndex(step => step.id === id);
+              const step: TripProcessStep = { id, label, status: 'running', detail: detail || undefined, ...(outcome ? { outcome } : {}) };
+              steps = existing >= 0 ? next.map((item, index) => index === existing ? { ...item, ...step } : item) : [...next, step];
+            } else {
+              pendingPlan = false;
+              const existing = steps.findIndex(step => step.id === id);
+              if (existing >= 0) {
+                steps = steps.map((step, index) => index === existing
+                  ? { ...step, status: event.status, detail: detail || step.detail, ...(outcome ? { outcome } : {}) } : step);
+              } else {
+                steps = [...steps.map(step => step.status === 'running' ? { ...step, status: 'completed' as const } : step),
+                  { id, label, status: event.status, detail: detail || undefined, ...(outcome ? { outcome } : {}) }];
+              }
+            }
+            process();
+          };
           const text = (delta: string) => {
             begin();
             if (!textStarted) { emit({ type: 'text-start', id: 'trip-answer' }); textStarted = true; }
@@ -70,7 +107,11 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
             begin();
             if (!receivedText) text(result.reply.text);
             if (textStarted) emit({ type: 'text-end', id: 'trip-answer' });
-            steps = steps.map(step => ({ ...step, status: 'completed' })); process();
+            steps = steps.map(step => ({ ...step, status: 'completed' }));
+            if (sawTool && !steps[steps.length - 1]?.id.startsWith('answering-')) {
+              steps = [...steps, { id: `answering-${steps.length}`, label: '整理回答', status: 'completed' }];
+            }
+            process();
             // Authoritative persisted reply replaces partial text, never appends it.
             emit({ type: 'data-flight-search', data: result.reply });
             emit({ type: 'message-metadata', messageMetadata: { sessionId: result.sessionId } });
@@ -112,12 +153,18 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
               else if (event.type === 'progress' && ['searching', 'answering'].includes(event.stage)) {
                 begin(); emit({ type: 'data-trip-progress', id: 'trip-progress', data: { stage: event.stage } });
                 // Keep only actual phase notifications, not fabricated tool calls or progress percentages.
-                if (!steps[steps.length - 1]?.id.startsWith(`${event.stage}-`)) {
+                if (event.stage === 'searching' && sawTool) pendingPlan = false;
+                else if (!steps[steps.length - 1]?.id.startsWith(`${event.stage}-`)) {
                   steps = [...steps.map(step => ({ ...step, status: 'completed' as const })), {
                     id: `${event.stage}-${steps.length}`, label: event.stage === 'searching' ? '查询航班快照' : '整理回答', status: 'running',
                   }];
+                  pendingPlan = event.stage === 'answering';
                   process();
                 }
+              } else if (event.type === 'tool' && typeof event.id === 'string' && /^[\w-]{1,64}$/.test(event.id)
+                && typeof event.name === 'string' && typeof event.summary === 'string'
+                && (event.status === 'running' || event.status === 'completed' || event.status === 'failed')) {
+                begin(); applyTool(event);
               } else if (event.type === 'result') finish(event);
               else if (event.type === 'error') {
                 steps = steps.map(step => step.status === 'running' ? { ...step, status: 'failed' } : step); process();

@@ -2,9 +2,26 @@ import type { Response } from 'express';
 import type { TripStreamEnvelope } from './trip-stream-journal';
 import type { ConversationTurn } from './trip-conversation-history';
 
+export type TripToolName =
+  | 'search_round_trips'
+  | 'get_weather'
+  | 'get_flight_data_coverage'
+  | 'get_travel_calendar'
+  | 'update_trip_requirements'
+  | 'update_travel_memory';
+export type TripToolEvent = {
+  type: 'tool';
+  id: string;
+  name: TripToolName;
+  label: string;
+  status: 'running' | 'completed' | 'failed';
+  summary: string;
+  outcome?: 'ok' | 'empty' | 'excluded' | 'unverified' | 'error';
+};
 export type TripStreamEvent =
   | { type: 'start'; sessionId?: string }
   | { type: 'progress'; stage: 'searching' | 'answering' }
+  | TripToolEvent
   | { type: 'text-delta'; delta: string }
   | { type: 'result'; reply: ConversationTurn['reply']; sessionId: string }
   | { type: 'error'; message: string };
