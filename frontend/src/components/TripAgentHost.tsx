@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { AimOutlined, CloseOutlined, ExpandOutlined } from '@ant-design/icons';
+import { CloseOutlined, ExpandOutlined } from '@ant-design/icons';
 import { Button, Spin } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
+import TripMascot from './TripMascot';
 import styles from './TripAgentHost.module.css';
 
 const TripAgent = lazy(() => import('./TripAgent'));
@@ -35,13 +36,18 @@ export default function TripAgentHost({ signedIn, enabled, guestEnabled, guestDa
   if (!signedIn) {
     if (!guestEnabled) return null;
     return <>
-      {!isPage && <Button className={styles.launcher} type="primary" shape="round" icon={<AimOutlined />}
+      {!isPage && <button type="button" className={styles.launcher}
         aria-label="打开游客行程助手" aria-expanded={guestOpen} onClick={() => setGuestOpen(value => !value)}>
-        体验行程助手
-      </Button>}
+        <span className={styles.launcherAvatar}><TripMascot size={36} /></span>
+        <span className={styles.launcherLabel}>体验行程助手</span>
+        <span className={styles.launcherSparkle} aria-hidden="true">✦</span>
+      </button>}
       <section id="floating-guest-trip-agent" role={guestOpen ? 'dialog' : undefined} aria-modal="false" aria-label="游客行程助手"
         className={styles.window} hidden={!guestOpen} onKeyDown={event => { if (event.key === 'Escape') setGuestOpen(false); }}>
-        <header className={styles.heading}><strong><AimOutlined />行程助手 · 游客体验</strong><div>
+        <header className={styles.heading}><strong>
+          <span className={styles.headingAvatar}><TripMascot size={26} /></span>
+          <span>行程助手 · 游客体验</span>
+        </strong><div>
           <Button type="text" icon={<CloseOutlined />} aria-label="收起游客行程助手" title="收起" onClick={() => setGuestOpen(false)} />
         </div></header>
         <div className={styles.body}>{guestOpen && <Suspense fallback={<div className={styles.loading} role="status"><Spin />正在加载行程助手…</div>}>
@@ -56,13 +62,21 @@ export default function TripAgentHost({ signedIn, enabled, guestEnabled, guestDa
   const container = isPage ? pageContainer : floatingContainer;
 
   return <>
-    {!isPage && (enabled || started) && <Button ref={launcher} className={styles.launcher} type="primary" shape="round"
-      icon={<AimOutlined />} aria-label="打开浮动行程助手" aria-expanded={open} aria-controls="floating-trip-agent"
-      onClick={() => { setStarted(true); setOpen(value => !value); }}>行程助手</Button>}
+    {!isPage && (enabled || started) && <button ref={launcher} type="button" className={styles.launcher}
+      aria-label="打开浮动行程助手" aria-expanded={open} aria-controls="floating-trip-agent"
+      onClick={() => { setStarted(true); setOpen(value => !value); }}>
+      <span className={styles.launcherAvatar}><TripMascot size={36} /></span>
+      <span className={styles.launcherLabel}>行程助手</span>
+      <span className={styles.launcherSparkle} aria-hidden="true">✦</span>
+    </button>}
     <section ref={dialog} id="floating-trip-agent" role={open && !isPage ? 'dialog' : undefined} aria-modal="false" aria-label="浮动行程助手"
       className={styles.window} hidden={!open || isPage} tabIndex={-1}
       onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}>
-      <header className={styles.heading}><strong><AimOutlined />行程助手</strong><div>
+      <header className={styles.heading}><strong>
+        <span className={styles.headingAvatar}><TripMascot size={26} /></span>
+        <span>行程助手</span>
+        <span className={styles.headingTag}>AI 小助手</span>
+      </strong><div>
         <Button type="text" icon={<ExpandOutlined />} aria-label="打开完整行程助手" title="打开完整页面" onClick={expand} />
         <Button type="text" icon={<CloseOutlined />} aria-label="收起浮动行程助手" title="收起，保留对话" onClick={close} />
       </div></header>

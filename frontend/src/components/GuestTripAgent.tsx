@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AimOutlined, ArrowRightOutlined, LoginOutlined } from '@ant-design/icons';
+import { ArrowRightOutlined, LoginOutlined } from '@ant-design/icons';
 import { Sender } from '@ant-design/x';
 import { Alert, Button, Spin } from 'antd';
 import { useChat } from '@ai-sdk/react';
@@ -8,6 +8,7 @@ import { getGuestTripConversation, SiteRequestError } from '@/api/site-auth';
 import { guestTripChatTransport, restoreTripMessages, tripMessageText, type TripChatUiMessage } from '@/api/trip-chat-transport';
 import TripMarkdown from './TripMarkdown';
 import { FlightOptions, SearchCriteria } from './TripResult';
+import TripMascot from './TripMascot';
 import TripToolActivity from './TripToolActivity';
 import styles from './TripAgent.module.css';
 
@@ -78,7 +79,7 @@ export default function GuestTripAgent({ enabled, guestDailyMessages }: { enable
     <main className={styles.conversation} data-testid="guest-conversation-pane">
       <header className={styles.conversationHeading}>
         <div className={styles.headingText}>
-          <span className={styles.agentLabel}><AimOutlined />游客体验</span>
+          <span className={styles.agentLabel}><TripMascot size={16} />游客体验</span>
           <h1>行程助手</h1>
           <p>每天 {guestDailyMessages} 次体验，不保存长期偏好，不提供跨设备历史</p>
         </div>
@@ -86,14 +87,14 @@ export default function GuestTripAgent({ enabled, guestDailyMessages }: { enable
       </header>
       <div ref={history} className={styles.history} role="log" aria-label="游客行程助手对话" aria-live="polite">
         {!loading && !historyError && !messages.length && <div className={styles.welcome}>
-          <div className={styles.departureMark}><AimOutlined /></div>
+          <div className={styles.departureMark}><TripMascot size={52} /></div>
           <h2>下一次，飞去哪里？</h2>
           <p>无需登录，告诉我从哪儿出发、什么时候有空。<br />我会直接查随心飞航班，你可以接着调整条件。</p>
           <Alert type="info" showIcon message={`游客每天最多 ${guestDailyMessages} 次对话，按北京时间零点重置；不保存长期偏好，也不支持跨设备历史。`} />
           <div className={styles.starters}>{starters.map(prompt => <button key={prompt} type="button" disabled={busy || !enabled} onClick={() => void send(prompt)}>{prompt}<ArrowRightOutlined /></button>)}</div>
         </div>}
         {messages.map(message => <article key={message.id} className={`${styles.turn} ${message.role === 'user' ? styles.userTurn : ''}`}>
-          <div className={styles.messageRole}>{message.role === 'user' ? '你' : <><AimOutlined />行程助手</>}</div>
+          <div className={styles.messageRole}>{message.role === 'user' ? '你' : <><TripMascot size={18} />行程助手</>}</div>
           {message.role === 'user' ? <div className={styles.messageText}>{tripMessageText(message)}</div> : <>
             <span className={styles.answerState} data-testid="trip-answer-state">{message.parts.some(part => part.type === 'data-flight-search') ? '最终回答 · 游客临时对话' : pending && message.id === messages[messages.length - 1]?.id ? '生成中 · 部分输出，以最终回答为准' : '未确认完成 · 请重新加载体验'}</span>
             <TripMarkdown text={tripMessageText(message)} partial={!message.parts.some(part => part.type === 'data-flight-search')} />

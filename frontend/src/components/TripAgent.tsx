@@ -12,6 +12,7 @@ import {
 import { restoreTripMessages, tripChatTransport, tripMessageText, type TripChatUiMessage } from '@/api/trip-chat-transport';
 import TripMarkdown from './TripMarkdown';
 import { FlightDetails, FlightOptions, SearchCriteria } from './TripResult';
+import TripMascot from './TripMascot';
 import TripToolActivity from './TripToolActivity';
 import styles from './TripAgent.module.css';
 
@@ -407,10 +408,10 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
       </header>
       {!floating && groupEditor}
       <div ref={history} className={styles.history} role="log" aria-label="行程助手对话" aria-live="polite">
-        {!loading && !historyError && !messages.length && <div className={styles.welcome}><div className={styles.departureMark}><AimOutlined /></div><h2>下一次，飞去哪里？</h2><p>告诉我从哪儿出发、什么时候有空。<br />我会直接查随心飞航班，你可以接着调整条件。</p><div className={styles.starters}>{starters.map(prompt => <button key={prompt} type="button" disabled={busy || !tripAgentEnabled} onClick={() => void send(prompt)}>{prompt}<ArrowRightOutlined /></button>)}</div></div>}
+        {!loading && !historyError && !messages.length && <div className={styles.welcome}><div className={styles.departureMark}>{floating ? <TripMascot size={52} /> : <AimOutlined />}</div><h2>下一次，飞去哪里？</h2><p>告诉我从哪儿出发、什么时候有空。<br />我会直接查随心飞航班，你可以接着调整条件。</p><div className={styles.starters}>{starters.map(prompt => <button key={prompt} type="button" disabled={busy || !tripAgentEnabled} onClick={() => void send(prompt)}>{prompt}<ArrowRightOutlined /></button>)}</div></div>}
         {hasMore && <Button block size="small" disabled={busy} loading={earlierLoading} onClick={() => void loadEarlier()}>加载更早消息</Button>}
         {messages.map(message => <article key={message.id} className={`${styles.turn} ${message.role === 'user' ? styles.userTurn : ''}`}>
-          <div className={styles.messageRole}>{message.role === 'user' ? '你' : <><AimOutlined />行程助手</>}</div>
+          <div className={styles.messageRole}>{message.role === 'user' ? '你' : <>{floating ? <TripMascot size={18} /> : <AimOutlined />}行程助手</>}</div>
           {message.role === 'user' ? <div className={styles.messageText}>{tripMessageText(message)}</div> : <>
             <span className={styles.answerState} data-testid="trip-answer-state">{message.parts.some(part => part.type === 'data-flight-search') ? '最终回答 · 对话已保存' : pending && message.id === messages[messages.length - 1]?.id ? '生成中 · 部分输出，以最终回答为准' : '未确认完成 · 请重新加载对话核对'}</span>
             <TripMarkdown text={tripMessageText(message)} partial={!message.parts.some(part => part.type === 'data-flight-search')} />
