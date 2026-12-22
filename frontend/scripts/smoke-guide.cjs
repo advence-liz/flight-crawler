@@ -130,6 +130,23 @@ async function check() {
     await click('summary', '开发者配置');
     await click('[role="tab"]', 'Cursor');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    // iOS Safari lets the whole page pan sideways when a descendant overhangs;
+    // clip horizontally on the root without turning body into a scroll container
+    // that would break the sticky header.
+    const overflowProbe = await page.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'width: 2000px; height: 1px;';
+      document.body.append(probe);
+      window.scrollTo(100, 0);
+      const scrollX = window.scrollX;
+      window.scrollTo(0, 300);
+      const headerTop = document.querySelector('header')?.getBoundingClientRect().top;
+      probe.remove();
+      window.scrollTo(0, 0);
+      return { scrollX, headerTop };
+    });
+    assert.equal(overflowProbe.scrollX, 0, 'mobile page must not pan horizontally beyond the viewport');
+    assert.equal(overflowProbe.headerTop, 0, 'horizontal clipping must preserve the sticky header');
     signedIn = true;
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[aria-label="打开导航菜单"]', { visible: true });
