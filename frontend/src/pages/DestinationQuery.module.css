@@ -41,6 +41,12 @@
   font-size: 0.875rem;
   line-height: 1.6;
 }
+.introMetaStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
 .introMeta {
   display: inline-flex;
   align-items: center;
@@ -463,7 +469,9 @@
 @media (max-width: 767px) {
   .page { gap: 12px; }
   .intro { align-items: flex-start; }
-  .introMeta { display: none; }
+  .introMetaStack { align-items: flex-start; }
+  .snapshotMeta { display: none; }
+  .updatedMeta { white-space: normal; }
   .searchCard :global(.ant-card-body) { padding: 16px; }
   .searchButton { min-height: 48px; font-size: 1rem; }
   .summary {

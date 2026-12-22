@@ -61,6 +61,11 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
     const relevant = () => calls.filter(c => c.path === '/api/flights/destinations');
     await page.goto(`${origin}/#/destination?origin=上海&departureDate=2026-12-01&returnDate=2026-12-02`);
     await waitText('广州');
+    await page.waitForFunction(() => /航班数据更新于 \d{4}-\d{2}-\d{2} \d{2}:\d{2}（北京时间）/.test(document.body.innerText), { timeout: 2500 });
+    await page.setViewport({ width: 390, height: 844 });
+    await waitText('航班数据更新于');
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth, { timeout: 2500 });
+    await page.setViewport({ width: 1280, height: 900 });
     const picks = () => relevant().map(c => c.params.get('includeReturn'));
     assert.deepEqual(picks(), ['true'], 'normal destination search should only make one foreground request');
     assert.ok(await page.$('.ant-table-row'), 'direct rows render while transfer information is pending');

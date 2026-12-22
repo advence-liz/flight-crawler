@@ -26,3 +26,13 @@ export function formatFlightTime(value: string | Date | null | undefined, fmt = 
 export function flightDateString(value: string | Date): string {
   return dayjs.utc(value).format('YYYY-MM-DD');
 }
+
+/** 系统时间戳（crawledAt 等真实 instant）统一按北京时间展示 */
+export function formatBeijingDateTime(value: string | Date | null | undefined): string {
+  if (!value) return '-';
+  const time = value instanceof Date ? value.getTime() : Date.parse(value);
+  if (!Number.isFinite(time)) return typeof value === 'string' ? value : '-';
+  const bj = new Date(time + 8 * 60 * 60 * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}`;
+}

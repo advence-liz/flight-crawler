@@ -37,6 +37,7 @@ import {
   queryDestinations,
   DestinationResult,
   getAvailableCities,
+  getDataFreshness,
   queryRoundTripFlights,
   RoundTripFlights,
   Flight,
@@ -47,7 +48,7 @@ import {
 } from '@/api/flight';
 import { getDefaultOrigin, setOriginCookie, getDefaultDateRange } from '@/utils/cookie';
 import { PRESET_CITIES, mergeOriginOptions } from '@/utils/cities';
-import { formatFlightTime } from '@/utils/datetime';
+import { formatBeijingDateTime, formatFlightTime } from '@/utils/datetime';
 import { readSnapshot, writeSnapshot, snapshotKey, formatAge } from '@/utils/snapshot-cache';
 import { buildHashShareUrl, compactShareParams, normalizeShareParams } from '@/utils/share';
 import CuteLoader from '@/components/CuteLoader';
@@ -225,6 +226,7 @@ function DestinationQuery() {
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [destinations, setDestinations] = useState<DestinationResult[]>(() => landingPreview?.result.destinations ?? []);
+  const [dataFreshness, setDataFreshness] = useState<string | null>(() => landingPreview?.crawledAt ?? null);
   const [snapshotAge, setSnapshotAge] = useState<number | null>(() => landingPreview ? Date.now() - Date.parse(landingPreview.crawledAt) : null);
   const initialPreview = useRef(landingPreview);
   /** 首屏先出"仅去程"结果，返程信息在后台补——补齐前明确告知用户，避免误以为没有往返 */
@@ -324,6 +326,10 @@ function DestinationQuery() {
         setAvailableOrigins(prev => mergeOriginOptions(prev, merged.length ? merged : (cities.origins || [])));
       })
       .catch(console.error);
+
+    getDataFreshness()
+      .then(freshness => setDataFreshness(freshness.crawledAt))
+      .catch(() => {});
   }, []);
 
   const handleSearch = async (values: any) => {
@@ -726,7 +732,14 @@ function DestinationQuery() {
           <h1 className={styles.title}>从{originLabel}出发，能飞去哪？</h1>
           <p className={styles.subtitle}>选择出发地、日期范围和权益卡，查看直飞与中转可达的目的地。</p>
         </div>
-        <span className={styles.introMeta}><InfoCircleOutlined aria-hidden="true" /> 公开班表快照 · 非实时余票</span>
+        <div className={styles.introMetaStack}>
+          <span className={`${styles.introMeta} ${styles.snapshotMeta}`}><InfoCircleOutlined aria-hidden="true" /> 公开班表快照 · 非实时余票</span>
+          {dataFreshness && (
+            <span className={`${styles.introMeta} ${styles.updatedMeta}`}>
+              <ClockCircleOutlined aria-hidden="true" /> 航班数据更新于 {formatBeijingDateTime(dataFreshness)}（北京时间）
+            </span>
+          )}
+        </div>
       </header>
 
       {/* 搜索表单 */}
