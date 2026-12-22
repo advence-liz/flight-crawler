@@ -164,17 +164,24 @@ test('every declared rule pattern matches an existing source file', () => {
   }
 });
 
-test('merge policy requires actual PR jobs and applies to administrators', () => {
+test('merge policy requires only the fast PR job and keeps slow lanes on schedule/manual', () => {
   const policy = JSON.parse(readFileSync(resolve(root, '.github/branch-protection.json'), 'utf8'));
   const { load } = require('../backend/node_modules/js-yaml');
   const workflow = load(readFileSync(resolve(root, '.github/workflows/flight-regression.yml'), 'utf8'));
   assert.equal(policy.enforce_admins, true);
   assert.equal(policy.required_status_checks.strict, true);
   assert.equal(policy.required_pull_request_reviews.required_approving_review_count, 0);
-  assert.deepEqual(policy.required_status_checks.checks.map(check => check.context).sort(), ['clean-machine', 'isolated', 'native-macos']);
+  assert.deepEqual(policy.required_status_checks.checks.map(check => check.context).sort(), ['isolated']);
   for (const check of policy.required_status_checks.checks) {
     assert.equal(check.app_id, 15368);
     assert(workflow.jobs[check.context].if.startsWith("github.event_name == 'pull_request' ||"));
+  }
+  for (const lane of ['clean-machine', 'native-macos']) {
+    const condition = workflow.jobs[lane].if;
+    assert.ok(!condition.includes("github.event_name == 'pull_request'"), `${lane} must not block PRs`);
+    assert.ok(condition.includes("github.event_name == 'schedule'"), `${lane} must run on schedule`);
+    assert.ok(condition.includes(`inputs.suite == '${lane}'`), `${lane} must be selectable manually`);
+    assert.ok(workflow.on.workflow_dispatch.inputs.suite.options.includes(lane), `${lane} must be a dispatch option`);
   }
 });
 

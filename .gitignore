@@ -58,6 +58,8 @@ debug-screenshots-view/
 debug-*.png
 .deploy.pid
 # Project knowledge travels with the repo; local agent state does not.
+.mcp.json
+skills-lock.json
 .local/
 /.claude/*
 !/.claude/skills/
