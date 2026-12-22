@@ -527,6 +527,98 @@ describe('multi-step tool-calling loop', () => {
     expect(reply.text).toContain('长沙最高气温约 22℃，满足 20℃ 以上要求。');
   });
 
+  it('verifies pending temperature constraints even when the model ends after a search', async () => {
+    const weather = { getForecast: jest.fn().mockImplementation(async ({ city }: { city: string }) => ({
+      city, coverage: 'full', requirementMet: city === '海口',
+      meetingDates: city === '海口' ? ['2026-12-22'] : [], failingDates: city === '海口' ? [] : ['2026-12-22'],
+    })) };
+    const { service, search, invokeChat } = setup(undefined, weather as never);
+    search.mockResolvedValue({ coverage: 'full', crawledAt: null,
+      range: { minDate: '2026-12-01', maxDate: '2026-12-25' },
+      destinations: [
+        { city: '海口', departDate: '2026-12-22', returnDate: '2026-12-24', stayMinutes: 2880, leaveDays: 0, travelMinutes: 300 },
+        { city: '长春', departDate: '2026-12-22', returnDate: '2026-12-24', stayMinutes: 2880, leaveDays: 0, travelMinutes: 240 },
+      ],
+    });
+    const pending = ['目的地气温 20 度以上'];
+    invokeChat
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{
+        id: 'find', name: 'search_round_trips', args: { ...prior, unverifiedConstraints: pending },
+      }] }))
+      .mockResolvedValueOnce(final('已找到候选。'));
+    const reply = await service.chat({ messages: [{ role: 'user', content: '上海出发，目的地气温 20 度以上' }] });
+    expect(weather.getForecast).toHaveBeenCalledTimes(2);
+    expect(weather.getForecast).toHaveBeenCalledWith({
+      city: '海口', startDate: '2026-12-22', endDate: '2026-12-24', minDailyHighC: 20,
+    });
+    expect(weather.getForecast).toHaveBeenCalledWith({
+      city: '长春', startDate: '2026-12-22', endDate: '2026-12-24', minDailyHighC: 20,
+    });
+    expect(reply.results?.destinations.map(item => item.city)).toEqual(['海口']);
+    expect(reply.unverifiedConstraints).toBeUndefined();
+    expect(reply.text).toContain('已按气温要求排除：长春');
+    expect(reply.text).toContain('找到 1 个符合条件的方案：海口');
+    expect(reply.text).not.toContain('尚未核验');
+  });
+
+  it('filters failed weather candidates immediately and carries the requirement across refined searches', async () => {
+    const weather = { getForecast: jest.fn().mockResolvedValue({
+      coverage: 'full', requirementMet: false, meetingDates: [], failingDates: ['2026-12-22'],
+    }) };
+    const { service, search, invokeChat } = setup(undefined, weather as never);
+    const batch = (city: string) => ({ coverage: 'full', crawledAt: null,
+      range: { minDate: '2026-12-01', maxDate: '2026-12-25' },
+      destinations: [{ city, departDate: '2026-12-22', returnDate: '2026-12-24',
+        stayMinutes: 2880, leaveDays: 0, travelMinutes: 240 }],
+    });
+    search.mockResolvedValueOnce(batch('福州')).mockResolvedValueOnce(batch('杭州'));
+    const pending = ['目的地日最高气温 20 度以上'];
+    invokeChat
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{
+        id: 'find-1', name: 'search_round_trips', args: { ...prior, unverifiedConstraints: pending },
+      }] }))
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{
+        id: 'weather-1', name: 'get_weather',
+        args: { city: '福州', startDate: '2026-12-22', endDate: '2026-12-24', minDailyHighC: 20 },
+      }] }))
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{
+        id: 'find-2', name: 'search_round_trips',
+        args: { ...prior, excludeDestinations: ['福州'], unverifiedConstraints: [] },
+      }] }))
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{
+        id: 'weather-2', name: 'get_weather',
+        args: { city: '杭州', startDate: '2026-12-22', endDate: '2026-12-24', minDailyHighC: 20 },
+      }] }))
+      .mockResolvedValueOnce(final('没有符合 20 度以上气温的候选。'));
+    const reply = await service.chat({ messages: [{ role: 'user', content: '北京出发，目的地气温 20 度以上' }] });
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(weather.getForecast).toHaveBeenCalledTimes(2);
+    expect(invokeChat).toHaveBeenCalledTimes(5);
+    expect(reply.results?.destinations).toEqual([]);
+    expect(reply.unverifiedConstraints).toBeUndefined();
+    expect(reply.text).toContain('已按气温要求排除：杭州');
+    expect(reply.text).not.toContain('尚未核验');
+    expect(reply.text).toContain('没有符合 20 度以上气温的候选');
+  });
+
+  it('keeps pending temperature constraints when forecast coverage is incomplete', async () => {
+    const weather = { getForecast: jest.fn().mockResolvedValue({
+      city: '长沙', coverage: 'partial', requirementMet: null, meetingDates: [], failingDates: [],
+    }) };
+    const { service, invokeChat } = setup(undefined, weather as never);
+    const pending = ['目的地气温需 20 度以上'];
+    invokeChat
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{
+        id: 'find', name: 'search_round_trips', args: { ...prior, unverifiedConstraints: pending },
+      }] }))
+      .mockResolvedValueOnce(final('预报覆盖不完整，气温条件尚未核验。'));
+    const reply = await service.chat({ messages: [{ role: 'user', content: '上海出发，目的地气温 20 度以上' }] });
+    expect(weather.getForecast).toHaveBeenCalledTimes(1);
+    expect(reply.results?.destinations.map(item => item.city)).toEqual(['长沙']);
+    expect(reply.unverifiedConstraints).toEqual(pending);
+    expect(reply.text).toContain('尚未核验：目的地气温需 20 度以上');
+  });
+
   it('feeds search validation errors back for one self-correction before returning', async () => {
     const { service, search, invokeChat } = setup();
     search.mockRejectedValueOnce(new BadRequestException('识别到的日期范围是 2026-12-01 至 2027-01-12，含首尾共 43 天，超过最多 42 天的限制。请缩短日期范围。'));
