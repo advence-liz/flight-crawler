@@ -36,6 +36,7 @@ details{border-top:1px solid var(--line);padding-top:18px;margin-top:24px}summar
 <body>
 <main class="wrap">
   <div class="mast"><strong>行程助手 · 记忆系统</strong><span class="status">源码核对 · 2026-12-10</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
+  <div class="callout warn"><p><strong>已过时（2026-12-23 复核）：</strong>本文描述的是多节点图重构前的单 <code>answer</code> 节点架构。当前架构（<code>START → prepare → model ⇄ tool → finalize → END</code>、每步一个 checkpoint）见 <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint 存什么、如何恢复</a>；端到端流程见 <a href="TRIP_FULL_CHAIN.html">全链路</a>；表结构见 <a href="TRIP_DATA_MODEL.html">数据结构与表设计</a>。本页仅作记忆分层、压缩与个人偏好设计的历史背景参考。</p></div>
   <header class="hero">
     <div><div class="thesis">运行状态、原始历史、个人偏好，分开保存</div><h1>会话可以重开，<br>明确记住的偏好仍在。</h1><p>新的三层分工是：<strong>Checkpoint 保存最近 5 轮与滚动摘要；独立业务表保留完整会话；LangGraph Store 保存显式授权的跨会话旅行偏好</strong>。它不会自动把所有对话变成用户画像，也不会把旧航班当作实时余票。</p></div>
     <div class="memory-stack" aria-label="三层记忆的用途"><div class="stack-row"><b>Checkpoint</b><span><i>5 轮 / 10 条</i>完成消息、摘要与本会话条件</span></div><div class="stack-row"><b>业务历史表</b><span>逐轮原文、回复、航班结果、会话目录与草案</span></div><div class="stack-row"><b>个人记忆 Store</b><span>显式记住、更正和忘记的旅行偏好，跨新对话复用</span></div></div>
