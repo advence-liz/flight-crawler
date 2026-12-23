@@ -1,0 +1,803 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>行程助手 · Checkpoint 存什么、如何恢复</title>
+<style>
+/* 第一部分：围绕当前项目说清 checkpoint 存什么 / 怎么存 / 怎么恢复；第二部分：独立对照业内最佳差异。金字塔原理：每节先给结论，再给证据；以图表说话：字段映射、恢复流程均配图。 */
+:root {
+  --bg:#f0f2f5; --paper:#ffffff; --ink:#172b45; --muted:#53667e; --line:#ccd7e4;
+  --blue:#1668dc; --blue-soft:#edf4ff; --teal:#137665; --teal-soft:#ecf8f4;
+  --amber:#8a570b; --amber-soft:#fff5df; --rose:#b3402e; --rose-soft:#fdecec;
+  --display:"Avenir Next","PingFang SC",sans-serif;
+  --body:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;
+  --mono:"SFMono-Regular",Consolas,monospace; color-scheme:light;
+}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;--rose:#ff9c8a;--rose-soft:#4a2424;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;--rose:#ff9c8a;--rose-soft:#4a2424;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 var(--body)}
+a{color:var(--blue);text-decoration-thickness:1px;text-underline-offset:4px}button,a,summary{touch-action:manipulation}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+.wrap{max-width:1160px;margin-inline:auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 54px}
+h1,h2,h3,p,figure,ul,ol{margin:0}h1,h2,h3{font-family:var(--display);line-height:1.3;text-wrap:balance}h1{font-size:clamp(30px,4.4vw,52px);font-weight:700;letter-spacing:-.035em}h2{font-size:clamp(22px,3vw,30px);letter-spacing:-.02em}h3{font-size:18px}p{max-width:74ch}code,pre{font-family:var(--mono)}code{font-size:.9em;overflow-wrap:anywhere}section{scroll-margin-top:24px}
+.mast{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:32px;font-size:13px;color:var(--muted)}.mast strong{color:var(--ink);font-size:15px}.theme{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:6px;padding:6px 12px;cursor:pointer}.status{display:inline-flex;align-items:center;gap:7px}.status::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--teal)}
+.hero{margin-bottom:8px}.hero h1{margin-bottom:18px}.hero p{color:var(--muted);font-size:18px}.hero strong{color:var(--ink)}.thesis{font-size:13px;color:var(--blue);margin-bottom:12px}
+.nav{display:flex;flex-wrap:wrap;gap:10px 24px;border-block:1px solid var(--line);padding-block:17px;margin-block:30px 36px;font-size:14px}.nav a{text-decoration:none}
+.part{border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:30px 0 10px;font-size:13px;color:var(--muted);display:flex;gap:10px;align-items:baseline}.part b{font-family:var(--display);font-size:17px;color:var(--blue);white-space:nowrap}
+.section{background:var(--paper);padding:32px;border-radius:10px;margin-block:22px}.section-head{margin-bottom:18px}.section-head p{color:var(--muted);margin-top:8px}.kicker{color:var(--muted);font-size:13px}.pill{display:inline-block;border:1px solid var(--line);padding:1px 8px;border-radius:4px;font-size:12px;color:var(--muted);white-space:nowrap}
+.lead{font-size:15px;color:var(--muted);margin:6px 0 22px}
+/* 金字塔：每节结论先行 */
+.bl{font-size:14.5px;font-weight:600;color:var(--ink);border-left:3px solid var(--blue);background:var(--blue-soft);padding:10px 14px;border-radius:0 6px 6px 0;margin:0 0 18px}.bl b{color:var(--blue)}
+/* 对话 trace */
+.trace{border:1px solid var(--line);border-radius:8px;overflow:hidden}.trace-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 18px;background:var(--bg);border-bottom:1px solid var(--line)}.trace-head b{font-size:14px}.msg{border-bottom:1px solid var(--line);padding:14px 18px}.msg:last-child{border:0}.msg .who{font-size:12px;color:var(--muted);margin-bottom:6px;display:flex;gap:8px;align-items:center}.msg .who b{color:var(--ink)}.user-msg{background:var(--blue-soft)}.assistant-msg{background:var(--paper)}.bubble{font-size:14.5px}.bubble.tool{font-family:var(--mono);font-size:13px;color:var(--teal)}
+.toolcall{border-left:3px solid var(--teal);margin:10px 0 0;padding:2px 0 2px 14px}.toolcall .sig{font-family:var(--mono);font-size:13px}.toolcall .res{font-size:13px;color:var(--muted);margin-top:4px}.toolcall .res b{color:var(--teal)}.toolcall.fail{border-color:var(--rose)}.toolcall.fail .res b{color:var(--rose)}
+.tag{display:inline-block;font-size:11px;padding:0 7px;border-radius:4px;border:1px solid var(--line);color:var(--muted);margin-left:6px}.tag.tool{color:var(--teal);border-color:var(--teal);background:var(--teal-soft)}.tag.model{color:var(--blue);border-color:var(--blue);background:var(--blue-soft)}.tag.ckpt{color:var(--amber);border-color:var(--amber);background:var(--amber-soft)}
+/* 表格与字段 */
+.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px;min-width:640px;margin-top:14px}th{text-align:left;font-size:12px;color:var(--muted);font-weight:600}td,th{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}td:first-child,th:first-child{padding-left:0}td:last-child,th:last-child{padding-right:0}td code{font-size:12.5px}td small{display:block;color:var(--muted);font-size:12px}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:20px}.columns>*{min-width:0}.columns h3{margin-bottom:10px}
+.card{background:var(--bg);padding:18px;border-radius:6px;margin-top:14px}.card h3{font-size:16px;margin-bottom:8px}.card p,.card li{font-size:14px;color:var(--muted)}.card b{color:var(--ink)}
+pre.sql,pre.json{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:14px 16px;font-size:12.5px;line-height:1.65;overflow-x:auto;margin-top:12px}pre.sql{color:var(--teal)}pre.json{color:var(--blue)}
+.kv{display:grid;grid-template-columns:180px 1fr;gap:10px;font-size:13px;padding:8px 0;border-top:1px solid var(--line)}.kv span{color:var(--muted)}.kv code{color:var(--teal);font-size:12.5px}
+.callout{padding:16px 18px;background:var(--blue-soft);border-radius:6px;margin-top:18px;font-size:14px}.callout.warn{background:var(--amber-soft)}.callout strong{color:var(--blue)}.callout.warn strong{color:var(--amber)}
+.flow{list-style:none;padding:0;margin:16px 0 0;counter-reset:step}.flow li{position:relative;padding:0 0 16px 34px;font-size:14px;color:var(--muted)}.flow li::before{counter-increment:step;content:counter(step);position:absolute;left:0;top:0;width:22px;height:22px;border-radius:50%;background:var(--blue-soft);color:var(--blue);font:600 13px/22px var(--mono);text-align:center}.flow li::after{content:"";position:absolute;left:10px;top:24px;bottom:2px;border-left:1px dashed var(--line)}.flow li:last-child::after{display:none}.flow b{color:var(--ink)}
+.footer{margin-top:30px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+details{border-top:1px solid var(--line);padding-top:16px;margin-top:22px}summary{cursor:pointer;font-size:14px;font-weight:600}details p{font-size:13.5px;margin-top:12px;color:var(--muted)}
+.fig-scroll{overflow-x:auto;overscroll-behavior-x:contain;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+svg.diagram{display:block;width:100%;min-width:780px;height:auto}
+svg text{fill:var(--ink);font-family:var(--body);font-size:14px}
+svg .minor{font-size:12px;fill:var(--muted)}
+svg .small{font-size:11.5px;fill:var(--muted)}
+svg .label{font-size:12px;fill:var(--blue)}
+svg .box{fill:var(--paper);stroke:var(--line);stroke-width:1.5}
+svg .blue-box{fill:var(--blue-soft);stroke:var(--blue);stroke-width:1.5}
+svg .teal-box{fill:var(--teal-soft);stroke:var(--teal);stroke-width:1.5}
+svg .amber-box{fill:var(--amber-soft);stroke:var(--amber);stroke-width:1.5}
+svg .edge{fill:none;stroke:var(--blue);stroke-width:1.6}
+svg .edge.alt{stroke:var(--amber)}
+svg .edge.dash{stroke-dasharray:4 3;stroke:var(--teal)}
+svg .arrowhead{fill:var(--blue)}
+svg .arrowhead.alt{fill:var(--amber)}
+svg .arrowhead.dash{fill:var(--teal)}
+figcaption{font-size:13px;color:var(--muted);margin-top:12px}
+@media(max-width:720px){.wrap{padding-block:20px 36px}.section{padding:22px 18px}.columns{grid-template-columns:1fr;gap:20px}.kv{grid-template-columns:1fr;gap:3px}.mast{margin-bottom:22px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="mast"><strong>行程助手 · Checkpoint 存什么、如何恢复</strong><span class="status">源码核对 · 2026-12-22</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
+
+  <header class="hero">
+    <div class="thesis">Checkpoint = 当前这段对话的「可恢复运行状态快照」；恢复 = 按账号找回它，还原成模型上下文，或从上次完成的步骤续跑。</div>
+    <h1>存什么、怎么存、如何恢复，<br>三个例子讲清楚。</h1>
+    <p>先<strong>围绕当前项目</strong>说清楚 checkpoint 到底存了哪些字段、怎么落库、任务怎么靠它恢复（含断点续跑与一份具体对话）；文末再<strong>独立一节</strong>对照「业内最佳」的 checkpoint 颗粒度与编排形态差异。</p>
+  </header>
+
+  <div class="callout"><strong>配套阅读：</strong><a href="INDEX.html">技术方案说明（文档索引）</a> · <a href="TRIP_DATA_MODEL.html">行程助手 · 数据结构与表设计</a> —— 梳理全部存储表（SQLite 航班快照、Postgres public 账号/额度/账本、Postgres trip_chat）并给出核心业务链路的具体数据实例。 · <a href="TRIP_FULL_CHAIN.html">行程助手 · 全链路</a> —— 从前端连接、同源 SSE、标识生成到会话恢复与重试的端到端流程。</div>
+
+  <nav class="nav" aria-label="章节导航"><a href="#architecture">整体结构</a><a href="#what">一、Checkpoint 存什么</a><a href="#storage">二、物理上怎么存</a><a href="#recover">三、如何恢复</a><a href="#trace">四、一份具体对话</a><a href="#mapping">五、短期记忆 ↔ 字段</a><a href="#industry">六、与业内最佳的差异</a></nav>
+
+  <!-- ================= 整体结构 ================= -->
+  <section class="section" id="architecture">
+    <div class="section-head"><span class="kicker">整体结构一览</span><h2>四层：入口 → 编排 → 多节点图 → 持久化</h2><p>先看一张全景图定位 checkpoint 在整条链路里的位置，再逐层往下钻到「存什么 / 怎么恢复」。多节点图意味着<strong>每个模型 step、每个工具调用都写一个 checkpoint</strong>——这正是本次重构的核心变化。</p></div>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 720" role="img" aria-label="本项目实际架构：入口层到编排层，再到 prepare/model/tool/finalize 多节点图，最后写入 PostgreSQL trip_chat 的 Checkpoint、业务历史、个人偏好 Store 与流式 Journal。">
+        <defs><marker id="a-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+
+        <rect class="box" x="40" y="20" width="920" height="62" rx="8"/>
+        <text x="62" y="46" font-weight="600">入口层 · 网站工作台（TripAgent / GuestTripAgent） / 已授权 CLI</text>
+        <text class="minor" x="62" y="68">发送消息、SSE 流式接收（start / progress / tool / text-delta / result / error）、重连回放；按真实账号隔离</text>
+        <path class="edge" d="M500 82 V114" marker-end="url(#a-arrow)"/>
+        <text class="label" x="514" y="104">账号 + 消息 ID + 业务会话 ID</text>
+
+        <rect class="blue-box" x="40" y="114" width="920" height="86" rx="8"/>
+        <text x="62" y="140" font-weight="600">编排层 · TripConversationService</text>
+        <text class="minor" x="62" y="162">账号派生 thread_id · 账号级互斥锁（advisory lock） · 消息去重（claim once）</text>
+        <text class="minor" x="62" y="182">流式 Journal（事件序号） · LangGraph 多节点图 · 上下文窗口（5 轮 + 摘要）</text>
+        <path class="edge" d="M500 200 V232" marker-end="url(#a-arrow)"/>
+        <text class="label" x="514" y="222">构建短期记忆上下文，进入多节点图</text>
+
+        <rect class="box" x="40" y="232" width="920" height="178" rx="8"/>
+        <text x="62" y="258" font-weight="600">执行核心 · TripAgentService 拆成 4 个节点（LangGraph 多节点图）</text>
+
+        <rect class="box" x="58" y="276" width="180" height="104" rx="6"/>
+        <text x="74" y="300" font-weight="600" font-size="13">prepare 节点</text>
+        <text class="minor" x="74" y="322">拼上下文 / 校验消息</text>
+        <text class="minor" x="74" y="342">摘要压缩（如有）</text>
+
+        <rect class="blue-box" x="258" y="276" width="196" height="104" rx="6"/>
+        <text x="274" y="300" font-weight="600" font-size="13">model 节点</text>
+        <text class="minor" x="274" y="322">一次 LLM 调用 + tool binding</text>
+        <text class="minor" x="274" y="342">整轮 45s deadline · 瞬时重试一次</text>
+
+        <rect class="teal-box" x="474" y="276" width="196" height="104" rx="6"/>
+        <text x="490" y="300" font-weight="600" font-size="13">tool 节点</text>
+        <text class="minor" x="490" y="322">执行一个 tool_call</text>
+        <text class="minor" x="490" y="342">search / weather / coverage…</text>
+
+        <rect class="amber-box" x="690" y="276" width="180" height="104" rx="6"/>
+        <text x="706" y="300" font-weight="600" font-size="13">finalize 节点</text>
+        <text class="minor" x="706" y="322">记忆同意检查</text>
+        <text class="minor" x="706" y="342">流式回复 + 落 turns</text>
+
+        <path class="edge" d="M238 328 H258" marker-end="url(#a-arrow)"/>
+        <path class="edge" d="M454 328 H474" marker-end="url(#a-arrow)"/>
+        <path class="edge" d="M670 328 H690" marker-end="url(#a-arrow)"/>
+        <path class="edge dash" d="M572 276 C572 246, 356 246, 356 276" marker-end="url(#a-arrow)"/>
+        <text class="small" x="410" y="240">model ↔ tool 最多循环 10 轮</text>
+        <text class="small" x="62" y="398">route(exec)：model → tool（有工具）/ finalize（无工具）；tool → tool（本批还有）/ model（本批做完）/ finalize（终止分支）。每个 superstep 完成各写一个 Checkpoint（另含入口 input 快照）。</text>
+        <path class="edge" d="M500 410 V446" marker-end="url(#a-arrow)"/>
+        <text class="label" x="514" y="432">每个 superstep 写 Checkpoint；整轮返回后归档历史并写偏好（如有）</text>
+
+        <rect class="box" x="40" y="446" width="920" height="186" rx="8"/>
+        <text x="62" y="472" font-weight="600">持久化层 · PostgreSQL trip_chat schema（TRIP_CHAT_DATABASE_URL）</text>
+
+        <rect class="teal-box" x="60" y="488" width="212" height="124" rx="6"/>
+        <text x="76" y="512" font-weight="600" font-size="13">Checkpoint · PostgresSaver</text>
+        <text class="small" x="76" y="534">checkpoints</text>
+        <text class="small" x="76" y="552">checkpoint_blobs</text>
+        <text class="small" x="76" y="570">checkpoint_writes</text>
+        <text class="minor" x="76" y="594">每模型步 / 只读工具各一 · sync</text>
+
+        <rect class="box" x="285" y="488" width="212" height="124" rx="6"/>
+        <text x="301" y="512" font-weight="600" font-size="13">业务历史表</text>
+        <text class="small" x="301" y="534">conversation_sessions</text>
+        <text class="small" x="301" y="552">conversation_turns</text>
+        <text class="small" x="301" y="570">conversation_plans</text>
+        <text class="small" x="301" y="588">conversation_active</text>
+        <text class="minor" x="301" y="605">完整原文 · 90 天保留</text>
+
+        <rect class="amber-box" x="510" y="488" width="212" height="124" rx="6"/>
+        <text x="526" y="512" font-weight="600" font-size="13">个人偏好 · Store</text>
+        <text class="small" x="526" y="534">tripusers / preferences</text>
+        <text class="minor" x="526" y="556">6 个白名单字段</text>
+        <text class="minor" x="526" y="574">显式同意才写</text>
+        <text class="minor" x="526" y="594">每轮现读 · 无 TTL</text>
+
+        <rect class="box" x="735" y="488" width="212" height="124" rx="6"/>
+        <text x="751" y="512" font-weight="600" font-size="13">流式 Journal</text>
+        <text class="small" x="751" y="534">stream_requests</text>
+        <text class="minor" x="751" y="556">事件序号游标</text>
+        <text class="minor" x="751" y="574">claim once · 非终态拒绝重发</text>
+        <text class="minor" x="751" y="594">7 天过期</text>
+
+        <text class="small" x="62" y="660">旁路：Langfuse 观测（仅脱敏诊断） · 模型金额账本（每次 HTTP 尝试预留） · 航班 SQLite 快照（只读）</text>
+      </svg>
+    </div><figcaption>Checkpoint 只是「持久化层」四块之一；完整原文在业务历史表、个人偏好与流式事件都在各自独立存储，不属于 Checkpoint。执行核心从单 answer 节点升级为 4 节点图，checkpoint 颗粒度随之从「只有入口/收尾快照」变为「每模型步 / 每个只读工具各一个」。</figcaption></figure>
+
+    <h3 style="margin-top:28px">LangGraph 是什么（一分钟）</h3>
+    <p class="lead">LangGraph 是把 LLM 应用编排成「图 / 状态机」的库（本项目用 JS 版 <code>@langchain/langgraph</code>）。它不写业务逻辑，只回答三件事：<strong>有哪些节点</strong>（每个节点是一段可执行的计算）、<strong>节点之间怎么跳</strong>（普通边是固定跳转，条件边用纯函数按当前 state 决定下一跳，因此能表达循环和分支）、<strong>状态怎么持久化</strong>（配一个 checkpointer，每个 superstep 边界落一个 checkpoint）。</p>
+    <div class="table-scroll"><table>
+      <thead><tr><th>LangGraph 概念</th><th>含义</th><th>在本项目里的对应</th></tr></thead>
+      <tbody>
+        <tr><td><code>StateGraph</code> + <code>Annotation.Root</code></td><td>定义贯穿全图的共享 state（每个 channel 是一个字段），节点读写它</td><td><code>turns / summary / previous / exec / incoming…</code> 都是 channel</td></tr>
+        <tr><td>node（节点）</td><td>一段计算，输入 state、输出 state 增量</td><td><code>prepare / model / tool / finalize</code></td></tr>
+        <tr><td>edge（普通边）</td><td>固定跳转</td><td><code>START→prepare</code>、<code>prepare→model</code>、<code>finalize→END</code></td></tr>
+        <tr><td>conditional edge（条件边）</td><td>用纯函数按当前 state 决定下一跳，能表达循环/分支</td><td><code>route(exec)</code>：model → tool / finalize；tool → tool / model / finalize</td></tr>
+        <tr><td>superstep</td><td>一个节点执行完 = 一个 superstep；配 checkpointer 时每个 superstep 边界写一个 checkpoint</td><td>「每模型步 / 每个只读工具一个 checkpoint」的机制来源</td></tr>
+        <tr><td>checkpointer</td><td>持久化 state 快照与「未执行节点」队列</td><td><code>PostgresSaver</code>（<code>trip_chat</code> schema）</td></tr>
+        <tr><td><code>getState / invoke(null)</code></td><td>读最近快照的 <code>next</code>（还有哪些节点没跑）/ 从 pending 处续跑</td><td>断点续跑与「放弃半轮」的实现入口</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 style="margin-top:28px">新旧对比：把循环从「函数体」上提到「图的边」</h3>
+    <p class="lead">这次重构的实质不是「换了个写法」，而是把原来藏在单个 <code>answer</code> 节点内部、LangGraph 看不见的 <code>for(;;)</code> 工具循环，上提成图上的条件边——循环因此被 LangGraph 感知，每一次迭代都成为独立的 superstep，各自落一个 checkpoint。</p>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 400" role="img" aria-label="新旧对比：旧实现单 answer 节点内 for 循环整段一个 superstep、一轮一个 checkpoint；新实现多节点图把循环上提到条件边，每个 superstep 一个 checkpoint。">
+        <defs><marker id="c-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+
+        <text x="40" y="30" font-weight="600">旧 · 单节点：循环藏在函数体里，LangGraph 看不见</text>
+        <rect class="box" x="40" y="48" width="96" height="56" rx="6"/><text x="68" y="80" font-weight="600" font-size="13">START</text>
+        <rect class="blue-box" x="176" y="48" width="648" height="56" rx="6"/>
+        <text x="196" y="72" font-weight="600" font-size="13">answer 节点</text>
+        <text class="minor" x="196" y="92">for(;;){ model; while(pendingTools.length) tool } —— 整个循环只算一个 superstep</text>
+        <rect class="box" x="864" y="48" width="96" height="56" rx="6"/><text x="892" y="80" font-weight="600" font-size="13">END</text>
+        <path class="edge" d="M136 76 H176" marker-end="url(#c-arrow)"/>
+        <path class="edge" d="M824 76 H864" marker-end="url(#c-arrow)"/>
+        <text class="small" x="40" y="140">结果：工具循环中间态全在内存，一轮只有入口/收尾快照（getStateHistory 每轮 3 行）· 崩溃丢整轮 · 无断点，靠 claim-once + 用户整轮重试</text>
+
+        <text x="40" y="206" font-weight="600">新 · 多节点：循环上提到图的「条件边」，LangGraph 看得见</text>
+        <rect class="box" x="40" y="216" width="70" height="72" rx="6"/><text x="75" y="256" font-weight="600" font-size="13">START</text>
+        <rect class="box" x="140" y="216" width="150" height="72" rx="6"/><text x="158" y="244" font-weight="600" font-size="13">prepare</text><text class="minor" x="158" y="264">拼上下文 / 校验</text>
+        <rect class="blue-box" x="320" y="216" width="170" height="72" rx="6"/><text x="338" y="244" font-weight="600" font-size="13">model</text><text class="minor" x="338" y="264">一次 LLM 调用</text>
+        <rect class="teal-box" x="520" y="216" width="170" height="72" rx="6"/><text x="538" y="244" font-weight="600" font-size="13">tool</text><text class="minor" x="538" y="264">执行一个工具</text>
+        <rect class="amber-box" x="720" y="216" width="150" height="72" rx="6"/><text x="738" y="244" font-weight="600" font-size="13">finalize</text><text class="minor" x="738" y="264">回复 + 落 turns</text>
+        <rect class="box" x="900" y="216" width="60" height="72" rx="6"/><text x="930" y="256" font-weight="600" font-size="13">END</text>
+        <path class="edge" d="M110 252 H140" marker-end="url(#c-arrow)"/>
+        <path class="edge" d="M290 252 H320" marker-end="url(#c-arrow)"/>
+        <path class="edge" d="M490 252 H520" marker-end="url(#c-arrow)"/>
+        <path class="edge" d="M690 252 H720" marker-end="url(#c-arrow)"/>
+        <path class="edge" d="M870 252 H900" marker-end="url(#c-arrow)"/>
+        <path class="edge dash" d="M605 216 C605 186, 405 186, 405 216" marker-end="url(#c-arrow)"/>
+        <text class="small" x="392" y="182">tool → model（再做一轮）</text>
+        <text class="small" x="40" y="322">tool → tool 自环：一次多个 tool_calls 逐个执行 · model / tool 都可直接 → finalize · 每个 superstep 写 1 个 checkpoint</text>
+        <text class="small" x="40" y="342">崩溃从最后完成的 step 续跑（同一消息 resume；换消息则丢弃半轮），不重付已完成步骤的模型费</text>
+      </svg>
+    </div><figcaption>同一条循环，两种位置：旧实现放在单个节点内部（对 LangGraph 不可见，一轮一个 checkpoint）；新实现放在图的边上（每个 superstep 一个 checkpoint，可断点续跑）。</figcaption></figure>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>维度</th><th>旧 · 单节点 <code>answer</code></th><th>新 · 多节点图</th></tr></thead>
+      <tbody>
+        <tr><td>图拓扑</td><td><code>START → answer → END</code></td><td><code>START → prepare → model ⇄ tool → finalize → END</code></td></tr>
+        <tr><td>工具循环位置</td><td><code>answer</code> 函数体里的 <code>for(;;)</code>，LangGraph 不可见</td><td>条件边 <code>route(exec)</code>，LangGraph 可见</td></tr>
+        <tr><td>checkpoint 颗粒度</td><td>只有入口/收尾快照，无工具中间态（每轮 3 行）</td><td>每模型步 / 只读工具各 1 个（getStateHistory = supersteps + 2 行）</td></tr>
+        <tr><td>崩溃后</td><td>整轮作废，用户整轮重试</td><td>从最后完成的 step 续跑（同消息）</td></tr>
+        <tr><td>进行态</td><td>无（循环中间态只活在内存）</td><td><code>exec</code> channel 持久化 in-flight 状态</td></tr>
+        <tr><td>防重复计费</td><td>claim-once + 非终态拒绝 + 整轮重试</td><td>同上，且续跑不再重付已完成步骤的模型费</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ================= 第一部分：围绕当前项目 ================= -->
+  <div class="part"><b>第一部分 · 当前项目</b><span>围绕行程助手自身，讲清楚 checkpoint 存什么（一）、怎么落库（二）、任务怎么恢复（三），并用一份具体对话（四）和字段映射（五）佐证。</span></div>
+
+  <!-- ================= 一、存什么 ================= -->
+  <section class="section" id="what">
+    <div class="section-head"><span class="kicker">一 · Checkpoint 存什么</span><h2>存「状态快照」，收尾态 + 进行态，每步都落</h2><p>一句话：Checkpoint 是这个账号当前对话的<strong>可恢复运行状态快照</strong>。它不存完整聊天记录、不存完整航班库、不存你的个人偏好；它存两类状态——<strong>收尾状态</strong>（一轮结束后留下的 turns / 条件 / 摘要）和<strong>进行态</strong>（<code>exec</code> channel，多节点图跑在半路时的中间态）。</p></div>
+
+    <div class="bl"><b>结论：</b>Checkpoint 存两类内容：① <strong>收尾态</strong>——最近 ≤5 轮的 Turn 副本 + 提炼出的 <code>previous</code> / <code>unverifiedConstraints</code> / <code>summary</code>；② <strong>进行态</strong>——<code>exec</code> channel（in-flight 的 step 状态，如已完成的模型轮数、待执行工具、搜索中间态）。多节点后每个模型 step、每个只读工具（search / weather / coverage / calendar）各落一个；<code>update_trip_requirements</code> / <code>update_travel_memory</code> 在 model 节点内直接产出 <code>final</code>，不进入 tool 节点、没有独立 tool checkpoint。</div>
+
+    <p class="lead">先看「一轮对话的数据结构（Turn）」，再看同一个 Turn 写进 Checkpoint 后落到哪些字段；此外多节点图还多了一个 <code>exec</code> channel 专门存放「跑在半路」的状态。</p>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 420" role="img" aria-label="一轮 Turn 的完整数据结构，写进 Checkpoint 时分别落到 turns（原样副本）、previous（提炼 criteria）、unverifiedConstraints（提炼未核验要求）、traceTurn 与 historyCount（计数）、summary（更早轮压缩）；此外 exec channel 存放多节点图 in-flight 的进行态。">
+        <defs>
+          <marker id="d-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker>
+          <marker id="d-arrow-alt" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead alt" d="M0 0 L8 4 L0 8 Z"/></marker>
+        </defs>
+
+        <rect class="teal-box" x="40" y="24" width="300" height="176" rx="8"/>
+        <text x="60" y="50" font-weight="600" font-size="14">一轮对话 · Turn（完整结构）</text>
+        <text class="minor" x="60" y="74">message { id, text }</text>
+        <text class="minor" x="60" y="96">reply.text（最终回复文本）</text>
+        <text class="minor" x="60" y="118">reply.criteria（结构化条件）</text>
+        <text class="minor" x="60" y="140">reply.unverifiedConstraints（未核验要求）</text>
+        <text class="minor" x="60" y="162">reply.results（航班候选快照）</text>
+
+        <rect class="blue-box" x="520" y="24" width="440" height="44" rx="6"/>
+        <text x="536" y="51" font-weight="600" font-size="13">turns（原样副本 · 最近 ≤5 轮完整 Turn）</text>
+        <rect class="blue-box" x="520" y="82" width="440" height="44" rx="6"/>
+        <text x="536" y="109" font-weight="600" font-size="13">previous（提炼：上一轮 reply.criteria）</text>
+        <rect class="blue-box" x="520" y="140" width="440" height="44" rx="6"/>
+        <text x="536" y="167" font-weight="600" font-size="13">unverifiedConstraints（提炼：上一轮未核验要求）</text>
+        <rect class="box" x="520" y="198" width="440" height="44" rx="6"/>
+        <text x="536" y="225" font-weight="600" font-size="13">traceTurn / historyCount / traceSession（计数与指针）</text>
+        <rect class="amber-box" x="520" y="256" width="440" height="44" rx="6"/>
+        <text x="536" y="283" font-weight="600" font-size="13">summary / summaryThrough（更早轮压缩）</text>
+
+        <path class="edge" d="M340 46 H520" marker-end="url(#d-arrow)"/><text class="label" x="356" y="40">① 原样</text>
+        <path class="edge" d="M340 104 H520" marker-end="url(#d-arrow)"/><text class="label" x="356" y="98">② 提炼</text>
+        <path class="edge" d="M340 162 H520" marker-end="url(#d-arrow)"/><text class="label" x="356" y="156">③ 提炼</text>
+        <path class="edge" d="M340 220 H520" marker-end="url(#d-arrow)"/><text class="label" x="356" y="214">④ 计数</text>
+        <path class="edge alt" d="M340 278 H520" marker-end="url(#d-arrow-alt)"/><text class="label" x="356" y="272">⑤ 压缩</text>
+
+        <rect class="box" x="40" y="322" width="920" height="70" rx="6"/>
+        <text x="60" y="348" font-weight="600" font-size="13">另外：exec channel（多节点图「跑在半路」的进行态，收尾后清空）</text>
+        <text class="minor" x="60" y="370">request / conversation / round（已完成模型轮数）/ pendingTools（待执行工具）/ searchState / searchCache / weatherFailures / summary / final</text>
+
+        <text class="small" x="40" y="408">「原样」= 整个 Turn 复制进 turns；「提炼」= 从 reply 里抽出某个字段另作顶层 channel；exec 不是从 Turn 提炼而来，而是图执行期间的独立中间态。</text>
+      </svg>
+    </div><figcaption>同一轮数据的两条去向：<strong>turns 原样保留完整 Turn</strong>，<code>previous</code>/<code>unverifiedConstraints</code> 是提炼出的顶层字段、<code>summary</code> 是更早轮的压缩；此外 <code>exec</code> 是图执行期间的独立进行态。图 ①②③④⑤ 对应下面两份 JSON 的注释。</figcaption></figure>
+
+    <h3 style="margin-top:24px">每轮会话的数据结构（Turn）——存进业务历史表 <code>conversation_turns</code>，90 天</h3>
+    <pre class="json">{
+  "message": {                                    // 用户原话
+    "id": "msg_1",
+    "text": "上海出发，帮我找个不下雨、气温 20 度以上、周末直飞往返的地方。"
+  },
+  "reply": {                                      // 助手回复（一个完整对象）
+    "text": "已按气温要求排除：福州。尚未核验：不下雨。以下仅为航班候选，不是已满足全部要求的推荐。找到 2 个仅按航班条件筛出的航班候选：哈尔滨、大连。…",
+    "criteria": {                                 // 结构化查询条件（tripSearchCriteria；可空字段须显式传 null）
+      "origin": "上海", "destination": null,
+      "startDate": "2026-12-26", "endDate": "2026-12-27",
+      "card": null, "maxTransfers": 0, "maxLeaveDays": null, "minStayHours": null, "maxStayHours": null,
+      "departureWeekday": null, "arrivalWeekday": null, "departAfter": null, "arriveBefore": null,
+      "unresolved": []
+    },
+    "unverifiedConstraints": ["不下雨"],           // 本轮没核验掉的要求
+    "results": {                                  // SearchResult：航班候选快照（不是完整航班库）
+      "coverage": "full", "range": { "minDate": "2026-12-01", "maxDate": "2027-01-05" },
+      "crawledAt": "2026-12-22T13:44:13Z",
+      "destinations": [
+        { "city": "哈尔滨", "departDate": "2026-12-26", "returnDate": "2026-12-27", "stayMinutes": 1920, "leaveDays": 0, "travelMinutes": 240, "reason": "…" },
+        { "city": "大连", "departDate": "2026-12-26", "returnDate": "2026-12-27", "stayMinutes": 1800, "leaveDays": 0, "travelMinutes": 210, "reason": "…" }
+      ]
+    }
+  }
+}</pre>
+    <p style="margin-top:8px;font-size:13px;color:var(--muted)">注：<code>conversation_turns</code> 表另有 <code>sequence</code> 列（第几轮，按表行存储），它不是 Turn 对象本身的字段；查询条件里 <code>destination</code> 为 <code>null</code>（不限目的地），三个城市属于 <code>reply.results.destinations</code>；<code>results.destinations</code> 为节选，实际候选还带各自行程字段。</p>
+
+    <h3 style="margin-top:24px">同一轮收尾后写进 Checkpoint 的信息</h3>
+    <pre class="json">{
+  "turns": [ { "message": {...}, "reply": {...完整同上，含 results...} } ],
+                                              // ① 原样：最近 ≤5 轮的完整 Turn 副本
+  "previous": { "origin":"上海", "destination":null, "startDate":"2026-12-26", "endDate":"2026-12-27",
+                 "maxTransfers":0, "unresolved":[], ...其余可空字段 },
+                                              // ② 提炼：上一轮 reply.criteria（另作顶层字段）
+  "unverifiedConstraints": ["不下雨"],          // ③ 提炼：上一轮 reply.unverifiedConstraints
+  "traceTurn": 1, "historyCount": 1,           // ④ 计数：本轮第几轮 / 累计几轮
+  "traceSession": "sess_9f2…",                 // ④ 指针：当前业务会话 ID
+  "summary": "", "summaryThrough": null,       // ⑤ 更早轮压缩出的摘要（第 1 轮暂无）
+  "incoming": null, "pendingMemory": null, "guest": false,   // 图执行输入 / 待写偏好暂存 / 是否游客
+  "exec": null                                  // 收尾后清空：in-flight 进行态归零
+}</pre>
+
+    <h3 style="margin-top:24px">跑在半路时（模型或工具节点之间）Checkpoint 的进行态（节选）</h3>
+    <pre class="json">{
+  // 节选：省略 exec.promptReference / today / lastFailedSearch / lastRoundSearchSignatures / lastStage；request 还含 unverifiedConstraints / personalMemory 等可选字段
+  "incoming": { "id": "msg_2", "text": "改成下周末，其他照旧。" },   // 本轮消息；finalize 才清空
+  "turns": [ { "message": {...第1轮...}, "reply": {...} } ],        // 上一轮为止，尚未追加本轮
+  "previous": { "origin":"上海", "destination":null, "startDate":"2026-12-26", "endDate":"2026-12-27", ... },  // 上一轮条件，finalize 才更新
+  "unverifiedConstraints": ["不下雨"],                              // 同上，finalize 才更新
+  "traceSession": "sess_9f2…", "traceTurn": 2, "historyCount": 1,  // 本轮第 2 轮 / 已完成 1 轮
+  "summary": "", "summaryThrough": null,                            // 顶层仍是旧值；本轮压缩结果暂存在 exec.summary
+  "pendingMemory": null, "guest": false,
+  "exec": {                                     // 多节点图的 in-flight 状态，只在这一轮进行中存在
+    "request": { "messages": [...], "previous": {...}, "summary": "" },   // 本轮输入
+    "conversation": [ {role:"system"...}, {role:"user"...}, {role:"assistant", tool_calls:[...]} ],  // 已累积的消息序列
+    "latestUserText": "改成下周末，其他照旧。",
+    "round": 1,                                 // 已完成 1 次模型调用
+    "pendingTools": [ { "id":"call-1-1", "name":"get_weather", "args":{...} } ],  // 还剩待执行工具
+    "searchState": { "pending": ["不下雨"], "results": {...} },   // 搜索中间态
+    "searchCache": [...], "weatherFailures": [...],
+    "toolSequence": 1, "modelMs": 4120,          // 已执行 1 个工具（call-1-0），call-1-1 待执行
+    "summary": "", "summaryThrough": null,
+    "final": null                               // 尚未生成最终回复 → 下一跳仍是 tool/model
+  }
+}</pre>
+
+    <div class="callout"><p><strong>中途 checkpoint 里除了 <code>exec</code>，其余 channel 一个都没少</strong>——它们只是保持「本轮开始前」的值：<code>prepare / model / tool</code> 只写 <code>exec</code>；<code>turns</code> 追加、<code>previous / unverifiedConstraints / summary / summaryThrough</code> 更新、<code>historyCount +1</code>、<code>incoming</code> 清空，都要到 <code>finalize</code> 节点才发生。</p></div>
+
+    <div class="callout"><p><strong>关键点：</strong>① <strong>状态快照而非跨轮过程日志</strong>——<code>exec</code> 存的是「这一刻跑到哪了」的字段快照（round / pendingTools / searchState）；但本轮进行中 <code>exec.conversation</code> 会临时包含 <code>tool_calls</code> 与 <code>ToolMessage</code> 原文，收尾清空；② <strong>每步都落</strong>——从「只有入口/收尾快照」升级为「每个模型 step / 每个只读工具各落一个」，所以崩溃后能从<strong>最后完成的步骤</strong>续跑，不必整轮重来。</p></div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>你可能会以为在 Checkpoint 里</th><th>实际在哪</th><th>原因</th></tr></thead>
+      <tbody>
+        <tr><td>完整聊天原文（90 天）</td><td><code>trip_chat.conversation_turns</code></td><td>Checkpoint 只留最近 5 轮窗口 + 滚动摘要，完整原文另存业务历史表。</td></tr>
+        <tr><td>个人偏好（6 个字段）</td><td><code>PostgresStore</code>（tripusers/preferences）</td><td>每轮现读 Store，避免旧偏好快照被 Checkpoint 复活。</td></tr>
+        <tr><td>流式给前端的事件</td><td><code>trip_chat.stream_requests</code></td><td>断线重放走 Journal 事件游标，不写进 Checkpoint。</td></tr>
+        <tr><td>进行中的 step 状态</td><td><code>exec</code> channel</td><td>多节点图在模型/工具之间传递的 in-flight 快照，收尾即清空。</td></tr>
+        <tr><td>完整航班库</td><td>SQLite 只读快照</td><td>权威数据源；但最近 ≤5 轮的候选快照随 <code>turns.reply.results</code> 保存在 Checkpoint，进行中的 <code>exec.searchState / searchCache</code> 也暂存本轮结果。</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ================= 二、怎么存 ================= -->
+  <section class="section" id="storage">
+    <div class="section-head"><span class="kicker">二 · 物理上怎么存</span><h2>PostgresSaver 拆成三张表，channel 值按版本存 blob</h2><p>所有内容在 PostgreSQL 的 <code>trip_chat</code> schema（<code>TRIP_CHAT_DATABASE_URL</code>，未配置回落到金额账本连接）。账号派生的 <code>thread_id</code> 隔离数据。</p></div>
+
+    <div class="bl"><b>三张表靠三个关联连起来（先看图，再读文字）：</b>① <code>checkpoints.channel_versions</code> 里「字段 → 第几版」按 <code>(channel, version)</code> 命中 <code>checkpoint_blobs</code> 里的值——这是<b>值在哪</b>；② <code>checkpoint_writes.checkpoint_id</code> 等于 <code>checkpoints.checkpoint_id</code>，但指向的是<strong>上一步</strong>（task 启动时的那个快照）——这是<b>谁的增量</b>；③ <code>checkpoints.parent_checkpoint_id</code> 指向上一行 <code>checkpoint_id</code>——这是<b>快照链</b>。读的时候用 ① 还原 state，续跑的时候用 ② 决定重放哪些 task。</div>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 580" role="img" aria-label="三张表怎么关联：方块里逐行列出的是一张表的列（字段名与类型），不是字段值。checkpoints 的 channel_versions 按 (channel, version) 命中 checkpoint_blobs 的值；checkpoint_writes 的 checkpoint_id 等于它启动时的那个 checkpoint 的 id；checkpoints 的 parent_checkpoint_id 指向上一行，形成快照链。">
+        <defs>
+          <marker id="s-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker>
+          <marker id="s-arrow-alt" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead alt" d="M0 0 L8 4 L0 8 Z"/></marker>
+          <marker id="s-arrow-dash" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead dash" d="M0 0 L8 4 L0 8 Z"/></marker>
+        </defs>
+
+        <rect class="blue-box" x="20" y="40" width="340" height="300" rx="8"/>
+        <text x="42" y="66" font-weight="600">checkpoints · 一行 = 一条快照记录</text>
+        <text class="small" x="42" y="92">逐行列出本表的列（字段名 类型）：</text>
+        <text class="small" x="42" y="118">thread_id  (text)</text>
+        <text class="small" x="42" y="140">checkpoint_ns  (text)</text>
+        <text class="small" x="42" y="162">checkpoint_id  (text)  ← 被 writes 引用</text>
+        <text class="small" x="42" y="184">parent_checkpoint_id  (text)  ← 上一行</text>
+        <text class="small" x="42" y="206">type  (text)</text>
+        <text class="small" x="42" y="228">checkpoint  (jsonb)</text>
+        <text class="small" x="42" y="250">  = { v, id, ts, channel_versions, versions_seen }</text>
+        <text class="small" x="42" y="272">metadata  (jsonb)</text>
+        <text class="small" x="42" y="294">  = { source, step, parents }</text>
+        <text class="minor" x="42" y="320">没有字段全文——真正的值在右边 blobs</text>
+
+        <rect class="teal-box" x="470" y="40" width="510" height="210" rx="8"/>
+        <text x="492" y="66" font-weight="600">checkpoint_blobs · 一行 = 一条值记录</text>
+        <text class="small" x="492" y="90">逐行列出本表的列（字段名 类型）：</text>
+        <text class="small" x="492" y="116">thread_id  (text)</text>
+        <text class="small" x="492" y="138">checkpoint_ns  (text)</text>
+        <text class="small" x="492" y="160">channel  (text)</text>
+        <text class="small" x="492" y="182">version  (text)  —— 数字转字符串</text>
+        <text class="small" x="492" y="204">type  (text)  —— 'json' / 'bytes' / 'empty'</text>
+        <text class="small" x="492" y="226">blob  (bytea)  —— 序列化后的值</text>
+
+        <rect class="amber-box" x="470" y="270" width="510" height="280" rx="8"/>
+        <text x="492" y="296" font-weight="600">checkpoint_writes · 一行 = 一个 task 的一次产出</text>
+        <text class="small" x="492" y="320">逐行列出本表的列（字段名 类型）：</text>
+        <text class="small" x="492" y="346">thread_id  (text)</text>
+        <text class="small" x="492" y="368">checkpoint_ns  (text)</text>
+        <text class="small" x="492" y="390">checkpoint_id  (text)</text>
+        <text class="small" x="492" y="412">task_id  (text)</text>
+        <text class="small" x="492" y="434">task_path  (text)</text>
+        <text class="small" x="492" y="456">idx  (integer)</text>
+        <text class="small" x="492" y="478">channel  (text)</text>
+        <text class="small" x="492" y="500">type  (text)</text>
+        <text class="small" x="492" y="522">blob  (bytea)</text>
+
+        <path class="edge" d="M360 150 H470" marker-end="url(#s-arrow)"/>
+        <text class="label" x="366" y="142">① 值在哪</text>
+        <text class="small" x="366" y="164">channel→version</text>
+
+        <path class="edge alt" d="M360 300 H470" marker-end="url(#s-arrow-alt)"/>
+        <text class="label" x="366" y="292" style="fill:var(--amber)">② 谁的增量</text>
+        <text class="small" x="366" y="314">checkpoint_id</text>
+
+        <path class="edge dash" d="M60 340 C60 392, 280 392, 280 340" marker-end="url(#s-arrow-dash)"/>
+        <text class="small" x="100" y="420">③ parent → 上一行</text>
+      </svg>
+    </div><figcaption>方块里<strong>逐行列的是列（字段名 + 类型）</strong>，不是字段值；一行数据 = 一条记录，同时含该表的所有列。三张表靠三个关联连起来：① <code>channel_versions</code> 里的 <code>channel → version</code> 逐个按 <code>(channel, version)</code> 去 <code>checkpoint_blobs</code> 点查；② <code>checkpoint_writes.checkpoint_id</code> 等于它启动时的那个 checkpoint 的 id；③ 每行的 <code>parent_checkpoint_id</code> 指向上一步，形成快照链。具体每列的值见本节末尾「具体实例」。</figcaption></figure>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 320" role="img" aria-label="写侧与读侧：写的时候 task 完成先写 checkpoint_writes 挂在上一步，再合并生成下一个 checkpoint，channel 版本号加一，只给变了的 channel 写新 blob；读的时候取某行 checkpoint，展开 channel_versions 按 (channel, version) 点查 blob 还原完整 state。">
+        <defs>
+          <marker id="w-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker>
+          <marker id="w-arrow-dash" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead dash" d="M0 0 L8 4 L0 8 Z"/></marker>
+        </defs>
+
+        <text x="20" y="26" font-weight="600" style="fill:var(--blue)">写（落库）—— 版本号在这一步才被定下来</text>
+        <rect class="box" x="20" y="40" width="210" height="76" rx="6"/>
+        <text class="minor" x="36" y="66">task 在 cpN 上跑完</text>
+        <text class="small" x="36" y="86">prepare / model / tool</text>
+        <path class="edge" d="M230 78 H270" marker-end="url(#w-arrow)"/>
+        <rect class="box" x="270" y="40" width="210" height="76" rx="6"/>
+        <text class="minor" x="286" y="66">putWrites</text>
+        <text class="small" x="286" y="86">写 checkpoint_writes，挂 cpN</text>
+        <path class="edge" d="M480 78 H520" marker-end="url(#w-arrow)"/>
+        <rect class="box" x="520" y="40" width="210" height="76" rx="6"/>
+        <text class="minor" x="536" y="66">apply 合并</text>
+        <text class="small" x="536" y="86">把 writes 写进 channel</text>
+        <path class="edge" d="M730 78 H770" marker-end="url(#w-arrow)"/>
+        <rect class="teal-box" x="770" y="40" width="210" height="76" rx="6"/>
+        <text class="minor" x="786" y="66">生成 cpN+1</text>
+        <text class="small" x="786" y="86">该 channel 版本 +1；只写变了 channel 的新 blob</text>
+
+        <text x="20" y="176" font-weight="600" style="fill:var(--teal)">读（还原）—— 不选最大，照着版本号点查</text>
+        <rect class="box" x="20" y="190" width="210" height="76" rx="6"/>
+        <text class="minor" x="36" y="216">取 cpN+1 行</text>
+        <text class="small" x="36" y="236">checkpoint JSONB</text>
+        <path class="edge dash" d="M230 228 H270" marker-end="url(#w-arrow-dash)"/>
+        <rect class="box" x="270" y="190" width="210" height="76" rx="6"/>
+        <text class="minor" x="286" y="216">展开 channel_versions</text>
+        <text class="small" x="286" y="236">channel → version</text>
+        <path class="edge dash" d="M480 228 H520" marker-end="url(#w-arrow-dash)"/>
+        <rect class="box" x="520" y="190" width="210" height="76" rx="6"/>
+        <text class="minor" x="536" y="216">按 (channel, version)</text>
+        <text class="small" x="536" y="236">点查 blob（PK 唯一）</text>
+        <path class="edge dash" d="M730 228 H770" marker-end="url(#w-arrow-dash)"/>
+        <rect class="teal-box" x="770" y="190" width="210" height="76" rx="6"/>
+        <text class="minor" x="786" y="216">还原 channel_values</text>
+        <text class="small" x="786" y="236">= 完整 state（传给模型）</text>
+      </svg>
+    </div><figcaption>「自动拿最高版本」拆成两半：<strong>写侧</strong>用 <code>getNextVersion</code>（<code>floor(当前+1) + random()</code>）只给变了的 channel 升版本、写进下一行 <code>channel_versions</code>；<strong>读侧</strong>不比较版本大小，直接按那一行已固定的版本号去 <code>checkpoint_blobs</code> 做 <code>(channel, version)</code> 点查（主键唯一，天然命中一条）。</figcaption></figure>
+
+    <div class="kv"><span>thread_id 派生</span><code>sha256("suixinfei-trip-conversation-v1:" + accountId)</code> —— 同一账号任何机器/任何刷新都是同一 thread，天然能续接</div>
+    <div class="kv"><span>durability</span><code>'sync'</code> —— 每个 superstep 的 Checkpoint 落库完成，才进入下一步</div>
+    <div class="kv"><span>节点结构</span><code>START → prepare → model ⇄ tool → finalize → END</code> —— 4 节点；每个模型 step / 每个只读工具各一个 Checkpoint（另含入口 input 快照）</div>
+    <div class="kv"><span>递归上限</span><code>2 + MAX_TOOL_ROUNDS×11 = 112</code> —— 超过则整轮 502「行程助手处理步骤超过上限，请简化需求后重试」</div>
+
+    <pre class="sql">-- trip_chat schema（真实列；另有 checkpoint_migrations / store 相关表）
+CREATE TABLE trip_chat.checkpoints (
+  thread_id text, checkpoint_ns text, checkpoint_id text,
+  parent_checkpoint_id text, type text, checkpoint jsonb, metadata jsonb,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
+);
+CREATE TABLE trip_chat.checkpoint_blobs (
+  thread_id text, checkpoint_ns text, channel text, version text,
+  type text, blob bytea,
+  PRIMARY KEY (thread_id, checkpoint_ns, channel, version)
+);
+CREATE TABLE trip_chat.checkpoint_writes (
+  thread_id text, checkpoint_ns text, checkpoint_id text,
+  task_id text, task_path text, idx integer, channel text, type text, blob bytea,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
+);</pre>
+
+    <div class="columns">
+      <div><h3>三张表各放什么</h3><ul class="flow"><li><b><code>checkpoints</code>：</b>一行一个快照。<code>checkpoint</code> JSONB 里存的是 <code>channel_versions</code>（每个字段当前是第几版）和 <code>ts</code> 时间戳，不是字段全文。</li><li><b><code>checkpoint_blobs</code>：</b>真正放字段值的地方，按 <code>(thread_id, channel, version)</code> 一条一条存——<code>turns</code> 一个 blob、<code>summary</code> 一个 blob、<code>previous</code> 一个 blob、<code>exec</code> 一个 blob……加载时靠 <code>channel_versions</code> 把这些 blob join 回来还原成完整 state。</li><li><b><code>checkpoint_writes</code>：</b>按 <code>checkpoint_id</code> 存每个 task 的输出 / pending writes（含 tool 节点的状态更新），供续跑与恢复使用；<code>durability:'sync'</code> 下同样写入，清理时按保留 checkpoint 裁剪孤儿 writes。</li></ul></div>
+      <div><h3>边界</h3><ul class="flow"><li><b>checkpoint ≠ 完整历史。</b>只有最近窗口 + 摘要；完整原文在 <code>conversation_turns</code>。</li><li><b>checkpoint ≠ 个人偏好。</b>偏好每轮从 Store 现读。</li><li><b>多节点带来更多 checkpoint。</b>每轮变成「初始 pending + input + prepare + 若干 model/tool + finalize」多行（<code>getStateHistory</code> = supersteps + 2）；清理按「保留最新 N 个」而非「每轮一个」来剪枝。</li><li><b>清理分三条独立任务。</b>① retention sweep（<code>DATA_RETENTION_ENABLED</code> 默认 false、<code>DATA_RETENTION_DRY_RUN</code> 默认 true；<code>DATA_RETENTION_CONVERSATION_DAYS</code> 默认 30 天）清理过期 checkpoint 及孤儿 blob/writes，并清理 5 张 usage 表；不动业务历史表与偏好。② checkpoint pruning（<code>CHECKPOINT_PRUNING_ENABLED</code> 生产默认 true；每个 <code>(thread, checkpoint_ns)</code> 保留最新 2 个，仅清理 24h 前的；只动三张 checkpoint 表）。③ history retention（<code>HISTORY_RETENTION_ENABLED</code> 生产默认 true；90 天；把过期 turn 写成 tombstone，必要时清理关联 checkpoint / stream payload）。</li></ul></div>
+    </div>
+
+    <h3>具体实例：一轮里三张表到底长什么样</h3>
+    <p>把上面两张图落到具体数据上。先强调：下面每张表的每一行 = 表里的一条记录，各列都会填上具体值（不是字段名）。取一轮最简单但完整的过程——用户发一句 <code>msg_1</code>，<code>prepare</code> 组装上下文、<code>model</code> 返回一个搜索工具调用。三张表每一行都带 <code>thread_id = 03e8f178…aeb95</code>（账号派生）和 <code>checkpoint_ns = ''</code>（顶层图），<code>checkpoints.type = NULL</code>、<code>writes.task_path = ''</code>，这些不变列下表略去；<code>blob</code> 是 <code>bytea</code>，下面用可读 JSON 文本示意。重点对照：① 里 <code>channel_versions</code> 的版本号怎么对上 ② 里的 <code>(channel, version)</code>，以及 ③ 里 <code>checkpoint_id</code> 为什么是「上一步」。</p>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th colspan="4" class="t">① <code>checkpoints</code> —— 三行「指针」快照（<code>checkpoint</code> JSONB 里只有版本号，没有字段全文）</th></tr>
+      <tr><th>checkpoint_id</th><th>parent</th><th>checkpoint（JSONB 摘要）</th><th>metadata</th></tr></thead>
+      <tbody>
+        <tr><td><code>…0001</code></td><td><code>NULL</code></td><td><code>{"v":4,"id":"…0001","ts":"…","channel_versions":{"__start__":1.01,"incoming":1.11,"traceSession":1.12,"traceTurn":1.13,"historyCount":1.14,"guest":1.15,"branch:to:prepare":1.16},"versions_seen":{…}}</code></td><td><code>{"source":"loop","step":0,"parents":{}}</code></td></tr>
+        <tr><td><code>…0002</code></td><td><code>…0001</code></td><td><code>{"v":4,"id":"…0002","ts":"…","channel_versions":{"__start__":1.01,"incoming":1.11,"traceSession":1.12,"traceTurn":1.13,"historyCount":1.14,"guest":1.15,"branch:to:prepare":1.16,"exec":2.21,"branch:to:model":2.22},"versions_seen":{…}}</code></td><td><code>{"source":"loop","step":1,"parents":{}}</code></td></tr>
+        <tr><td><code>…0003</code></td><td><code>…0002</code></td><td><code>{"v":4,"id":"…0003","ts":"…","channel_versions":{"…(前面不变)…,"exec":3.31,"branch:to:tool":3.32},"versions_seen":{…}}</code></td><td><code>{"source":"loop","step":2,"parents":{}}</code></td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th colspan="4" class="t">② <code>checkpoint_blobs</code> —— 只给「这次变了的 channel」写新行，没变的复用旧版本</th></tr>
+      <tr><th>channel</th><th>version</th><th>type</th><th>blob（bytea，UTF-8 JSON）内容示意</th></tr></thead>
+      <tbody>
+        <tr><td><code>incoming</code></td><td><code>1.11</code></td><td><code>json</code></td><td><code>{"id":"msg_1","text":"上海出发，5 月 1 日去三亚，想找往返"}</code></td></tr>
+        <tr><td><code>traceSession</code></td><td><code>1.12</code></td><td><code>json</code></td><td><code>"9f2c0a…"</code>（c0 写一次后不再变）</td></tr>
+        <tr><td><code>traceTurn</code></td><td><code>1.13</code></td><td><code>json</code></td><td><code>1</code></td></tr>
+        <tr><td><code>historyCount</code></td><td><code>1.14</code></td><td><code>json</code></td><td><code>0</code></td></tr>
+        <tr><td><code>guest</code></td><td><code>1.15</code></td><td><code>json</code></td><td><code>false</code></td></tr>
+        <tr><td><code>exec</code></td><td><code>2.21</code></td><td><code>json</code></td><td><code>{"round":0,"pendingTools":[],"conversation":[SystemMessage,…],"request":{…}}</code> ← <code>prepare</code> 写</td></tr>
+        <tr><td><code>exec</code></td><td><code>3.31</code></td><td><code>json</code></td><td><code>{"round":1,"pendingTools":[{"id":"call-1-0","name":"search_round_trips","args":{…}}],"conversation":[…]}</code> ← <code>model</code> 写</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th colspan="5" class="t">③ <code>checkpoint_writes</code> —— 每个 task 的增量，挂在「它启动时的那个 checkpoint」上</th></tr>
+      <tr><th>checkpoint_id（task 启动时）</th><th>task_id</th><th>idx</th><th>channel</th><th>blob 内容示意</th></tr></thead>
+      <tbody>
+        <tr><td><code>…0001</code></td><td><code>8a1c…</code>（prepare）</td><td><code>0</code></td><td><code>exec</code></td><td><code>{"round":0,"pendingTools":[]}</code></td></tr>
+        <tr><td><code>…0002</code></td><td><code>b7d2…</code>（model）</td><td><code>0</code></td><td><code>exec</code></td><td><code>{"round":1,"pendingTools":[…]}</code></td></tr>
+        <tr><td><code>…0002</code></td><td><code>b7d2…</code>（model）</td><td><code>1</code></td><td><code>branch:to:tool</code></td><td><code>null</code></td></tr>
+        <tr><td><code>…0003</code></td><td><code>c4e9…</code>（tool）</td><td><code>0</code></td><td><code>exec</code></td><td><code>{…工具结果…}</code></td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="bl"><b>三张表怎么对上：</b>① 里 <code>…0002</code> 的 <code>parent = …0001</code>，意思是「这一步从 0001 这个快照出发，跑完 prepare 后新生成 0002」；② 里 <code>exec@2.21</code> 就是 prepare 写进 ① <code>channel_versions.exec</code> 的那个值；③ 里同一份内容还以 <code>checkpoint_id = …0001</code> 存了条 write——因为 task 是「在 0001 上跑、还没合并成 0002 时」就落库的，所以它挂在旧 checkpoint 上。入口 input 也一样：挂在更早的空 checkpoint（step -1）上；<code>finalize</code> 收尾时会把 <code>turns / previous / summary / historyCount / exec:null …</code> 一次性写成多条 write，挂在 finalize 启动前的那个 checkpoint 上。</div>
+    <div class="bl"><b>加载还原（读某行 checkpoint）：</b>遍历它的 <code>channel_versions</code>，拿每个 channel 的 version，再按 <code>(channel, version)</code> 去 ② join——加载 <code>…0003</code> 时 <code>incoming</code> 取 <code>1.11</code>（c0 就写好的旧值、没重写）、<code>exec</code> 取 <code>3.31</code>，拼回完整 state。③ 则回答「这个 checkpoint 之后，还有没有已算完、但还没合并成下一个 checkpoint 的 task 结果」；断点续跑时据此跳过已完成 task、重放未完成 task。</div>
+    <div class="kv"><span>版本号长什么样</span>生产 PostgresSaver 里 <code>channel_versions</code> 和 <code>blobs.version</code> 是浮点数（<code>Math.floor(getNextVersion(current)) + Math.random()</code>，如 <code>2.21</code>）；本机开发用的 MemorySaver 才是整数。<code>versions_seen</code> 记录「每个节点最近看到各 channel 的哪个版本」，用来判断某节点还需不需要重跑。</div>
+  </section>
+
+  <!-- ================= 三、如何恢复 ================= -->
+  <section class="section" id="recover">
+    <div class="section-head"><span class="kicker">三 · 如何恢复</span><h2>读回快照 → 判断是否半轮 → 续跑 / 放弃 / 重建</h2><p>恢复的入口是 <code>TripConversationService.load()</code> 与 <code>performMessage()</code>。它先读最近一个 Checkpoint，看 <code>next</code>（还有哪些未执行节点）是否非空，再决定「<strong>续跑半轮</strong>」「<strong>放弃半轮</strong>」还是「<strong>正常新轮</strong>」；Checkpoint 本身丢了才兜底重建。全程<strong>不重复付已完成步骤的模型费</strong>。</p></div>
+
+    <div class="bl"><b>结论：</b>恢复有三条链——① 消息相同且半轮未完成 → <code>invoke(null)</code> 从最后完成的 step <strong>续跑</strong>；② 消息不同且半轮未完成 → 丢弃陈旧半轮后按新消息跑；③ Checkpoint 缺失/过期 → 从业务历史<strong>兜底重建</strong>。流式断线另走 Journal。</div>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 620" role="img" aria-label="恢复流程：按账号读回最近 Checkpoint，判断 next 是否有未完成的半轮；消息相同则 invoke(null) 续跑，消息不同则清 exec 后当新消息跑，Checkpoint 缺失则从业务历史重建。">
+        <defs><marker id="r-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker>
+        <marker id="r-arrow-alt" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead alt" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+
+        <rect class="blue-box" x="40" y="20" width="920" height="60" rx="8"/>
+        <text x="62" y="44" font-weight="600">入口：发消息 / 刷新页面 / 换实例</text>
+        <text class="minor" x="62" y="64">按账号派生 thread_id → graph.getState(thread_id) 读最近一个 Checkpoint 的 values 与 next</text>
+        <path class="edge" d="M500 80 V104" marker-end="url(#r-arrow)"/>
+
+        <rect class="amber-box" x="250" y="104" width="500" height="60" rx="8"/>
+        <text x="272" y="128" font-weight="600">next 非空？（有一轮跑了一半）</text>
+        <text class="minor" x="272" y="150">next = 尚未执行的节点（model / tool / finalize）</text>
+
+        <path class="edge" d="M250 134 H170 V224" marker-end="url(#r-arrow)"/>
+        <text class="label" x="182" y="188">否</text>
+        <path class="edge alt" d="M750 134 H830 V224" marker-end="url(#r-arrow-alt)"/>
+        <text class="label" x="842" y="188">是</text>
+
+        <rect class="teal-box" x="40" y="224" width="420" height="130" rx="8"/>
+        <text x="62" y="248" font-weight="600">正常新轮（无半轮）</text>
+        <text class="minor" x="62" y="272">1. finishMemory：若有 pendingMemory → 写 Store → 清标记</text>
+        <text class="minor" x="62" y="294">2. 拼上下文：5 轮原文 + summary + previous + 未核验要求 + 偏好</text>
+        <text class="minor" x="62" y="316">3. invoke(新消息) 跑多节点图 → 每步写 Checkpoint</text>
+        <text class="small" x="62" y="340">旧轮不重跑、不重复扣预算</text>
+
+        <rect class="amber-box" x="540" y="224" width="420" height="130" rx="8"/>
+        <text x="562" y="248" font-weight="600">半轮未完成 → 看消息是否相同</text>
+        <text class="minor" x="562" y="272">incoming.id/text 与本次消息相同？</text>
+        <text class="minor" x="562" y="294">· 相同 → invoke(null) 从最后完成 step 续跑</text>
+        <text class="minor" x="562" y="316">· 不同 → updateState 清 exec/incoming，当新消息重跑</text>
+        <text class="small" x="562" y="340">续跑不重复扣已完成步骤的模型费</text>
+
+        <path class="edge" d="M250 354 V400" marker-end="url(#r-arrow)"/>
+        <path class="edge alt" d="M750 354 V400" marker-end="url(#r-arrow-alt)"/>
+
+        <rect class="amber-box" x="40" y="400" width="920" height="96" rx="8"/>
+        <text x="62" y="424" font-weight="600">兜底 · Checkpoint 缺失 / 过期 / 摘要不一致（不调用模型、不花钱）</text>
+        <text class="minor" x="62" y="448">archive.current(thread) 找当前会话 → header + page(最近 5 轮) 取原文/摘要/条件 → summaryMatches 再校验 → updateState 写回 Checkpoint</text>
+        <text class="small" x="62" y="474">摘要与历史不一致则报错，原始历史仍保留</text>
+
+        <rect class="box" x="40" y="520" width="920" height="80" rx="8"/>
+        <text x="62" y="546" font-weight="600">旁路 · 流式断线重连</text>
+        <text class="minor" x="62" y="570">Journal claim-once 重放流式事件；非终态拒绝重发，避免重复扣费</text>
+        <text class="small" x="62" y="590">三层分工：Checkpoint 管对话状态与断点续跑 · 业务历史表管兜底重建 · Journal 管流式重放</text>
+      </svg>
+    </div><figcaption>恢复的完整决策链：读最近 Checkpoint → 看 next 是否非空 → 续跑 / 放弃 / 正常新轮；只有 Checkpoint 本身缺失/过期/不一致时才落到第二层（业务历史）。</figcaption></figure>
+
+    <h3 style="margin-top:26px">三个具体例子</h3>
+    <div class="columns">
+      <div><div class="card"><h3>例 A · 接着聊（最常见）</h3><p>你发第 6 条消息，或刷新后再回来：后端用账号算出同一个 <code>thread_id</code>，<code>getState</code> 读回上一轮收尾后的 <code>turns / summary / previous / unverifiedConstraints</code>；<code>next</code> 为空，说明没有半轮，直接拼上下文跑新轮、每步写 Checkpoint。老几轮不重跑。</p></div></div>
+      <div><div class="card"><h3>例 B · Checkpoint 丢了 / 被清理</h3><p>开启 retention 且非 dry-run 时，30 天前的 Checkpoint 才可能被清（pruning 只清理 24h 前、每个 <code>(thread, ns)</code> 保留最新 2 个），或摘要对不上：<code>load()</code> 转去业务历史 <code>archive.current → header → page(最近 5 轮)</code>，用完整原文重建 <code>turns/摘要/条件</code>，再 <code>updateState</code> 写回 Checkpoint。全程不调模型。</p></div></div>
+    </div>
+    <div class="columns">
+      <div><div class="card"><h3>例 C · 这一轮跑到一半崩了（新能力：断点续跑）</h3><p>因为每个模型 step / 每个只读工具都落 Checkpoint，崩溃的这一轮<strong>有</strong>中间快照：<code>next</code> 非空、<code>exec</code> 里是跑到哪一步的进行态。<b>同一个消息重试</b> → <code>invoke(null)</code> 从最后完成的步骤续跑，不重付已完成的模型费；<b>换一条新消息</b> → 判定是陈旧半轮，<code>updateState</code> 清 <code>exec/incoming</code> 后当新消息重跑。</p></div></div>
+      <div><div class="card"><h3>分工怎么记</h3><p><b>Checkpoint</b> 管「对话状态」+「断点续跑」；<b>业务历史表</b>管「Checkpoint 自己也丢了」的兜底；<b>Journal</b> 管「流式传输」的重放。三层各管一层，只有第一层失效才落到第二层。</p></div></div>
+    </div>
+  </section>
+
+  <!-- ================= 四、具体对话 ================= -->
+  <section class="section" id="trace">
+    <div class="section-head"><span class="kicker">四 · 一份具体对话</span><h2>“上海出发，不下雨、气温 20 度以上、周末直飞往返”</h2><p>一次真实多步 tool-calling 的完整 trace（内容为合成示意，流程与工具签名按当前源码）。它说明：模型负责「决定调用哪些工具」，服务端负责「执行 + 校验 + 过滤」，最终回复是确定性摘要；每完成一次模型调用或一次只读工具执行，就落一个 Checkpoint（<code>update_*</code> 工具在 model 内直接结束、无独立 tool checkpoint）。</p></div>
+
+    <div class="bl"><b>结论：</b>一轮内 3 次模型调用 + 4 次工具执行（1 次搜索 + 3 次天气）<strong>每次各落一个 Checkpoint</strong>；任一位置崩溃都能从最后完成的步骤续跑，不必整轮重来。</div>
+
+    <div class="trace">
+      <div class="trace-head"><b>第 1 轮对话 · 3 次模型调用，4 次工具执行（1 次搜索 + 3 次天气），1 次最终答复</b><span class="pill">最多 10 次模型调用</span></div>
+
+      <div class="msg user-msg"><div class="who"><b>用户</b></div><div class="bubble">上海出发，帮我找个不下雨、气温 20 度以上、周末直飞往返的地方。</div></div>
+
+      <div class="msg assistant-msg">
+        <div class="who"><b>prepare 节点</b><span class="tag ckpt">写 Checkpoint</span></div>
+        <div class="bubble">拼上下文：系统规则 + 北京时间 + 最近 4 轮原文 + previous + unverifiedConstraints + 偏好。构造 <code>exec</code> 进行态。</div>
+      </div>
+
+      <div class="msg assistant-msg">
+        <div class="who"><b>模型（第 1 次调用）· model 节点</b><span class="tag model">tool_calls</span><span class="tag ckpt">写 Checkpoint</span></div>
+        <div class="bubble">模型决定：先查航班，把无法核验的天气要求挂到 <code>unverifiedConstraints</code>。</div>
+        <div class="toolcall"><div class="sig">search_round_trips({ origin:"上海", destination:null, startDate:"2026-12-26", endDate:"2026-12-27", card:null, maxTransfers:0, maxLeaveDays:null, minStayHours:null, maxStayHours:null, departureWeekday:null, arrivalWeekday:null, departAfter:null, arriveBefore:null, unresolved:[], unverifiedConstraints:["不下雨","气温 20 度以上"] })</div>
+          <div class="res">pendingTools 压入该 tool_call → 路由到 tool 节点</div></div>
+      </div>
+
+      <div class="msg assistant-msg">
+        <div class="who"><b>tool 节点 · search_round_trips</b><span class="tag tool">执行</span><span class="tag ckpt">写 Checkpoint</span></div>
+        <div class="toolcall"><div class="res">服务端校验 → 查 SQLite 快照 → <b>3 个候选</b>：福州、哈尔滨、大连。searchState.pending = ["不下雨","气温 20 度以上"] → 回喂模型</div></div>
+      </div>
+
+      <div class="msg assistant-msg">
+        <div class="who"><b>模型（第 2 次调用）· model 节点</b><span class="tag model">tool_calls</span><span class="tag ckpt">写 Checkpoint</span></div>
+        <div class="bubble">拿到候选后，模型调用天气工具核验气温。</div>
+        <div class="toolcall"><div class="sig">get_weather({ city:"福州", startDate:"2026-12-26", endDate:"2026-12-27", minDailyHighC:20 })</div>
+          <div class="res">requirementMet = <b>false</b>，failingDates = ["2026-12-26"] → 记录天气失败，<b>福州被排除</b></div></div>
+        <div class="toolcall"><div class="sig">get_weather({ city:"哈尔滨", ... })</div><div class="res">requirementMet = <b>true</b> → 保留</div></div>
+        <div class="toolcall"><div class="sig">get_weather({ city:"大连", ... })</div><div class="res">requirementMet = <b>true</b> → 保留</div></div>
+      </div>
+
+      <div class="msg assistant-msg">
+        <div class="who"><b>tool 节点 · get_weather ×3（顺序执行）</b><span class="tag tool">执行</span><span class="tag ckpt">每个各写 Checkpoint</span></div>
+        <div class="bubble">三个 tool_call 逐个在各自的 tool superstep 执行并各写一个 Checkpoint，结果依次追加为 <code>ToolMessage</code>；待这一批 <code>pendingTools</code> 全部执行完，才从 tool → model 发起下一次模型调用。</div>
+      </div>
+
+      <div class="msg assistant-msg">
+        <div class="who"><b>模型（第 3 次调用）· model 节点</b><span class="tag model">finish_reason=stop</span><span class="tag ckpt">写 Checkpoint</span></div>
+        <div class="bubble">模型看到工具结果后不再调用工具，输出结束。</div>
+        <div class="toolcall"><div class="res">服务端 <code>finishWithSearch</code>：把「已按气温要求排除：福州」+ 确定性候选摘要 + 剩余未核验要求拼成最终回复 → <code>final</code> 非空 → 路由到 finalize。</div></div>
+      </div>
+
+      <div class="msg assistant-msg">
+        <div class="who"><b>finalize 节点</b><span class="tag ckpt">写 Checkpoint（收尾，exec 清空）</span></div>
+        <div class="bubble">记忆同意检查 → 落 <code>turns</code>（含 criteria / unverifiedConstraints / results）→ <code>exec: null</code>；本搜索回复由 <code>finishWithSearch</code> 生成、无 <code>nativeDeltas</code>，不发 <code>text-delta</code>。</div>
+      </div>
+
+      <div class="msg user-msg"><div class="who"><b>助手（最终回复，持久化）</b></div>
+        <div class="bubble">已按气温要求排除：福州。<br>尚未核验：不下雨。以下仅为航班候选，不是已满足全部要求的推荐。<br>找到 2 个仅按航班条件筛出的航班候选：哈尔滨、大连。点开方案可看去返航班和时刻。采集结果不代表实时余票。</div>
+      </div>
+    </div>
+
+    <div class="callout"><p><strong>落点时机：</strong>这一轮按完成节点计：<code>input + prepare + 3×model + 4×tool + finalize</code>；<code>getStateHistory</code> 实际 11 行（还含一条初始 pending 快照）。任何一步（比如第 2 个 <code>get_weather</code>）崩溃，<code>next</code> 都指向未完成节点、<code>exec</code> 里保留已完成的步骤；<strong>同一个消息重试</strong>就从崩溃处续跑，已完成的 1 次搜索 + 1 次天气不会重复扣费。注：<code>finishWithSearch</code> 里还会调用 <code>verifyPendingWeather</code> 对剩余候选做兜底天气核验，它不走 <code>tool</code> 节点、不产生 Checkpoint；<code>update_trip_requirements</code> / <code>update_travel_memory</code> 在 model 节点内直接产出 <code>final</code>，同样没有独立 tool checkpoint。</p></div>
+
+    <div class="columns">
+      <div><h3>第 2 轮 · 沿用结构化条件</h3><div class="card"><p>用户：“改成下周末，其他照旧。”</p><p style="margin-top:8px">这一轮 <code>previous</code>（上一轮成功的查询条件）被注入提示词，天气要求也作为未取消的 <code>pending</code> 跨轮携带。模型只需改日期，不必重新描述全部条件。</p></div></div>
+      <div><h3>第 3 轮 · 写长期偏好（权威副本在 Store；checkpoint 只暂存 pendingMemory）</h3><div class="card"><p>用户：“记住以后默认上海浦东出发，只坐直飞。”</p><p style="margin-top:8px">模型调用 <code>update_travel_memory({ evidence:"…", changes:{ origin:"上海浦东", maxTransfers:0 } })</code>，服务端校验同意后由 <code>finalize</code> 先把 <code>pendingMemory</code> 写入本轮 Checkpoint，图返回后 <code>finishMemory</code> 写 <strong>Store</strong>（跨会话个人偏好）并把 <code>pendingMemory</code> 清空；权威副本在 Store，不在 Checkpoint。</p></div></div>
+    </div>
+  </section>
+
+  <!-- ================= 五、字段映射 ================= -->
+  <section class="section" id="mapping">
+    <div class="section-head"><span class="kicker">五 · 短期记忆 ↔ Checkpoint 字段</span><h2>每个 channel 对应短期记忆的一部分</h2><p>短期记忆不是单独一块内存：它是每轮「拼装出的模型上下文」。下面这张表说明每部分从哪来、落到哪个 channel、以及不在 Checkpoint 里的部分去哪了。</p></div>
+
+    <div class="bl"><b>结论：</b>checkpoint 的每个 channel 都能在「一轮 Turn」或「图执行过程」里找到来源——<code>turns</code> 是原样副本，<code>previous</code>/<code>unverifiedConstraints</code> 是提炼，<code>summary</code> 是更早轮的压缩，<code>exec</code> 是图执行期间的进行态。</div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>短期记忆组成部分</th><th>Checkpoint channel</th><th>来源（在 Turn / 图执行里的位置）</th></tr></thead>
+      <tbody>
+        <tr><td>最近 4 轮对话原文（已存满 5 轮、第 6 轮开始时先压缩最老 1 轮）</td><td><code>turns</code></td><td><code>Turn.message + Turn.reply</code> 原样副本；最多 <code>MAX_TURNS=5</code> 轮。送入模型前 assistant 回复超 1500 字会摘录截断，总上下文 ≤10000 字。<small>源码：trip-conversation.service.ts / trip-context-memory.ts</small></td></tr>
+        <tr><td>移出窗口的更早对话摘要</td><td><code>summary</code> + <code>summaryThrough</code></td><td>从移出窗口的更早 <code>Turn</code> 压缩而来；<code>summaryThrough</code> 记已摘要到哪个 <code>sequence/messageId</code>。<small>源码：trip-context-memory.ts</small></td></tr>
+        <tr><td>上一轮成功的结构化查询条件</td><td><code>previous</code></td><td>提炼自上一轮 <code>Turn.reply.criteria</code>；用于“改成下周末其他照旧”式追问。</td></tr>
+        <tr><td>尚未核验的附加要求</td><td><code>unverifiedConstraints</code></td><td>提炼自上一轮 <code>Turn.reply.unverifiedConstraints</code>；跨轮携带，显式 <code>[]</code> 才清空。</td></tr>
+        <tr><td>当前业务会话与轮次</td><td><code>traceSession</code> / <code>traceTurn</code> / <code>historyCount</code></td><td>与 <code>conversation_turns.sequence</code> / 会话计数对齐，关联业务历史表用于恢复与去重。</td></tr>
+        <tr><td>图执行中的进行态（跑到哪一步）</td><td><code>exec</code></td><td>多节点图在 prepare/model/tool 之间传递的 <code>AgentExecState</code>（round / pendingTools / searchState / final）；finalize 收尾后清空。</td></tr>
+        <tr><td>图执行中的输入 / 待提交偏好</td><td><code>incoming</code> / <code>pendingMemory</code> / <code>guest</code></td><td><code>pendingMemory</code> 是「先落 Checkpoint、再写 Store、写成功才清」的偏好暂存，不是偏好权威副本；<code>guest=true</code> 时不读个人偏好、不写 <code>pendingMemory</code>（<code>allowMemory=false</code>）。</td></tr>
+        <tr><td><b>个人长期偏好</b></td><td><em>不在 Checkpoint</em></td><td>每轮从 <strong>LangGraph Store</strong>（<code>tripusers/preferences</code>）现读。<small>源码：trip-personal-memory.ts</small></td></tr>
+        <tr><td><b>完整原始历史</b></td><td><em>不在 Checkpoint</em></td><td>逐轮原文 + 回复 + 航班结果在业务历史表（<code>conversation_turns</code>），90 天保留。<small>源码：trip-conversation-history.ts</small></td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 style="margin-top:26px">Checkpoint 不是直接发给 LLM：先「翻译」成消息数组</h3>
+    <p class="lead">一个容易混淆的点：checkpoint 本身<strong>不会</strong>作为历史消息拼进 prompt。它是「存储形态」（结构化 channel）；真正发给模型的，是每次调用前从这些 channel 现拼出来的「发送形态」（扁平消息数组）。模型只看得到后者，看不到 checkpoint。</p>
+    <div class="table-scroll"><table>
+      <thead><tr><th>Checkpoint channel（存储形态）</th><th>拼进 LLM 上下文的位置（发送形态）</th></tr></thead>
+      <tbody>
+        <tr><td><code>turns</code>（<code>{message, reply}</code> 对）</td><td>压平成 user/assistant 交替文本 → <code>HumanMessage</code> / <code>AIMessage</code></td></tr>
+        <tr><td><code>summary</code>（滚动摘要）</td><td>拼进 <code>SystemMessage</code> 末尾的「数据段」</td></tr>
+        <tr><td><code>previous</code>（结构化条件）</td><td>作为模板变量 <code>{{previous_criteria}}</code> 注入系统提示词正文</td></tr>
+        <tr><td><code>unverifiedConstraints</code></td><td>拼进 <code>SystemMessage</code> 末尾的「数据段」</td></tr>
+        <tr><td>个人偏好（在 Store，不在 checkpoint）</td><td>每轮现读后拼进 <code>SystemMessage</code> 末尾的「数据段」</td></tr>
+      </tbody>
+    </table></div>
+
+    <p style="margin-top:16px">关键是 <code>turns → messages</code> 的<strong>压平</strong>动作（<code>trip-conversation.service.ts</code> 的 <code>text()</code> 压平 + <code>trip-context-memory.ts</code> 的 <code>modelContext()</code> 截断/限额）：结构化字段不原样进模型，只有 <code>reply.text</code> 进历史，<code>criteria</code> 走 <code>previous</code> 模板变量，<code>results</code> 不进下一轮上下文。</p>
+    <pre class="json">// checkpoint 里的 turns（业务结构，含 criteria/results）
+turns = [ { message:{id,text}, reply:{text, criteria, results} }, ... ]
+
+// 发给 LLM 前被压平成纯文本对话
+text(turns) = [
+  { role:'user',      content:'第1轮原话' },
+  { role:'assistant', content:'第1轮回复文本' },   // 只有 text；criteria/results 不进来
+  ...
+]</pre>
+
+    <div class="callout"><p><strong>两点澄清：</strong>① <strong>模型看不见 checkpoint</strong>——它是 LangGraph 运行时的服务端状态（恢复 / 续跑 / 加载），LLM 的输入只有 <code>invokeChat(conversation, tools)</code> 里的 <code>conversation</code> 数组，纯 <code>messages + tools</code>；② <strong><code>exec.conversation</code> 是「工作副本」</strong>——它确实随 <code>exec</code> 序列化进 checkpoint，但只用于本轮的 model ⇄ tool 传递与崩溃续跑，下一轮开始时 <code>prepareTurn</code> 丢弃它，从 <code>turns + summary</code> 重新拼一份。</p></div>
+
+    <h3 style="margin-top:26px">一轮的完整生命周期（对应「落点时机」）</h3>
+    <ol class="flow">
+      <li><b>取账号级互斥锁 + 去重。</b>校验消息、修复归档、查消息 ID；已完成消息直接重放，不重复扣预算、不重跑模型。</li>
+      <li><b>必要时压缩。</b>已有 5 轮时把最老 1 轮并入滚动摘要（独立模型调用）；压缩失败 → 中止本轮，完整历史仍保留。</li>
+      <li><b>prepare 节点拼短期记忆上下文。</b>系统规则 + 北京时间 + <code>summary</code> + 最近 4 轮原文 + <code>previous</code> + <code>unverifiedConstraints</code> + 个人偏好（现读 Store）。写 Checkpoint。</li>
+      <li><b>model 节点一次 LLM 调用。</b>模型输出 <code>tool_calls</code> 或最终文本；写 Checkpoint。有工具则进入 tool，无工具则进入 finalize。</li>
+      <li><b>tool 节点执行一个工具。</b>search / weather / coverage / calendar 校验并执行，结果追加为 <code>ToolMessage</code>；每个只读工具写 Checkpoint。整批 <code>pendingTools</code> 执行完才回到 model；最多 10 次模型调用（第 10 次须收尾）。</li>
+      <li><b>model 收尾 → finalize。</b>模型不再调用工具时，搜索类结果由 <code>finishWithSearch</code> 用确定性摘要拼成最终回复；<code>finalize</code> 做记忆同意检查、仅在有 <code>nativeDeltas</code> 时补发 <code>text-delta</code>、落 <code>turns</code> / 条件并清空 <code>exec</code>。不流式暴露规划中间文本或原始 tool arguments。</li>
+      <li><b>归档 + 返回。</b>原文写入 <code>conversation_turns</code>，返回回复与 sessionId。</li>
+    </ol>
+
+    <div class="callout warn"><p><strong>“短期”指读取范围，不是只在内存里。</strong>Checkpoint 里的 5 轮窗口、摘要、条件、进行态都是<strong>持久化</strong>的，进程重启或实例切换都能恢复（甚至从半轮中间续跑）；生产缺数据库连接时直接报错，不会静默回退到内存。整轮结束后不保留拼接后的消息数组；进行中它会随 <code>exec.conversation</code> 落 Checkpoint，收尾清空。</p></div>
+  </section>
+
+  <!-- ================= 第二部分：与业内最佳差异 ================= -->
+  <div class="part"><b>第二部分 · 与业内最佳的差异</b><span>脱离本项目，独立说明「商业化 / 大规模 agent」的 checkpoint 颗粒度与编排形态，再逐项对照本项目现状和升级性价比。</span></div>
+
+  <section class="section" id="industry">
+    <div class="section-head"><span class="kicker">六 · 与业内最佳的差异</span><h2>颗粒度已对齐，剩余差异在编排与容错</h2><p>核心差异曾经只有一个词：<strong>颗粒度</strong>。本次重构把单 answer 节点的多步 loop 上提成多节点图，checkpoint 颗粒度从「只有入口/收尾快照」对齐到「每模型步 / 每个只读工具一个」。剩下的差异，是商业化 agent 在<strong>并行扇出、人在回路、异步队列与 Saga 补偿</strong>上的能力。</p></div>
+
+    <div class="bl"><b>结论：</b>checkpoint 颗粒度已与业内主流对齐（每模型步 / 每个只读工具一个）；当前仍在「更省运维、计费边界更清晰」一侧的，是刻意不做并行扇出、HITL 审批、Worker 池与 Saga 补偿——这些在短只读工具循环里收益有限。</div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>Checkpoint 颗粒度</th><th>本项目</th><th>商业化 agent 常见</th><th>代价 / 收益</th></tr></thead>
+      <tbody>
+        <tr><td>每个模型 step（一次 LLM 调用）</td><td>✅ 当前（多节点图）</td><td>✅ 常见</td><td>每次模型调用后写快照；崩溃只重跑最后一步，不再重付前几步的模型费。</td></tr>
+        <tr><td>每个只读工具调用（search / weather / coverage / calendar）</td><td>✅ 当前（tool 节点逐个）</td><td>✅ 长任务 / 易失败 / 昂贵工具</td><td>工具结果在 superstep 边界提交；失败可精确续跑。<code>update_trip_requirements</code> / <code>update_travel_memory</code> 在 model 内直接结束，无独立 tool checkpoint。</td></tr>
+        <tr><td>每个对话轮次（一整轮收尾）</td><td>✅ 仍有（finalize 收尾）</td><td>短会话 / 对话记忆场景常见</td><td>成本最低；作为「整轮完成」的收尾快照。</td></tr>
+        <tr><td>并行工具扇出（一次多个 tool 并行 + 屏障汇总）</td><td>❌ 顺序执行</td><td>✅ 常见</td><td>同一轮多个 <code>tool_calls</code> 仍是顺序 for-loop，未并行、无 barrier。</td></tr>
+        <tr><td>人在回路（HITL）暂停点</td><td>❌ 无</td><td>✅ interrupt / resume</td><td>审批暂停时存 Checkpoint，人工确认后从断点继续；本项目无审批分支。</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="columns">
+      <div><h3>为什么业内还会再往上加</h3><div class="card"><p>当任务变<strong>长</strong>（几十步）、工具变<strong>贵</strong>（外部 API / 付费）、步骤<strong>易失败</strong>（网络、限流）、或需要<strong>人工把关</strong>（审批）时，还会再叠加并行扇出（降低延迟）、HITL 中断（在审批点暂停并恢复）、异步 Worker 池（长任务不被 HTTP 超时打断）与 Saga 补偿（跨步骤回滚）。这些解决的是「延迟、吞吐、人工介入」，不是「状态怎么存」。</p></div></div>
+      <div><h3>本项目为什么当前够用</h3><div class="card"><p>本项目把循环限制得很短（<strong>整轮共享 45s deadline + 最多 10 次模型调用</strong>）、工具几乎幂等且只读（搜索 / 天气 / 日历 / 覆盖）、用 <code>claim once + 非终态拒绝</code> 保证「不重复扣费」。颗粒度已对齐到每步，剩下的并行/审批/队列在当前同步、短、只读的形态下收益有限。</p></div></div>
+    </div>
+
+    <h3 style="margin-top:26px">组件级对照（参考图 vs 本项目）</h3>
+    <div class="table-scroll"><table>
+      <thead><tr><th>参考图组件</th><th>本项目实际</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>Checkpointer 持久化引擎</td><td>✅ 有</td><td>PostgresSaver，<code>checkpoints / checkpoint_blobs / checkpoint_writes</code>。</td></tr>
+        <tr><td>每个 superstep 写快照</td><td>✅ 已对齐</td><td>4 节点图，<strong>每个模型 step / 每个只读工具各一个</strong>，崩溃可断点续跑。</td></tr>
+        <tr><td>图调度器 / 多节点编排</td><td>✅ 已对齐</td><td><code>START → prepare → model ⇄ tool → finalize → END</code> 多节点图。</td></tr>
+        <tr><td>并行工具分发器 / 扇出</td><td>⚠️ 顺序</td><td>同一轮多个 <code>tool_calls</code> 用顺序 for-loop；仅天气兜底核验内部有 <code>Promise.all</code>。</td></tr>
+        <tr><td>异步任务队列 / Worker 池 / 租约心跳</td><td>❌ 无</td><td>进程内同步执行；<code>@nestjs/schedule</code> 只做定时爬取和清理。</td></tr>
+        <tr><td>checkpoint_writes 收工具结果 / 屏障汇总</td><td>⚠️ 非 HITL 用途</td><td>tool 节点的状态更新也写入 <code>checkpoint_writes</code>（由 LangGraph 按 task 管理）；没有人工中断/审批。</td></tr>
+        <tr><td>超时与重试引擎（退避+抖动）</td><td>⚠️ 有限</td><td>整轮共享 45s deadline；模型单次 HTTP 另有 45s timeout，瞬时故障重试一次；无指数退避/抖动。</td></tr>
+        <tr><td>人在回路 / interrupt 审批</td><td>❌ 无</td><td>无审批暂停、无中断恢复分支。</td></tr>
+        <tr><td>失败重试与补偿（Saga）</td><td>⚠️ 部分</td><td>已有断点续跑（同一消息 resume）；跨步骤回滚/补偿仍无，靠 claim-once 避免双重计费。</td></tr>
+        <tr><td>长期记忆 Store</td><td>✅ 简化</td><td>按账号的 <code>preferences</code> 文档，6 个字段；无 L1/L2/L3 召回、无向量。</td></tr>
+        <tr><td>messages 消息明细表</td><td>⚠️ 拆分</td><td>完整轮次在 <code>conversation_turns</code>；token/耗时在 Langfuse + 金额账本。</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="callout"><p><strong>什么时候值得再升级：</strong>当出现「多个工具需要并行」「昂贵 / 需要审批的步骤」或「单轮超过 HTTP 超时」时，下一步性价比最高的是<strong>并行工具扇出</strong>（tool 节点内 <code>Promise.all</code> 分发 + barrier 汇总），再往后才是 HITL 中断与异步 Worker 池。在那之前，本项目的「多节点每步 checkpoint + claim-once 防重」已经是更省运维、计费边界更清晰的选择。</p></div>
+  </section>
+
+  <details>
+    <summary>源码定位与依据</summary>
+    <p>短期记忆/窗口/压缩：<code>backend/src/modules/route/trip-conversation.service.ts</code>（<code>MAX_TURNS=5</code>、多节点图 <code>prepare/model/tool/finalize</code>、<code>GRAPH_RECURSION_LIMIT=2+MAX_TOOL_ROUNDS×11</code>、<code>durability:'sync'</code>、<code>exec</code> channel、<code>load()/performMessage/finishMemory/summaryMatches</code>）、<code>trip-context-memory.ts</code>（<code>modelContext / compactSummary</code>）。<br>
+    节点与工具：<code>backend/src/modules/route/trip-agent.service.ts</code>（<code>STEP_DEADLINE_MS=45s</code>（整轮共享）、<code>MAX_TOOL_ROUNDS=10</code>、<code>prepareTurn/modelStep/toolStep/finalizeTurn</code>、六个工具、<code>finishWithSearch</code>、<code>AgentExecState</code>）。<br>
+    物理存储：<code>trip-conversation-history.ts</code>（业务历史表）、<code>trip-stream-journal.ts</code>（流式事件）、LangGraph <code>PostgresSaver/PostgresStore</code>（<code>trip_chat</code> schema）。<br>
+    个人偏好：<code>trip-personal-memory.ts</code>。清理：<code>maintenance/retention.postgres.ts</code>（及 <code>retention.config.ts</code>）、<code>maintenance/checkpoint-pruning.ts</code>（及 <code>database-budget.config.ts</code>）、<code>maintenance/history-retention.ts</code>（及 <code>history-retention.config.ts</code>）。<br>
+    本文为源码核对后的说明文档；对话与工具 trace 为合成示意，不代表真实用户记录或付费模型实测。</p>
+  </details>
+
+  <footer class="footer"><span>结论：Checkpoint 存「状态」不存「过程」，多节点图下<strong>每个模型步 / 每个只读工具各落一个</strong>、<code>sync</code> 落库；恢复 = 读回 → 判断是否半轮 → 续跑 / 放弃 / 从业务历史兜底重建。与业内最佳已对齐<strong>颗粒度</strong>，剩余差异在并行扇出、HITL 与 Saga 补偿。</span><a href="#recover">回到如何恢复</a></footer>
+</main>
+<script>
+(() => {
+  const toggle = document.getElementById('theme-toggle');
+  toggle.addEventListener('click', () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+  });
+})();
+</script>
+</body>
+</html>
