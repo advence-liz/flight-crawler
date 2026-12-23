@@ -178,8 +178,10 @@ describe('checkpoint pruning input boundaries', () => {
     const id = account();
     const first = await service.send(id, { id: 'first', text: '查去程' }, async () => {});
     const latest = await service.send(id, { id: 'second', text: '查返程' }, async () => {});
-    const sessionId = (await service.page(id)).sessionId!;
-    sessionThreads.set(id, createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${threadId(id)}:${sessionId}`).digest('hex'));
+    const accountKey = threadId(id);
+    const sessionId = (await pool.query('SELECT session_id FROM trip_chat.conversation_active WHERE thread_id = $1', [accountKey])).rows[0]?.session_id;
+    if (!sessionId) throw new Error(`no active session for pruning fixture account ${id}`);
+    sessionThreads.set(id, createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${accountKey}:${sessionId}`).digest('hex'));
     await age(id);
     return { id, first, latest };
   };

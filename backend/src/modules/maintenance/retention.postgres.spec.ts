@@ -46,8 +46,10 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
     sweepPostgres(pool, roles, { ...config, dryRun }, now, signal());
   const account = () => { const value = randomUUID(); accounts.push(value); return value; };
   const sessionThread = async (id: string) => {
-    const sessionId = (await service.page(id)).sessionId!;
-    return createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${threadId(id)}:${sessionId}`).digest('hex');
+    const accountKey = threadId(id);
+    const sessionId = (await pool.query('SELECT session_id FROM trip_chat.conversation_active WHERE thread_id = $1', [accountKey])).rows[0]?.session_id;
+    if (!sessionId) throw new Error(`no active session for retention fixture account ${id}`);
+    return createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${accountKey}:${sessionId}`).digest('hex');
   };
   const counts = async (id: string) => {
     const values: Record<string, number> = {};
@@ -80,8 +82,9 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
   afterEach(async () => {
     const sessionThreads: string[] = [];
     for (const id of accounts) {
-      const sessionId = (await service.page(id)).sessionId;
-      if (sessionId) sessionThreads.push(createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${threadId(id)}:${sessionId}`).digest('hex'));
+      const accountKey = threadId(id);
+      const sessionId = (await pool.query('SELECT session_id FROM trip_chat.conversation_active WHERE thread_id = $1', [accountKey])).rows[0]?.session_id;
+      if (sessionId) sessionThreads.push(createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${accountKey}:${sessionId}`).digest('hex'));
     }
     const checkpointThreads = [...accounts.map(threadId), ...sessionThreads];
     for (const table of ['checkpoint_blobs', 'checkpoint_writes', 'checkpoints']) {
