@@ -6,7 +6,8 @@
 |---|---|
 | 新电脑安装与本地开发 | [快速开始](docs/QUICK_START.md) |
 | 开发、测试与 AI 修改流程 | [项目技能路由](CLAUDE.md) |
-| 助手短期记忆、长期历史与会话压缩 | [记忆架构图文讲解（HTML，下载后用浏览器打开）](docs/TRIP_MEMORY_ARCHITECTURE.html) |
+| 文档总览与推荐阅读路径 | [技术方案说明（文档索引）](docs/INDEX.html)（浏览器打开；含四篇核心 HTML：全链路 / Checkpoint / 数据结构 / SSE 锁机制） |
+| 在线文档站（GitHub Pages） | <https://advence-liz.github.io/flight-crawler/>（由 `.github/workflows/pages.yml` 构建发布，与 Render 应用部署独立；本地预览 `npm run docs:preview`） |
 | 重新授权平台与生产运维 | [部署与运维](docs/DEPLOYMENT.md) |
 
 ## 无凭证也能完成开发和验收

@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>行程助手 · SSE 串行的锁机制</title>
+<style>
+/* 围绕本项目说清「SSE 连接如何被服务端控制串行」：先讲清传输层与付费 turn 解耦的总原则，再逐层拆 5 把锁，最后落到「逻辑锁 vs 硬锁」的分类轴（原子性由谁保证）。 */
+:root {
+  --bg:#f0f2f5; --paper:#ffffff; --ink:#172b45; --muted:#53667e; --line:#ccd7e4;
+  --blue:#1668dc; --blue-soft:#edf4ff; --teal:#137665; --teal-soft:#ecf8f4;
+  --amber:#8a570b; --amber-soft:#fff5df; --rose:#b3402e; --rose-soft:#fdecec;
+  --display:"Avenir Next","PingFang SC",sans-serif;
+  --body:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;
+  --mono:"SFMono-Regular",Consolas,monospace; color-scheme:light;
+}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;--rose:#ff9c8a;--rose-soft:#4a2424;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;--rose:#ff9c8a;--rose-soft:#4a2424;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 var(--body)}
+a{color:var(--blue);text-decoration-thickness:1px;text-underline-offset:4px}button,a,summary{touch-action:manipulation}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+.wrap{max-width:1160px;margin-inline:auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 54px}
+h1,h2,h3,p,figure,ul,ol{margin:0}h1,h2,h3{font-family:var(--display);line-height:1.3;text-wrap:balance}h1{font-size:clamp(30px,4.4vw,52px);font-weight:700;letter-spacing:-.035em}h2{font-size:clamp(22px,3vw,30px);letter-spacing:-.02em}h3{font-size:18px}p{max-width:74ch}code,pre{font-family:var(--mono)}code{font-size:.9em;overflow-wrap:anywhere}section{scroll-margin-top:24px}
+.mast{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:32px;font-size:13px;color:var(--muted)}.mast strong{color:var(--ink);font-size:15px}.theme{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:6px;padding:6px 12px;cursor:pointer}.status{display:inline-flex;align-items:center;gap:7px}.status::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--teal)}
+.hero{margin-bottom:8px}.hero h1{margin-bottom:18px}.hero p{color:var(--muted);font-size:18px}.hero strong{color:var(--ink)}.thesis{font-size:13px;color:var(--blue);margin-bottom:12px}
+.nav{display:flex;flex-wrap:wrap;gap:10px 24px;border-block:1px solid var(--line);padding-block:17px;margin-block:30px 36px;font-size:14px}.nav a{text-decoration:none}
+.section{background:var(--paper);padding:32px;border-radius:10px;margin-block:22px}.section-head{margin-bottom:18px}.section-head p{color:var(--muted);margin-top:8px}.kicker{color:var(--muted);font-size:13px}.pill{display:inline-block;border:1px solid var(--line);padding:1px 8px;border-radius:4px;font-size:12px;color:var(--muted);white-space:nowrap}
+.lead{font-size:15px;color:var(--muted);margin:6px 0 22px}
+.bl{font-size:14.5px;font-weight:600;color:var(--ink);border-left:3px solid var(--blue);background:var(--blue-soft);padding:10px 14px;border-radius:0 6px 6px 0;margin:0 0 18px}.bl b{color:var(--blue)}
+.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px;min-width:640px;margin-top:14px}th{text-align:left;font-size:12px;color:var(--muted);font-weight:600}td,th{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}td:first-child,th:first-child{padding-left:0}td:last-child,th:last-child{padding-right:0}td code{font-size:12.5px}td small{display:block;color:var(--muted);font-size:12px}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:20px}.columns>*{min-width:0}.columns h3{margin-bottom:10px}
+.card{background:var(--bg);padding:18px;border-radius:6px;margin-top:14px}.card h3{font-size:16px;margin-bottom:8px}.card p,.card li{font-size:14px;color:var(--muted)}.card b{color:var(--ink)}
+pre.sql{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:14px 16px;font-size:12.5px;line-height:1.65;overflow-x:auto;margin-top:12px;color:var(--teal)}
+pre.ts{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:14px 16px;font-size:12.5px;line-height:1.65;overflow-x:auto;margin-top:12px;color:var(--blue)}
+.kv{display:grid;grid-template-columns:180px 1fr;gap:10px;font-size:13px;padding:8px 0;border-top:1px solid var(--line)}.kv span{color:var(--muted)}.kv code{color:var(--teal);font-size:12.5px}
+.callout{padding:16px 18px;background:var(--blue-soft);border-radius:6px;margin-top:18px;font-size:14px}.callout.warn{background:var(--amber-soft)}.callout strong{color:var(--blue)}.callout.warn strong{color:var(--amber)}
+.flow{list-style:none;padding:0;margin:16px 0 0;counter-reset:step}.flow li{position:relative;padding:0 0 16px 34px;font-size:14px;color:var(--muted)}.flow li::before{counter-increment:step;content:counter(step);position:absolute;left:0;top:0;width:22px;height:22px;border-radius:50%;background:var(--blue-soft);color:var(--blue);font:600 13px/22px var(--mono);text-align:center}.flow li::after{content:"";position:absolute;left:10px;top:24px;bottom:2px;border-left:1px dashed var(--line)}.flow li:last-child::after{display:none}.flow b{color:var(--ink)}
+.footer{margin-top:30px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.fig-scroll{overflow-x:auto;overscroll-behavior-x:contain;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+svg.diagram{display:block;width:100%;min-width:780px;height:auto}
+svg text{fill:var(--ink);font-family:var(--body);font-size:14px}
+svg .minor{font-size:12px;fill:var(--muted)}
+svg .small{font-size:11.5px;fill:var(--muted)}
+svg .label{font-size:12px;fill:var(--blue)}
+svg .box{fill:var(--paper);stroke:var(--line);stroke-width:1.5}
+svg .blue-box{fill:var(--blue-soft);stroke:var(--blue);stroke-width:1.5}
+svg .teal-box{fill:var(--teal-soft);stroke:var(--teal);stroke-width:1.5}
+svg .amber-box{fill:var(--amber-soft);stroke:var(--amber);stroke-width:1.5}
+svg .edge{fill:none;stroke:var(--blue);stroke-width:1.6}
+svg .edge.alt{stroke:var(--amber)}
+svg .edge.dash{stroke-dasharray:4 3;stroke:var(--teal)}
+svg .arrowhead{fill:var(--blue)}
+svg .arrowhead.alt{fill:var(--amber)}
+svg .arrowhead.dash{fill:var(--teal)}
+svg .badge{font-size:11px;font-weight:600}
+svg .badge.hard{fill:var(--blue)}
+svg .badge.soft{fill:var(--muted)}
+svg .badge.claim{fill:var(--teal)}
+svg .badge.dedup{fill:var(--amber)}
+figcaption{font-size:13px;color:var(--muted);margin-top:12px}
+@media(max-width:720px){.wrap{padding-block:20px 36px}.section{padding:22px 18px}.columns{grid-template-columns:1fr;gap:20px}.kv{grid-template-columns:1fr;gap:3px}.mast{margin-bottom:22px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="mast"><strong>行程助手 · SSE 串行的锁机制</strong><span class="status">源码核对 · 2026-12-23</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
+
+  <header class="hero">
+    <div class="thesis">SSE 的「串行」不是靠连接本身，而是拆成两层：付费 turn 靠锁串行，事件流靠 journal 串行；传输连接被刻意降级成可丢弃视图。</div>
+    <h1>一条 SSE 请求，<br>穿过五把锁。</h1>
+    <p>本页把「服务端如何控制 SSE 串行」讲成一套分层机制：从进程内软锁，到 PostgreSQL 的 <strong>advisory lock</strong> 与 <strong>owner 认领</strong>（唯一约束 + 行锁），再到消息去重与传输隔离。每层都标注了<strong>原子性由谁保证</strong>——这是区分「逻辑锁」和「硬锁」的唯一标准。</p>
+  </header>
+
+  <div class="callout"><strong>配套阅读：</strong><a href="INDEX.html">技术方案说明（文档索引）</a> · <a href="TRIP_FULL_CHAIN.html">行程助手 · 全链路</a>（同源 SSE 的端到端流程） · <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint 存什么、如何恢复</a>（本页第 4 层去重所依赖的持久化）</div>
+
+  <nav class="nav" aria-label="章节导航"><a href="#overview">总原则</a><a href="#stack">一、五层总览</a><a href="#soft">二、第 1 层 软锁</a><a href="#advisory">三、第 2 层 advisory lock</a><a href="#claim">四、第 3 层 owner 认领</a><a href="#dedup">五、第 4 层 去重</a><a href="#transport">六、第 5 层 传输隔离</a><a href="#journal">七、journal 的物理存储</a><a href="#cross">八、跨实例协同</a><a href="#taxonomy">九、逻辑锁 vs 硬锁</a></nav>
+
+  <!-- ================= 总原则 ================= -->
+  <section class="section" id="overview">
+    <div class="section-head"><span class="kicker">总原则 · 先于一切细节</span><h2>传输层与付费 turn 解耦</h2><p>这是整套设计里最反直觉、也最重要的一条：<strong>SSE 连接不是被「保护」的对象，而是被「隔离」的对象。</strong></p></div>
+
+    <div class="bl"><b>结论：</b>真正需要串行的是「一次付费的模型/工具执行」（turn）和「事件写入 journal 的顺序」；SSE 连接本身是可丢弃的视图。慢/断线的客户端被 detach，<strong>绝不</strong>阻塞服务器处理，也<strong>绝不</strong>取消已付费的任务——之后靠 journal 游标恢复。</div>
+
+    <p class="lead">这条原则直接写在源码里（<code>trip-stream.ts:30-32</code>），它决定了后面五层的分工：前四层都在保护「付费 turn 只跑一次、跑一个」，第五层专门负责「把传输层踢出关键路径」。</p>
+
+    <div class="columns">
+      <div class="card"><h3>需要串行的两件事</h3>
+        <ul>
+          <li><b>turn 执行</b>：同一会话同一时刻只允许一次模型/工具执行，跨实例互斥。</li>
+          <li><b>事件流写入</b>：journal 里的事件按序、幂等地追加，才能用 <code>after</code> 游标精确续传。</li>
+        </ul>
+      </div>
+      <div class="card"><h3>不需要串行的东西</h3>
+        <ul>
+          <li><b>传输本身</b>：每个 SSE 连接有自己的队列和背压，互不阻塞。</li>
+          <li><b>付费任务的进度</b>：客户端断线不影响服务器继续把 turn 跑完、落库。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 五层总览 ================= -->
+  <section class="section" id="stack">
+    <div class="section-head"><span class="kicker">全景</span><h2>一、一条请求穿过的五层</h2><p>从客户端 POST 到 PostgreSQL 落库，请求依次穿过五道闸。颜色代表「原子性由谁保证」：<strong>蓝/绿 = PostgreSQL 硬锁（跨实例、崩溃安全）</strong>，灰/琥珀 = 进程内存软锁或去重。</p></div>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 760" role="img" aria-label="一条 SSE 请求依次穿过：客户端连接、传输隔离、进程内软锁、PostgreSQL advisory lock、owner 认领、消息去重，最终落入 PostgreSQL。">
+        <defs><marker id="a-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+
+        <rect class="box" x="40" y="20" width="920" height="64" rx="8"/>
+        <text x="62" y="46" font-weight="600">① 客户端 / 已授权前端 · SSE 连接</text>
+        <text class="minor" x="62" y="66">POST /api/.../conversation/stream · 同源 · 接收 start / progress / tool / text-delta / result / error</text>
+        <path class="edge" d="M500 84 V108" marker-end="url(#a-arrow)"/>
+        <text class="label" x="514" y="100">input(messageId) + 账号会话</text>
+
+        <rect class="box" x="40" y="108" width="920" height="72" rx="8"/>
+        <text x="62" y="134" font-weight="600">② 传输隔离 · TripSseWriter（可丢弃视图）</text>
+        <text class="minor" x="62" y="156">队列 + 背压 + detach；慢/断线客户端不影响付费任务</text>
+        <text class="badge soft" x="920" y="150" text-anchor="end">无锁 · 隔离</text>
+        <path class="edge" d="M500 180 V204" marker-end="url(#a-arrow)"/>
+
+        <rect class="box" x="40" y="204" width="920" height="72" rx="8"/>
+        <text x="62" y="230" font-weight="600">③ 进程内软锁 · pending 合并 + writing Set</text>
+        <text class="minor" x="62" y="252">同消息合并等待 · 同 thread 互斥 · 全局并发 ≤3</text>
+        <text class="badge soft" x="920" y="246" text-anchor="end">软锁 · 单进程</text>
+        <path class="edge" d="M500 276 V300" marker-end="url(#a-arrow)"/>
+
+        <rect class="blue-box" x="40" y="300" width="920" height="72" rx="8"/>
+        <text x="62" y="326" font-weight="600">④ advisory lock · withDbLock（正确性边界）</text>
+        <text class="minor" x="62" y="348">pg_advisory_xact_lock(hashtextextended(thread)) · 事务级 · ROLLBACK 释放</text>
+        <text class="badge hard" x="920" y="342" text-anchor="end">硬锁 · 跨实例</text>
+        <path class="edge" d="M500 372 V396" marker-end="url(#a-arrow)"/>
+
+        <rect class="teal-box" x="40" y="396" width="920" height="72" rx="8"/>
+        <text x="62" y="422" font-weight="600">⑤ owner 认领 · journal.begin（claim-once 边界）</text>
+        <text class="minor" x="62" y="444">INSERT … ON CONFLICT DO NOTHING RETURNING owner · 主键 (account,session,request)</text>
+        <text class="badge claim" x="920" y="438" text-anchor="end">硬锁 · 跨实例</text>
+        <path class="edge" d="M500 468 V492" marker-end="url(#a-arrow)"/>
+
+        <rect class="amber-box" x="40" y="492" width="920" height="72" rx="8"/>
+        <text x="62" y="518" font-weight="600">⑥ 去重先于计费 · archive.find / journal.read</text>
+        <text class="minor" x="62" y="540">命中已保存回复直接返回 · 已付费未完成拒绝重发</text>
+        <text class="badge dedup" x="920" y="534" text-anchor="end">去重 · 计费前</text>
+        <path class="edge" d="M500 564 V588" marker-end="url(#a-arrow)"/>
+
+        <rect class="box" x="40" y="588" width="920" height="72" rx="8"/>
+        <text x="62" y="614" font-weight="600">PostgreSQL 持久层</text>
+        <text class="minor" x="62" y="636">advisory lock 共享内存 · stream_requests 表 · LangGraph checkpoint · 归档</text>
+        <text x="62" y="654" font-weight="600">付费 turn 在 ④⑤ 之间执行：graph.invoke（模型 + 工具循环）</text>
+      </svg>
+    </div>
+    <figcaption>①②③⑤⑥ 都是「闸门/机制」，真正的付费工作（模型 + 工具）发生在 ④ advisory lock 的持有期间、⑤ owner 认领之后，由 graph.invoke 执行。</figcaption></figure>
+
+    <div class="table-scroll"><table>
+      <tr><th>层</th><th>机制</th><th>串行粒度</th><th>跨实例</th><th>原子性背书</th></tr>
+      <tr><td>① 客户端</td><td>SSE 连接</td><td>—</td><td>—</td><td>—</td></tr>
+      <tr><td>② 传输隔离</td><td><code>TripSseWriter</code> 队列 + 背压 + detach</td><td>单连接</td><td>否</td><td>无（刻意不阻塞付费任务）</td></tr>
+      <tr><td>③ 进程内软锁</td><td><code>pending</code> Map + <code>writing</code> Set</td><td>进程内 / thread</td><td>否</td><td>进程内存（无）</td></tr>
+      <tr><td>④ advisory lock</td><td><code>pg_advisory_xact_lock</code></td><td>跨实例 / thread / 整 turn</td><td><b>是</b></td><td>PostgreSQL 咨询锁</td></tr>
+      <tr><td>⑤ owner 认领</td><td><code>INSERT … ON CONFLICT</code> + <code>FOR UPDATE</code></td><td>跨实例 / (account,session,request)</td><td><b>是</b></td><td>唯一约束 + 行锁</td></tr>
+      <tr><td>⑥ 去重</td><td><code>archive.find</code> / <code>journal.read</code></td><td>消息 ID / 请求</td><td><b>是</b></td><td>持久化查询（读后即返回，不重跑）</td></tr>
+    </table></div>
+  </section>
+
+  <!-- ================= 第 1 层 ================= -->
+  <section class="section" id="soft">
+    <div class="section-head"><span class="kicker">第 1 层 · 进程内</span><h2>二、软锁：pending 合并 + writing Set</h2><p>纯进程内存状态，无任何数据库背书。它们是「失效也不出错」的 fast-path 准入，正确性由下一层的 advisory lock 兜底。</p></div>
+
+    <div class="bl"><b>结论：</b><code>writing</code> Set 和 <code>pending</code> Map 都是<strong>软锁</strong>——单进程内原子、跨实例等于不存在。它们存在的目的不是正确性，而是「抢 DB 锁之前先用一次便宜的本地判断快速拒绝」和「控制进程内并发上限」。</div>
+
+    <h3>pending Map：同消息合并，异消息拒绝</h3>
+    <pre class="ts">// trip-conversation.service.ts:302-318
+const running = this.pending.get(thread);
+if (running) {
+  if (JSON.stringify(running.input) !== JSON.stringify(parsed.data))
+    throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
+  if (running.waiters >= 8) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+  running.waiters++;
+  try { return await running.promise; }          // 复用同一条在途 promise
+  finally { running.waiters--; }
+}
+if (this.pending.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+const promise = emit ? this.events.run(emit, operation) : operation();
+this.pending.set(thread, { input: parsed.data, promise, waiters: 0 });</pre>
+    <p>同一 thread 的重复请求：<b>内容相同</b> → 挂到同一个 promise 上等结果（合并，最多 8 个 waiter）；<b>内容不同</b> → 直接 409。这层解决的是「用户双击/重发同一消息」不产生第二次执行。</p>
+
+    <h3>writing Set：进程内互斥 + 全局并发上限</h3>
+    <pre class="ts">// trip-conversation.service.ts:160-167
+private async write&lt;T&gt;(thread: string, run: () =&gt; Promise&lt;T&gt;, wait = false) {
+  if (this.writing.has(thread)) throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
+  if (this.writing.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+  this.writing.add(thread);
+  try { return await this.safely(() =&gt; this.withDbLock(thread, run, wait, 65_000)); }
+  finally { this.writing.delete(thread); }
+}</pre>
+    <p>注意 <code>has</code> 到 <code>add</code> 之间没有 <code>await</code>（<code>trip-conversation.service.ts:161-164</code>），所以单线程事件循环里这段是原子的。它是重置/归档等非消息路径也会用到的统一闸门。</p>
+
+    <div class="callout warn"><strong>关键边界：</strong>软锁可以「失效也不出错」——两个 Node 实例都看到 <code>writing.has(thread) === false</code> 时，两边都会放行。真正的互斥在下一层的 <code>pg_advisory_xact_lock</code> 那里，软锁只是帮你在打 DB 之前就拒绝掉大多数重复请求。</div>
+  </section>
+
+  <!-- ================= 第 2 层 advisory lock ================= -->
+  <section class="section" id="advisory">
+    <div class="section-head"><span class="kicker">第 2 层 · PostgreSQL</span><h2>三、advisory lock：跨实例的正确性边界</h2><p><code>pg_advisory_xact_lock</code> 是 PostgreSQL 的<strong>咨询锁</strong>——它锁一个数字，不锁任何表、行、库对象。这是整套机制里唯一保证「同一 thread 跨实例同一时刻只有一个付费执行」的那道闸。</p></div>
+
+    <div class="bl"><b>结论：</b>咨询锁是共享内存里的一个「key → 持有者」映射，<strong>由所有参与者约定用同一个 key 编码</strong>来协调；事务级（<code>_xact_</code>）的版本随 ROLLBACK/连接断开自动释放，所以崩溃自愈、无孤儿锁。</div>
+
+    <h3>两个正交维度</h3>
+    <div class="table-scroll"><table>
+      <tr><th>维度</th><th>选项</th><th>区别</th></tr>
+      <tr><td rowspan="2">作用域</td><td>session 级 <code>pg_advisory_lock</code></td><td>持有到显式 <code>unlock</code> 或会话断开；忘 unlock 或崩溃会<strong>泄漏</strong></td></tr>
+      <tr><td><b>事务级 <code>pg_advisory_xact_lock</code></b></td><td>持有到 COMMIT/ROLLBACK，<strong>自动释放</strong>，无需 unlock</td></tr>
+      <tr><td rowspan="2">阻塞性</td><td><code>pg_advisory_xact_lock</code></td><td>抢不到就阻塞，受 <code>lock_timeout</code> 约束</td></tr>
+      <tr><td><code>pg_try_advisory_xact_lock</code></td><td>抢不到立即返回 <code>false</code>，不阻塞</td></tr>
+    </table></div>
+    <p>本项目选的是<strong>事务级 + 双模式混用</strong>：消息路径 <code>wait=true</code> 用阻塞版，重置路径 <code>wait=false</code> 用 try 版（<code>trip-conversation.service.ts:142-144</code>）。</p>
+
+    <h3>key 怎么来：hashtextextended</h3>
+    <pre class="sql">SELECT pg_advisory_xact_lock(hashtextextended($1, 0));   -- $1 = thread</pre>
+    <p><code>thread</code> 本身是 <code>sha256('suixinfei-trip-conversation-v1:' + accountId)</code> 的 64 字符 hex 串（<code>trip-conversation.service.ts:130-132</code>），但咨询锁的 bigint 形式要一个 64 位整数，所以再喂一次 <code>hashtextextended</code>（Postgres 内置 64 位扩展 FNV-1a hash）：</p>
+    <div class="kv"><span>确定性</span><code>同一 thread 在任何会话/实例 hash 出同一个 key</code>，所以跨实例能锁到同一把锁。</div>
+    <div class="kv"><span>碰撞无关紧要</span><code>64 位碰撞可忽略；即使撞了，后果只是两个不同 thread 偶发互相阻塞（假争用），不会破坏正确性。</code></div>
+
+    <h3>代码逐行：一个「空」事务独占一个连接</h3>
+    <pre class="ts">// trip-conversation.service.ts:135-151
+const client = await this.pool.connect();                    // ① 独占一个连接
+try {
+  await client.query('BEGIN');                               // ② 显式事务
+  if (wait) await client.query(
+    "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)",
+    [String(waitMs)]);                                       // ③ 覆盖默认 5s 超时
+  const result = await client.query(wait
+    ? 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))'
+    : 'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS locked', [key]);
+  if (!wait &amp;&amp; !result.rows[0].locked) throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
+  return await run();                                        // ④ 业务在持锁状态下执行
+} finally {
+  try { await client.query('ROLLBACK'); } catch {}           // ⑤ 回滚 → 锁释放
+  client.release();
+}</pre>
+
+    <ol class="flow">
+      <li><b>必须独占连接 + 显式 BEGIN</b>——事务级咨询锁绑定在一个事务上，而一个事务只能在一个连接上。复用共享连接会让锁和别人的事务混在一起。</li>
+      <li><b>set_config 覆盖默认 5s</b>——连接池默认 <code>statement_timeout=5000</code>（<code>trip-conversation.service.ts:102</code>），不覆盖的话阻塞版抢锁会被 5s 当场杀掉。这里把 <code>statement_timeout</code> 和 <code>lock_timeout</code> 都提到 <code>waitMs</code>（65s，来自 <code>write(..., 65_000)</code>）。</li>
+      <li><b>锁事务与业务事务是两条连接</b>——<code>client</code> 这个连接<strong>只拿锁、不做任何数据操作</strong>；真正的 <code>graph.invoke</code>/<code>archive.save</code>/<code>journal.append</code> 跑在别的池连接上。这是最反直觉也最关键的一点。</li>
+      <li><b>ROLLBACK 释放</b>——即使 <code>run()</code> 抛异常，finally 里的 ROLLBACK 也释放锁；进程整个挂了，连接断开 → 事务回滚 → 锁释放。这就是「无泄漏、崩溃自愈」的来源。</li>
+    </ol>
+
+    <h3>取锁生效的完整流程</h3>
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 960 900" role="img" aria-label="咨询锁生效时序：请求到达后先取锁，阻塞版等待最多 65 秒、try 版立即返回；未取到分别转 409 或 503，取到则持锁执行付费 turn，最后靠 ROLLBACK 或崩溃回滚自动释放。">
+        <defs>
+          <marker id="c-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker>
+          <marker id="c-arrow-alt" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead alt" d="M0 0 L8 4 L0 8 Z"/></marker>
+        </defs>
+
+        <rect class="box" x="390" y="16" width="220" height="46" rx="23"/>
+        <text x="500" y="44" text-anchor="middle" font-weight="600">请求到达 · thread X</text>
+        <path class="edge" d="M500 62 V94" marker-end="url(#c-arrow)"/>
+
+        <rect class="box" x="320" y="94" width="360" height="58" rx="8"/>
+        <text x="342" y="120" font-weight="600">pool.connect() + BEGIN</text>
+        <text class="minor" x="342" y="140">独占连接 · 空事务（不碰任何数据）</text>
+        <path class="edge" d="M500 152 V184" marker-end="url(#c-arrow)"/>
+
+        <rect class="box" x="340" y="184" width="320" height="58" rx="8"/>
+        <text x="362" y="210" font-weight="600">key = hashtextextended(thread)</text>
+        <text class="minor" x="362" y="230">64 位整数 · 跨实例一致</text>
+        <path class="edge" d="M500 242 V244" marker-end="url(#c-arrow)"/>
+
+        <polygon class="blue-box" points="500,244 588,292 500,340 412,292"/>
+        <text x="500" y="297" text-anchor="middle" font-weight="600">wait ?</text>
+
+        <path class="edge" d="M412 292 H220 V380" marker-end="url(#c-arrow)"/>
+        <text class="small" x="316" y="283" text-anchor="middle">否 · try（不阻塞）</text>
+        <path class="edge" d="M588 292 H780 V380" marker-end="url(#c-arrow)"/>
+        <text class="small" x="684" y="283" text-anchor="middle">是 · 阻塞（≤65s）</text>
+
+        <rect class="blue-box" x="90" y="380" width="260" height="58" rx="8"/>
+        <text x="108" y="406" font-size="13" font-weight="600">pg_try_advisory_xact_lock</text>
+        <text class="minor" x="108" y="426">立即返回布尔 · 不阻塞</text>
+        <path class="edge" d="M220 438 V430" marker-end="url(#c-arrow)"/>
+
+        <rect class="blue-box" x="650" y="380" width="260" height="58" rx="8"/>
+        <text x="668" y="406" font-size="13" font-weight="600">pg_advisory_xact_lock</text>
+        <text class="minor" x="668" y="426">阻塞 · lock_timeout 65s 兜底</text>
+        <path class="edge" d="M780 438 V430" marker-end="url(#c-arrow)"/>
+
+        <polygon class="blue-box" points="220,430 290,470 220,510 150,470"/>
+        <text x="220" y="475" text-anchor="middle" font-weight="600">locked ?</text>
+        <polygon class="blue-box" points="780,430 850,470 780,510 710,470"/>
+        <text x="780" y="475" text-anchor="middle" font-weight="600">抢到 ?</text>
+
+        <path class="edge" d="M150 470 H100 V600" marker-end="url(#c-arrow)"/>
+        <text class="small" x="92" y="545" text-anchor="start">否</text>
+        <path class="edge" d="M850 470 H900 V600" marker-end="url(#c-arrow)"/>
+        <text class="small" x="895" y="545" text-anchor="end">否（超时）</text>
+
+        <rect class="amber-box" x="60" y="600" width="200" height="46" rx="23"/>
+        <text x="160" y="628" text-anchor="middle" font-weight="600">ConflictException · 409</text>
+        <rect class="amber-box" x="740" y="600" width="200" height="46" rx="23"/>
+        <text x="840" y="628" text-anchor="middle" font-weight="600">lock_not_available → 503</text>
+
+        <path class="edge" d="M290 470 H370 V640" marker-end="url(#c-arrow)"/>
+        <text class="small" x="382" y="545" text-anchor="start">是</text>
+        <path class="edge" d="M780 510 V560 H630 V640" marker-end="url(#c-arrow)"/>
+        <text class="small" x="700" y="552" text-anchor="middle">是</text>
+
+        <rect class="teal-box" x="260" y="640" width="480" height="64" rx="8"/>
+        <text x="282" y="666" font-weight="600">run() 持锁执行 · graph.invoke（模型 + 工具循环）</text>
+        <text class="minor" x="282" y="686">业务跑在其它连接上 · 本连接只持锁、不碰数据</text>
+
+        <path class="edge dash" d="M740 672 H770" marker-end="url(#c-arrow-alt)"/>
+        <text class="small" x="748" y="662" text-anchor="start">崩溃自愈</text>
+        <rect class="amber-box" x="770" y="660" width="180" height="76" rx="8"/>
+        <text x="788" y="684" font-size="13" font-weight="600">进程崩溃</text>
+        <text class="minor" x="788" y="704">连接断开 → 事务回滚</text>
+        <text class="minor" x="788" y="722">锁自动释放</text>
+
+        <path class="edge" d="M500 704 V736" marker-end="url(#c-arrow)"/>
+
+        <rect class="box" x="300" y="736" width="400" height="58" rx="8"/>
+        <text x="322" y="760" font-weight="600">finally · ROLLBACK</text>
+        <text class="minor" x="322" y="780">事务回滚 → 锁自动释放 → 归还连接</text>
+        <path class="edge" d="M500 794 V826" marker-end="url(#c-arrow)"/>
+
+        <rect class="teal-box" x="390" y="826" width="220" height="46" rx="23"/>
+        <text x="500" y="854" text-anchor="middle" font-weight="600">释放完成 · 无孤儿锁</text>
+      </svg>
+    </div>
+    <figcaption>咨询锁生效的时序：取锁分阻塞 / try 两条路，未取到分别转 409 / 503；取到则持锁执行付费 turn（业务在其它连接），最后靠 ROLLBACK 或崩溃回滚自动释放。蓝 = PG 咨询锁，琥珀 = 拒绝 / 崩溃旁路，绿 = 持锁期间的付费执行。</figcaption></figure>
+
+    <h3>具体例子：两个实例撞上同一个 thread</h3>
+    <p>账号 <code>liz</code> 的 thread 是 <code>sha256('suixinfei-trip-conversation-v1:liz')</code> 的 64 位 hex；假设 <code>hashtextextended</code> 把它映射成 <code>4821093485739201845</code>。前端 SSE 重连 + 手动重发，跨到了两个 Render 实例 A、B——两边对同一个 key 抢同一把锁：</p>
+
+    <div class="table-scroll"><table>
+      <tr><th>时刻</th><th>实例 A</th><th>实例 B</th></tr>
+      <tr><td>t=0</td><td><code>BEGIN</code>；<code>pg_advisory_xact_lock(4821093485739201845)</code> → <b>抢到</b></td><td><code>BEGIN</code>；同一个 key → <b>阻塞等待</b>（lock_timeout 65s）</td></tr>
+      <tr><td>t=0.2s</td><td><code>run()</code> 开始：调模型、跑工具（在别的连接上）</td><td>仍阻塞：占着一条连接，但没干任何活</td></tr>
+      <tr><td>t=8.0s</td><td>模型 + 工具完成，<code>archive.save</code> 落库</td><td>仍阻塞</td></tr>
+      <tr><td>t=8.5s</td><td><code>finally ROLLBACK</code> → <b>释放 key</b></td><td>立即抢到 → 进入 <code>run()</code> 之前的去重检查</td></tr>
+      <tr><td>t=8.6s</td><td>归还连接</td><td><code>archive.find</code> 命中 saved → 返回旧回复，<b>不再触发模型、不再付费</b></td></tr>
+    </table></div>
+
+    <p>这就是 advisory lock「串行」+ 第 4 层去重「防重付」的合力：<strong>锁让 B 等 A 跑完；等 B 拿到锁时，A 已经把这轮存好了，B 的去重检查命中，直接返回旧回复</strong>——同一 turn 只付一次费。</p>
+
+    <div class="columns">
+      <div class="card"><h3>崩溃自愈</h3><p>若 A 在 t=5s 崩溃：连接断开 → 事务回滚 → key <b>立即释放</b>，B 不用等到 65s、t≈5s 就抢到锁。但 B 不会因此重跑付费——A 已在 journal 认领了 owner（第 3 层），B 要么在 <code>journal.begin</code> 命中 null、要么在 <code>journal.read</code> 命中 prior，都被拒绝。<b>锁自愈了，付费没重跑。</b></p></div>
+      <div class="card"><h3>超时</h3><p>若 A 的 turn 超过 65s（模型极慢）：B 的 <code>lock_timeout</code> 触发 → 抛 <code>lock_not_available</code>（SQLSTATE 55P03）→ 被 <code>safely</code> 包成 503「会话存储暂不可用」。B 失败退出，<b>不无限等、也不和 A 并行跑</b>。</p></div>
+    </div>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 760 220" role="img" aria-label="持锁连接是空事务，只持有 advisory lock；业务在其它池连接上执行，锁连接不碰任何数据。">
+        <defs><marker id="b-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+        <rect class="blue-box" x="20" y="20" width="330" height="120" rx="8"/>
+        <text x="42" y="46" font-weight="600">持锁连接（空事务）</text>
+        <text class="minor" x="42" y="70">BEGIN</text>
+        <text class="minor" x="42" y="90">pg_advisory_xact_lock(hash(thread))</text>
+        <text class="minor" x="42" y="114">—— 事务里没有任何 DML，只持有一个数字</text>
+        <text class="small" x="42" y="132">ROLLBACK → 锁自动释放</text>
+
+        <rect class="box" x="410" y="20" width="330" height="120" rx="8"/>
+        <text x="432" y="46" font-weight="600">工作连接（其它池连接）</text>
+        <text class="minor" x="432" y="70">graph.invoke（模型 + 工具循环）</text>
+        <text class="minor" x="432" y="90">archive.save / journal.append</text>
+        <text class="minor" x="432" y="114">—— 不持有、也不需要持有这把锁</text>
+        <path class="edge dash" d="M350 80 H410" marker-end="url(#b-arrow)"/>
+        <text class="small" x="318" y="70" text-anchor="end">同时进行</text>
+      </svg>
+    </div>
+    <figcaption>咨询锁只是共享内存里的一个数字，不要求「拿锁」和「干活」用同一个连接。这让你能安全地长时间持锁（一个模型 turn 秒到分钟级），却零 MVCC 代价。</figcaption></figure>
+
+    <h3>为什么选咨询锁，而不是行锁/表锁</h3>
+    <div class="columns">
+      <div class="card"><h3>咨询锁（本项目）</h3>
+        <ul><li>锁共享内存里的数字，<b>不碰任何行</b></li><li>持锁整个 turn 也不产生死元组/事务 ID/bloat</li><li>不影响其他读/写同一行数据的请求，不挡 vacuum</li></ul>
+      </div>
+      <div class="card"><h3>行锁 FOR UPDATE（不选它做 turn 锁）</h3>
+        <ul><li>锁的是真实行，<b>模型调用持锁几十秒</b>会阻塞所有要读写那行的人</li><li>长事务产生 MVCC 版本与 bloat</li><li>第 4 层 <code>journal.append</code> 里的 FOR UPDATE 是<strong>短事务</strong>（只包住一次追加），所以能用行锁</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 第 3 层 owner 认领 ================= -->
+  <section class="section" id="claim">
+    <div class="section-head"><span class="kicker">第 3 层 · PostgreSQL</span><h2>四、owner 认领：claim-once 的正确性边界</h2><p>advisory lock 解决「同一时刻只有一个执行」，owner 认领解决「<strong>同一请求只认领一次</strong>」。它是崩溃安全的：进程死了 owner 也不会被接管，因此一次付费尝试不会因为重试变成第二次付费。</p></div>
+
+    <div class="bl"><b>结论：</b><code>owner</code> UUID 是应用层的逻辑概念，但「谁赢」不是应用代码说了算——是 <code>INSERT … ON CONFLICT DO NOTHING RETURNING owner</code> 靠主键 <code>(account, session, request)</code> 的唯一约束在数据库里<strong>原子裁决</strong>；「只有 owner 能追加」则在 <code>SELECT … FOR UPDATE</code> 行锁事务里校验。所以它是硬锁，不是逻辑锁。</div>
+
+    <h3>表结构：主键即认领 key</h3>
+    <pre class="sql">-- trip-stream-journal.ts:20-24
+CREATE TABLE trip_chat.stream_requests (
+  account TEXT NOT NULL, session TEXT NOT NULL, request TEXT NOT NULL, owner TEXT NOT NULL,
+  events JSONB NOT NULL DEFAULT '[]'::jsonb, bytes INTEGER NOT NULL DEFAULT 0,
+  terminal BOOLEAN NOT NULL DEFAULT FALSE, expires BIGINT NOT NULL,
+  PRIMARY KEY (account, session, request));</pre>
+
+    <h3>begin()：原子认领</h3>
+    <pre class="sql">-- trip-stream-journal.ts:43-45
+INSERT INTO trip_chat.stream_requests (account, session, request, owner, expires)
+VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING owner;</pre>
+    <p>第一个进程 insert 成功、拿到自己生成的 <code>owner</code> UUID；第二个进程 <code>rowCount=0</code>、返回 <code>null</code> → 上层抛 <code>ConflictException('回复已接受，请恢复已有回复')</code>（<code>trip-conversation.service.ts:369-370</code>）。认领被主键唯一约束一次性、原子地决定。</p>
+
+    <h3>append()：行锁 + owner 校验，按序追加</h3>
+    <pre class="sql">-- trip-stream-journal.ts:60-76（关键片段）
+BEGIN;
+SELECT owner, terminal, jsonb_array_length(events) AS count, bytes, expires
+  FROM trip_chat.stream_requests
+  WHERE account=$1 AND session=$2 AND request=$3 FOR UPDATE;      -- 行锁
+-- 校验 record.owner === owner && !record.terminal && 未过期
+UPDATE trip_chat.stream_requests
+  SET events = events || $4::jsonb, bytes = bytes + $5, terminal = $6
+  WHERE account=$1 AND session=$2 AND request=$3;
+COMMIT;</pre>
+    <p>三个要点：</p>
+    <div class="kv"><span>FOR UPDATE</span><code>行锁保证「读 owner → 校验 → 追加」在事务里原子，不会被并发 append 交错。</code></div>
+    <div class="kv"><span>owner 校验</span><code>record.owner !== owner 直接返回 null</code>——只有认领者能写，其他进程/被接管者一律无效。</div>
+    <div class="kv"><span>无 lease takeover</span><code>进程死了，owner 也不会被新进程接管</code>（<code>trip-stream-journal.ts:11-12</code> 注释），这是 claim-once 的根基。</div>
+
+    <div class="callout"><strong>为什么 owner 是 UUID 而不是进程名：</strong>跨实例唯一、不可伪造、重连时可校验。认领后 <code>append</code> 里的 <code>owner === owner</code> 校验，本质是一把「租约」——但它是<strong>数据库原子背书、不可续期、不可抢占</strong>的租约，和纯内存的「我记了个 flag」完全不同。</div>
+  </section>
+
+  <!-- ================= 第 4 层 去重 ================= -->
+  <section class="section" id="dedup">
+    <div class="section-head"><span class="kicker">第 4 层 · 计费前</span><h2>五、去重先于计费</h2><p>锁保证了「只跑一个」，去重保证「跑过的就不再付第二次费」。这两道查询发生在调用模型之前，是「消息去重先于额度消耗」这条规则（route-domain）的具体落点。</p></div>
+
+    <div class="bl"><b>结论：</b>两道读查询——<code>archive.find</code>（消息 ID 级）和 <code>journal.read</code>（请求级）——在 <code>reserve()</code> 预留预算之前执行，命中即返回旧回复或拒绝重发，<strong>不触发模型调用</strong>。</div>
+
+    <pre class="ts">// trip-conversation.service.ts:329-359（关键片段）
+const saved = snapshot.traceSession
+  ? await context.archive.find(thread, snapshot.traceSession, input.id) : undefined;
+if (saved) {
+  if (saved.message.text !== input.text) throw new ConflictException('消息标识已使用');
+  // ... 直接返回 saved.reply，不碰模型
+  return { turn: saved, sessionId: snapshot.traceSession! };
+}
+// 一个已付费但没走完的流，不能因「换传输方式」变成第二次模型尝试
+const prior = await context.journal.read(thread, input.id, sessionId, 0);
+if (prior) throw new ConflictException('回复处理未完成，请查看会话历史；不要重复发送问题');</pre>
+
+    <div class="columns">
+      <div class="card"><h3>archive.find：消息去重</h3><p>同一 <code>messageId</code> 已保存过回复 → 直接返回旧回复。<b>这是「额度消耗之前」的最后一道闸</b>，和 advisory lock 一起构成「一次 turn 只付一次费」。</p></div>
+      <div class="card"><h3>journal.read：防传输切换重跑</h3><p>已付费、已产生 journal 事件但未走到 <code>result</code> 的请求 → 拒绝重发。防止「SSE 断了改走 JSON」或重连时把半截 turn 再跑一遍。</p></div>
+    </div>
+  </section>
+
+  <!-- ================= 第 5 层 传输隔离 ================= -->
+  <section class="section" id="transport">
+    <div class="section-head"><span class="kicker">第 5 层 · 传输</span><h2>六、传输隔离：TripSseWriter</h2><p>这是「串行」之外的另一半——明确地<strong>不串行、不阻塞</strong>。SSE writer 有自己的队列和背压，慢/断线客户端只影响它自己，绝不反噬付费任务。</p></div>
+
+    <div class="bl"><b>结论：</b>传输层是「可丢弃视图」——每个连接独立背压、独立 detach；断开后服务器继续把 turn 跑完落库，之后靠 <code>after</code> 游标从 journal 恢复。</div>
+
+    <pre class="ts">// trip-stream.ts:33-97（关键片段）
+export class TripSseWriter {
+  private queue: string[] = []; private bytes = 0;
+  private blocked = false; private closed = false; private ending = false;
+
+  constructor(private readonly response: Response, private readonly maxBytes = 256 * 1024, private readonly drainTimeoutMs = 5000) {
+    response.on('close', this.onClose);   // 客户端断开
+    response.on('error', this.onClose);
+    response.on('drain', this.onDrain);   // 内核缓冲排空
+    this.deadline = setTimeout(() => this.detach(true), 60_000); // 兜底 60s
+  }
+  readonly emit = (event) => {
+    if (this.closed || this.ending) return;
+    const frame = `data: ${JSON.stringify(event)}\n\n`;
+    if (Buffer.byteLength(frame) + this.bytes > this.maxBytes) { this.detach(true); return; }
+    this.queue.push(frame); this.bytes += Buffer.byteLength(frame); this.flush();
+  };
+  private flush() {
+    if (this.closed || this.blocked) return;
+    while (this.queue.length) {
+      const frame = this.queue.shift()!;
+      this.bytes -= Buffer.byteLength(frame);
+      if (!this.response.write(frame)) {        // 内核缓冲满 → 阻塞
+        this.blocked = true;
+        this.drainTimer = setTimeout(() => this.detach(true), this.drainTimeoutMs);
+        return;
+      }
+    }
+    if (this.ending) { this.response.end(); this.detach(); }
+  }
+}</pre>
+
+    <div class="kv"><span>背压</span><code>response.write 返回 false（内核缓冲满）→ blocked，5s 不 drain 就 detach</code>，慢客户端不会让内存无限堆积。</div>
+    <div class="kv"><span>隔离</span><code>close/error/60s 兜底/maxBytes 超限 → detach</code>，断开只影响本连接，不取消服务器上的付费任务。</div>
+    <div class="kv"><span>事件流串行</span><code>journal 写入顺序由 performMessage 里的 promise 链保证</code>（见下），writer 只负责把这串有序事件推到网络。</div>
+
+    <div class="callout warn"><strong>注意：</strong>事件写入 journal 的「串行」其实发生在 <code>performMessage</code> 的 observe 里——<code>queue = queue.then(() =&gt; journal.append(...))</code> 的 promise 链（<code>trip-conversation.service.ts:381-386</code>），并带 <code>pendingWrites ≥ 64 || pendingBytes &gt; 256KB</code> 的背压上限。writer 这层只负责传输，不负责持久化顺序。</div>
+  </section>
+
+  <!-- ================= journal 物理存储 ================= -->
+  <section class="section" id="journal">
+    <div class="section-head"><span class="kicker">数据模型</span><h2>七、journal：一条消息一个事件数组</h2><p>journal 就是 <code>trip_chat.stream_requests</code> 表——<strong>一行 = 用户发的一条消息</strong>（一次 turn / request），存这条消息从 <code>start</code> 到 <code>result</code> 的流式事件日志。它是为断线重连回放而生的一次性日志，不是对话历史。</p></div>
+
+    <div class="bl"><b>结论：</b>单表、单字段（<code>events JSONB</code> 数组）、不断增量追加——<strong>不是关联多表</strong>。每来一个事件，就用 <code>jsonb || jsonb</code> 把单元素数组拼进现有数组；回放时按 <code>id</code> 游标切出「没见过的那部分」。</div>
+
+    <h3>一张表存什么</h3>
+    <pre class="sql">CREATE TABLE trip_chat.stream_requests (
+  account TEXT NOT NULL, session TEXT NOT NULL, request TEXT NOT NULL, owner TEXT NOT NULL,
+  events JSONB NOT NULL DEFAULT '[]'::jsonb, bytes INTEGER NOT NULL DEFAULT 0,
+  terminal BOOLEAN NOT NULL DEFAULT FALSE, expires BIGINT NOT NULL,
+  PRIMARY KEY (account, session, request));   -- request = 消息 ID</pre>
+    <p class="lead">主键要带 <code>account + session</code>，不能只用消息 ID——消息 ID 只在「一个会话内」唯一、跨会话可能重复（<code>trip-conversation.service.ts:398</code> 注释）。</p>
+
+    <div class="table-scroll"><table>
+      <tr><th>事件</th><th>内容</th><th>产生时机</th></tr>
+      <tr><td><code>start</code></td><td>sessionId</td><td>认领 journal 时</td></tr>
+      <tr><td><code>progress</code></td><td>stage: searching / answering</td><td>阶段切换时</td></tr>
+      <tr><td><code>tool</code></td><td>工具名 + running/completed/failed + 摘要</td><td>工具状态变化时</td></tr>
+      <tr><td><code>text-delta</code></td><td>一段文本分片</td><td>最终轮结束后重放（见下）</td></tr>
+      <tr><td><code>result</code></td><td>最终回复 + sessionId（terminal）</td><td>turn 结束</td></tr>
+      <tr><td><code>error</code></td><td>错误信息（terminal）</td><td>失败</td></tr>
+    </table></div>
+
+    <h3>增量写入：一次 append = 一次数组拼接</h3>
+    <pre class="sql">-- trip-stream-journal.ts:70-74
+UPDATE trip_chat.stream_requests
+SET events = events || $4::jsonb,      -- $4 = '[{"id":2,...}]' 单元素数组
+    bytes  = bytes + $5, terminal = $6
+WHERE account=$1 AND session=$2 AND request=$3;</pre>
+    <p><code>jsonb || jsonb</code> 对两个数组就是数组拼接，所以 <code>events</code> 从 <code>[]</code> 起逐条长出来：</p>
+    <pre class="ts">[]
+→ [{"id":1,"requestId":"m_01","event":{"type":"start","sessionId":"…"}}]
+→ [{"id":1,…},{"id":2,"requestId":"m_01","event":{"type":"progress","stage":"searching"}}]
+→ [{"id":1,…},{"id":2,…},{"id":3,"requestId":"m_01","event":{"type":"tool","name":"search_round_trips","status":"running",…}}]
+→ … 一直加到 result / error（terminal=true）</pre>
+
+    <h3>为什么是单字段数组，而不是「事件子表」</h3>
+    <div class="table-scroll"><table>
+      <tr><th></th><th>现状：单行 JSONB 数组</th><th>备选：stream_events(request_id, seq, event) 子表</th></tr>
+      <tr><td>写入</td><td>每次 UPDATE 重写整行（整个数组）</td><td>每次 INSERT 一行，纯追加</td></tr>
+      <tr><td>总写放大</td><td>O(N²) 字节（数组越长越重）</td><td>O(N) 字节</td></tr>
+      <tr><td>回放读</td><td>一行 FOR UPDATE + jsonb_path_query_array 过滤 id &gt; after</td><td>范围扫描子表</td></tr>
+      <tr><td>认领语义</td><td><b>一行 = 一个 owner 认领</b>，天然原子</td><td>主表 + 子表跨表维持 owner</td></tr>
+    </table></div>
+    <p>选单行是因为 journal 是<strong>有界且临时</strong>的：7 天过期、上限 2000 事件 / 2MB，一次 turn 实际就几十到几百个事件、几十 KB，O(N²) 的数组重写完全可接受；而「一行 = 一次认领」让 claim-once 简单到一行 <code>INSERT … ON CONFLICT</code> 就原子裁决。</p>
+    <p>O(N²) 放大靠三道闸兜住：内存背压（<code>pendingWrites ≥ 64 || pendingBytes &gt; 256KB</code>，<code>trip-conversation.service.ts:379</code>）、journal 上限（2000 事件 / 2MB，<code>trip-stream-journal.ts:57-58,71</code>）、模型侧 delta 上限（<code>20KB / 4096 片</code>，<code>trip-agent.service.ts:481</code>）。逼近上限就抛 <code>STREAM_UNAVAILABLE</code>，不让字段无限膨胀。</p>
+
+    <div class="callout warn"><strong>哪些事件「实时」落库、哪些不是：</strong><code>progress</code> / <code>tool</code> 状态一变就 append（边处理边写）；<code>text-delta</code> 不是逐 token 实时——模型的原始 token 流先缓存在内存 <code>roundDeltas</code>，等最终轮跑完、文本校验通过后才重放成一串 <code>text-delta</code>（<code>trip-agent.service.ts:208-227</code>），且只暴露最终轮的文本、不暴露规划文本或工具参数。</div>
+  </section>
+
+  <!-- ================= 跨实例协同 ================= -->
+  <section class="section" id="cross">
+    <div class="section-head"><span class="kicker">跨实例</span><h2>八、另一台机器如何拿到会话信息</h2><p>会话 A 正在 a1 机器处理，另一台设备连到 b1 机器——b1 怎么返回 A 的信息？</p></div>
+
+    <div class="bl"><b>结论：</b>b1 不会「问」a1，两台机器之间<strong>没有点对点通信</strong>。它们共享同一个 PostgreSQL：advisory lock 的 key 在 PG 共享内存里，journal / archive / checkpoint 在 PG 表里。所以「a1 正在处理」对 b1 可见，媒介是数据库，不是网络。</div>
+
+    <h3>两条路径：重发 vs 回放</h3>
+    <div class="table-scroll"><table>
+      <tr><th></th><th>重发同一条消息</th><th>重连回放</th></tr>
+      <tr><td>入口</td><td><code>POST conversation/stream</code></td><td><code>GET requests/:id/stream</code></td></tr>
+      <tr><td>b1 的动作</td><td>advisory lock <b>阻塞等</b> a1 → 抢锁 → 去重命中 → 返回持久化回复</td><td>直接 SELECT 共享 journal，<b>每秒轮询</b>直到 terminal</td></tr>
+      <tr><td>加不加锁</td><td>加（串行）</td><td>不加（纯读）</td></tr>
+      <tr><td>调不调模型</td><td>不调（去重命中）</td><td>不调</td></tr>
+      <tr><td>返回的信息</td><td>a1 已 archive.save 的最终回复</td><td>a1 正在 append 的实时事件流</td></tr>
+    </table></div>
+
+    <h3>「推」和「拉」：两台机器都读同一份 journal</h3>
+    <div class="table-scroll"><table>
+      <tr><th></th><th>a1（正在处理的机器）</th><th>b1（另一个设备）</th></tr>
+      <tr><td>数据源</td><td>同一个 stream_requests 表</td><td>同一个 stream_requests 表</td></tr>
+      <tr><td>拿片段的方式</td><td>写一条 → 落库 → <b>推</b>给本地 SSE 连接</td><td>每秒轮询 → after 游标只取 id &gt; after → <b>拉</b></td></tr>
+      <tr><td>延迟</td><td>≈0（写库后立即推）</td><td>≤1s（轮询间隔）</td></tr>
+      <tr><td>读到哪里停</td><td>—</td><td>读到 terminal（result/error）为止</td></tr>
+    </table></div>
+    <p>关键点：<strong>a1 也是先写共享 journal、再推本地连接</strong>（<code>journal.append → envelope → writer.emit</code>，<code>trip-conversation.service.ts:381-385</code>），a1 内存里的只是本地传输缓冲，不是另一套数据。所以 b1 也能看到片段——a1 的 tool 事件 <code>running</code> 一落库，b1 下一轮轮询就拿到。</p>
+
+    <div class="callout warn"><strong>「片段 vs 全部」的分界不在机器，在事件类型：</strong><code>tool</code> / <code>progress</code> 实时写，a1 即时推、b1 秒级拉到片段；<code>text-delta</code> 整轮结束才写，这一延迟对 a1 和 b1 完全一样——a1 自己的客户端也不是逐字看到文本的。差异是「推 vs 拉」（≤1s），不是「片段 vs 全部」。</div>
+
+    <h3>三个容易混的存储</h3>
+    <div class="table-scroll"><table>
+      <tr><th>存储</th><th>表</th><th>单元</th><th>用途</th></tr>
+      <tr><td><b>journal</b></td><td><code>stream_requests</code></td><td>一条消息</td><td>SSE 回放日志，7 天临时</td></tr>
+      <tr><td><b>archive</b></td><td>TripConversationHistory</td><td>一个会话</td><td>长期对话历史（message/reply 对）</td></tr>
+      <tr><td><b>checkpoint</b></td><td>PostgresSaver 的 trip_chat.checkpoints</td><td>一个 thread</td><td>LangGraph 运行状态（turns/summary）</td></tr>
+    </table></div>
+    <p>「对话的实际内容」落在 archive + checkpoint；journal 只是那次处理「过程的样子」，供断线续看，用完过期。</p>
+  </section>
+
+  <!-- ================= 逻辑锁 vs 硬锁 ================= -->
+  <section class="section" id="taxonomy">
+    <div class="section-head"><span class="kicker">分类轴</span><h2>九、逻辑锁 vs 硬锁：看原子性由谁保证</h2><p>「锁的是业务对象还是存储对象」不是关键，关键是<strong>排他性由谁来原子保证</strong>。advisory lock（第 2 层）锁的也是一个 hash 出来的整数，并非表的行——它同样在锁逻辑对象，只是把原子性外包给了 PostgreSQL。</p></div>
+
+    <div class="bl"><b>结论：</b>真正「纯逻辑、无原子背书」的只有第 1 层的软锁。第 2、3 层都是「业务语义长得像逻辑锁，但排他性由数据库原子操作保证」的<strong>硬锁</strong>。</div>
+
+    <div class="table-scroll"><table>
+      <tr><th>锁</th><th>原子性背书</th><th>跨实例</th><th>失效后果</th><th>角色</th></tr>
+      <tr><td>③ <code>writing</code> Set / <code>pending</code> Map</td><td>进程内存（无）</td><td>否</td><td>无（fast-path，④ 兜底）</td><td>软锁</td></tr>
+      <tr><td>④ advisory lock</td><td>PostgreSQL 咨询锁</td><td><b>是</b></td><td>无</td><td>正确性边界（turn 互斥）</td></tr>
+      <tr><td>⑤ owner 认领</td><td>唯一约束 + <code>FOR UPDATE</code> 行锁</td><td><b>是</b></td><td>无</td><td>claim-once 边界（请求幂等）</td></tr>
+    </table></div>
+
+    <p class="lead">三者分工一句话：<b>① 软锁为了快和省</b>（抢 DB 锁之前先本地拒绝、限进程内并发），<b>④ advisory lock 为了跨实例 turn 互斥</b>（正确性边界），<b>⑤ owner 认领为了崩溃后也不重跑第二次付费</b>（claim-once 边界）。把 ⑤ 也当成「逻辑锁」会低估它——它是唯一在进程崩溃后仍能保证幂等的那道闸。</p>
+
+    <div class="callout"><strong>一句话总结：</strong>SSE 的串行 = 付费 turn 靠「软锁（本地加速）+ advisory lock（跨实例互斥）」只跑一次，事件流靠「owner 认领 + promise 队列」只认领一次、按序落库，传输层靠「TripSseWriter 背压 + detach」被隔离成可丢弃视图——<strong>慢客户端永远无法阻塞、也无法重复计费</strong>。</div>
+  </section>
+
+  <div class="footer">
+    <span>行程助手 · SSE 串行的锁机制 · 源码核对 2026-12-23</span>
+    <span>覆盖：trip-conversation.service.ts · trip-stream-journal.ts · trip-stream.ts · ai-trip.controller.ts</span>
+  </div>
+</main>
+
+<script>
+(function () {
+  var root = document.documentElement, btn = document.getElementById('theme-toggle');
+  var saved = null; try { saved = localStorage.getItem('theme'); } catch (e) {}
+  if (saved) root.setAttribute('data-theme', saved);
+  btn.addEventListener('click', function () {
+    var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    root.setAttribute('data-theme', next);
+    try { localStorage.setItem('theme', next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>

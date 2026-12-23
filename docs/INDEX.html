@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>随心飞 · 技术方案说明</title>
+<style>
+/* 第一部分：围绕当前项目说清 checkpoint 存什么 / 怎么存 / 怎么恢复；第二部分：独立对照业内最佳差异。金字塔原理：每节先给结论，再给证据；以图表说话：字段映射、恢复流程均配图。 */
+:root {
+  --bg:#f0f2f5; --paper:#ffffff; --ink:#172b45; --muted:#53667e; --line:#ccd7e4;
+  --blue:#1668dc; --blue-soft:#edf4ff; --teal:#137665; --teal-soft:#ecf8f4;
+  --amber:#8a570b; --amber-soft:#fff5df; --rose:#b3402e; --rose-soft:#fdecec;
+  --display:"Avenir Next","PingFang SC",sans-serif;
+  --body:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;
+  --mono:"SFMono-Regular",Consolas,monospace; color-scheme:light;
+}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;--rose:#ff9c8a;--rose-soft:#4a2424;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;--rose:#ff9c8a;--rose-soft:#4a2424;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 var(--body)}
+a{color:var(--blue);text-decoration-thickness:1px;text-underline-offset:4px}button,a,summary{touch-action:manipulation}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+.wrap{max-width:1160px;margin-inline:auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 54px}
+h1,h2,h3,p,figure,ul,ol{margin:0}h1,h2,h3{font-family:var(--display);line-height:1.3;text-wrap:balance}h1{font-size:clamp(30px,4.4vw,52px);font-weight:700;letter-spacing:-.035em}h2{font-size:clamp(22px,3vw,30px);letter-spacing:-.02em}h3{font-size:18px}p{max-width:74ch}code,pre{font-family:var(--mono)}code{font-size:.9em;overflow-wrap:anywhere}section{scroll-margin-top:24px}
+.mast{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:32px;font-size:13px;color:var(--muted)}.mast strong{color:var(--ink);font-size:15px}.theme{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:6px;padding:6px 12px;cursor:pointer}.status{display:inline-flex;align-items:center;gap:7px}.status::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--teal)}
+.hero{margin-bottom:8px}.hero h1{margin-bottom:18px}.hero p{color:var(--muted);font-size:18px}.hero strong{color:var(--ink)}.thesis{font-size:13px;color:var(--blue);margin-bottom:12px}
+.nav{display:flex;flex-wrap:wrap;gap:10px 24px;border-block:1px solid var(--line);padding-block:17px;margin-block:30px 36px;font-size:14px}.nav a{text-decoration:none}
+.part{border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:30px 0 10px;font-size:13px;color:var(--muted);display:flex;gap:10px;align-items:baseline}.part b{font-family:var(--display);font-size:17px;color:var(--blue);white-space:nowrap}
+.section{background:var(--paper);padding:32px;border-radius:10px;margin-block:22px}.section-head{margin-bottom:18px}.section-head p{color:var(--muted);margin-top:8px}.kicker{color:var(--muted);font-size:13px}.pill{display:inline-block;border:1px solid var(--line);padding:1px 8px;border-radius:4px;font-size:12px;color:var(--muted);white-space:nowrap}
+.lead{font-size:15px;color:var(--muted);margin:6px 0 22px}
+/* 金字塔：每节结论先行 */
+.bl{font-size:14.5px;font-weight:600;color:var(--ink);border-left:3px solid var(--blue);background:var(--blue-soft);padding:10px 14px;border-radius:0 6px 6px 0;margin:0 0 18px}.bl b{color:var(--blue)}
+/* 对话 trace */
+.trace{border:1px solid var(--line);border-radius:8px;overflow:hidden}.trace-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 18px;background:var(--bg);border-bottom:1px solid var(--line)}.trace-head b{font-size:14px}.msg{border-bottom:1px solid var(--line);padding:14px 18px}.msg:last-child{border:0}.msg .who{font-size:12px;color:var(--muted);margin-bottom:6px;display:flex;gap:8px;align-items:center}.msg .who b{color:var(--ink)}.user-msg{background:var(--blue-soft)}.assistant-msg{background:var(--paper)}.bubble{font-size:14.5px}.bubble.tool{font-family:var(--mono);font-size:13px;color:var(--teal)}
+.toolcall{border-left:3px solid var(--teal);margin:10px 0 0;padding:2px 0 2px 14px}.toolcall .sig{font-family:var(--mono);font-size:13px}.toolcall .res{font-size:13px;color:var(--muted);margin-top:4px}.toolcall .res b{color:var(--teal)}.toolcall.fail{border-color:var(--rose)}.toolcall.fail .res b{color:var(--rose)}
+.tag{display:inline-block;font-size:11px;padding:0 7px;border-radius:4px;border:1px solid var(--line);color:var(--muted);margin-left:6px}.tag.tool{color:var(--teal);border-color:var(--teal);background:var(--teal-soft)}.tag.model{color:var(--blue);border-color:var(--blue);background:var(--blue-soft)}.tag.ckpt{color:var(--amber);border-color:var(--amber);background:var(--amber-soft)}
+/* 表格与字段 */
+.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px;min-width:640px;margin-top:14px}th{text-align:left;font-size:12px;color:var(--muted);font-weight:600}td,th{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}td:first-child,th:first-child{padding-left:0}td:last-child,th:last-child{padding-right:0}td code{font-size:12.5px}td small{display:block;color:var(--muted);font-size:12px}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:20px}.columns>*{min-width:0}.columns h3{margin-bottom:10px}
+.card{background:var(--bg);padding:18px;border-radius:6px;margin-top:14px}.card h3{font-size:16px;margin-bottom:8px}.card p,.card li{font-size:14px;color:var(--muted)}.card b{color:var(--ink)}
+pre.sql,pre.json{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:14px 16px;font-size:12.5px;line-height:1.65;overflow-x:auto;margin-top:12px}pre.sql{color:var(--teal)}pre.json{color:var(--blue)}
+.kv{display:grid;grid-template-columns:180px 1fr;gap:10px;font-size:13px;padding:8px 0;border-top:1px solid var(--line)}.kv span{color:var(--muted)}.kv code{color:var(--teal);font-size:12.5px}
+.callout{padding:16px 18px;background:var(--blue-soft);border-radius:6px;margin-top:18px;font-size:14px}.callout.warn{background:var(--amber-soft)}.callout strong{color:var(--blue)}.callout.warn strong{color:var(--amber)}
+.flow{list-style:none;padding:0;margin:16px 0 0;counter-reset:step}.flow li{position:relative;padding:0 0 16px 34px;font-size:14px;color:var(--muted)}.flow li::before{counter-increment:step;content:counter(step);position:absolute;left:0;top:0;width:22px;height:22px;border-radius:50%;background:var(--blue-soft);color:var(--blue);font:600 13px/22px var(--mono);text-align:center}.flow li::after{content:"";position:absolute;left:10px;top:24px;bottom:2px;border-left:1px dashed var(--line)}.flow li:last-child::after{display:none}.flow b{color:var(--ink)}
+.footer{margin-top:30px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+details{border-top:1px solid var(--line);padding-top:16px;margin-top:22px}summary{cursor:pointer;font-size:14px;font-weight:600}details p{font-size:13.5px;margin-top:12px;color:var(--muted)}
+.fig-scroll{overflow-x:auto;overscroll-behavior-x:contain;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+svg.diagram{display:block;width:100%;min-width:780px;height:auto}
+svg text{fill:var(--ink);font-family:var(--body);font-size:14px}
+svg .minor{font-size:12px;fill:var(--muted)}
+svg .small{font-size:11.5px;fill:var(--muted)}
+svg .label{font-size:12px;fill:var(--blue)}
+svg .box{fill:var(--paper);stroke:var(--line);stroke-width:1.5}
+svg .blue-box{fill:var(--blue-soft);stroke:var(--blue);stroke-width:1.5}
+svg .teal-box{fill:var(--teal-soft);stroke:var(--teal);stroke-width:1.5}
+svg .amber-box{fill:var(--amber-soft);stroke:var(--amber);stroke-width:1.5}
+svg .edge{fill:none;stroke:var(--blue);stroke-width:1.6}
+svg .edge.alt{stroke:var(--amber)}
+svg .edge.dash{stroke-dasharray:4 3;stroke:var(--teal)}
+svg .arrowhead{fill:var(--blue)}
+svg .arrowhead.alt{fill:var(--amber)}
+svg .arrowhead.dash{fill:var(--teal)}
+figcaption{font-size:13px;color:var(--muted);margin-top:12px}
+@media(max-width:720px){.wrap{padding-block:20px 36px}.section{padding:22px 18px}.columns{grid-template-columns:1fr;gap:20px}.kv{grid-template-columns:1fr;gap:3px}.mast{margin-bottom:22px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="mast"><strong>随心飞 · 技术方案说明</strong><span class="status">文档索引 · 2026-12-23 复核</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
+
+  <header class="hero">
+    <div class="thesis">先跑起来 → 看全貌 → 深入助手 → 上生产 → 专题</div>
+    <h1>技术方案说明<br>文档索引与学习路径</h1>
+    <p>本页是项目的<strong>文档总入口</strong>：只收录当前有效、对理解和运行项目有价值的文档——四篇核心 HTML 图文 + 五篇开发与运维 Markdown，并在「项目地图」里补充了存储域、代码模块与关键标识的速查。早期过程文档已复核并排除，避免与现架构混淆。</p>
+  </header>
+
+  <div class="callout"><strong>仓库级入口：</strong><a href="../README.md">README.md</a>（总览与命令） · <a href="../CLAUDE.md">CLAUDE.md</a>（按任务加载技能的路由） · <a href="../.claude/skills/">.claude/skills/</a>（开发 / 测试 / 运维的权威流程）。与源码冲突时以源码与技能流程为准。</div>
+
+  <nav class="nav" aria-label="章节导航"><a href="#reading">阅读路径</a><a href="#core">核心图文</a><a href="#ops">开发与运维</a><a href="#map">项目地图</a><a href="#tasks">按任务找入口</a><a href="#review">复核说明</a></nav>
+
+  <!-- ================= 阅读路径 ================= -->
+  <section class="section" id="reading">
+    <div class="section-head"><span class="kicker">一 · 阅读路径</span><h2>按顺序看，五步建立完整认知</h2><p>刚接手项目或换电脑：从第 ① 步开始；只改某个模块：可直接跳到对应「按任务找入口」。</p></div>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 220" role="img" aria-label="推荐阅读顺序：跑起来（QUICK_START）→ 看全貌（数据结构 + 全链路）→ 深入助手（Checkpoint 图文）→ 上生产（DEPLOYMENT）→ 专题（数据刷新 / 爬虫 / 统计）。">
+        <defs><marker id="idx-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+        <text class="minor" x="20" y="24">建议顺序：从「能跑起来」到「理解整体」，再到「核心模块」与「运行边界」。</text>
+
+        <rect class="blue-box" x="16" y="50" width="180" height="150" rx="8"/>
+        <text x="30" y="78" font-weight="600">① 跑起来</text>
+        <text class="small" x="30" y="104">QUICK_START.md</text>
+        <text class="minor" x="30" y="130">安装 · 自检 · 启动</text>
+        <text class="minor" x="30" y="150">隔离回归与门禁</text>
+        <text class="small" x="30" y="182">Markdown</text>
+
+        <rect class="teal-box" x="214" y="50" width="180" height="150" rx="8"/>
+        <text x="228" y="78" font-weight="600">② 看全貌</text>
+        <text class="small" x="228" y="104">数据结构 + 全链路</text>
+        <text class="minor" x="228" y="130">4 个数据域</text>
+        <text class="minor" x="228" y="150">端到端流程</text>
+        <text class="small" x="228" y="182">2 篇 HTML</text>
+
+        <rect class="teal-box" x="412" y="50" width="180" height="150" rx="8"/>
+        <text x="426" y="78" font-weight="600">③ 深入助手</text>
+        <text class="small" x="426" y="104">Checkpoint 图文</text>
+        <text class="minor" x="426" y="130">state · 三张表</text>
+        <text class="minor" x="426" y="150">续跑与恢复</text>
+        <text class="small" x="426" y="182">HTML</text>
+
+        <rect class="amber-box" x="610" y="50" width="180" height="150" rx="8"/>
+        <text x="624" y="78" font-weight="600">④ 上生产</text>
+        <text class="small" x="624" y="104">DEPLOYMENT.md</text>
+        <text class="minor" x="624" y="130">发布 · 授权</text>
+        <text class="minor" x="624" y="150">保留与清理</text>
+        <text class="small" x="624" y="182">Markdown</text>
+
+        <rect class="amber-box" x="808" y="50" width="180" height="150" rx="8"/>
+        <text x="822" y="78" font-weight="600">⑤ 专题</text>
+        <text class="small" x="822" y="104">数据刷新 · 爬虫 · 统计</text>
+        <text class="minor" x="822" y="130">DATA_REFRESH 等</text>
+        <text class="minor" x="822" y="150">3 篇</text>
+        <text class="small" x="822" y="182">Markdown</text>
+
+        <path class="edge" d="M196 125 H212" marker-end="url(#idx-arrow)"/>
+        <path class="edge" d="M394 125 H410" marker-end="url(#idx-arrow)"/>
+        <path class="edge" d="M592 125 H608" marker-end="url(#idx-arrow)"/>
+        <path class="edge" d="M790 125 H806" marker-end="url(#idx-arrow)"/>
+      </svg>
+    </div><figcaption>建议顺序：① 本地能跑 → ② 数据域与端到端全貌 → ③ 助手核心（Checkpoint 与恢复）→ ④ 生产运维 → ⑤ 数据刷新 / 爬虫 / 访问统计专题。Markdown 文档在浏览器中显示为纯文本，建议配合编辑器查看。</figcaption></figure>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>顺序</th><th>文档</th><th>读完你应该知道</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><a href="QUICK_START.md">新电脑从零运行（QUICK_START.md）</a></td><td>不依赖生产配置就能安装、启动、跑隔离回归；本地缺数据库 / Chrome 时哪些算没跑</td></tr>
+        <tr><td>2</td><td><a href="TRIP_DATA_MODEL.html">数据结构与表设计（HTML）</a></td><td>四个数据域各存什么；一轮对话、航班查询、登录 / 额度、模型账本分别落到哪些表</td></tr>
+        <tr><td>3</td><td><a href="TRIP_FULL_CHAIN.html">全链路（HTML）</a></td><td>前端点击 → 同源 SSE → 控制器 → 会话服务 → LangGraph → 落库；标识怎么生成、会话怎么恢复、断线 / 重试怎么不重复扣费</td></tr>
+        <tr><td>4</td><td><a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint 存什么、如何恢复（HTML）</a></td><td>state 字段与压缩、多节点图每步 checkpoint、三张表怎么关联、断点续跑、与业内差异</td></tr>
+        <tr><td>5</td><td><a href="DEPLOYMENT.md">部署与运维（DEPLOYMENT.md）</a></td><td>生产组成（Render + Neon + DeepSeek + Langfuse Japan）、平台授权边界、发布核验、保留 / 清理与数据恢复</td></tr>
+        <tr><td>6</td><td><a href="DATA_REFRESH.md">数据刷新链路与调度策略</a> + <a href="JSON_CRAWLER_VALIDATION_STATUS.md">JSON 爬虫验收与生产切换状态</a></td><td>航班快照怎么采、怎么审计、何时发布；JSON 爬虫当前策略与近期线上状态</td></tr>
+        <tr><td>7</td><td><a href="WEB_ANALYTICS.md">访问统计（WEB_ANALYTICS.md）</a></td><td>自建 PV / UV 的口径、启用配置、限流与隐私边界</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ================= 核心图文 ================= -->
+  <section class="section" id="core">
+    <div class="section-head"><span class="kicker">二 · 核心图文</span><h2>四篇 HTML，回答「数据、流程、状态、并发」四个问题</h2><p>建议用浏览器打开；四篇页首都有「配套阅读」互相跳转。</p></div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>文档</th><th>回答什么问题</th><th>什么时候读</th><th>主要章节</th></tr></thead>
+      <tbody>
+        <tr><td><a href="TRIP_DATA_MODEL.html">数据结构与表设计</a></td><td>系统里有哪些表？一条业务链路会写哪些数据？给出每张表的具体内容实例</td><td>想改数据结构、排查「数据写到哪了」、理解业务链路</td><td>存储全景 · 一轮对话 / 航班库 / 登录额度 / 模型账本 · <code>trip_chat</code> 表清单 · 清理与运维 · 约束速查</td></tr>
+        <tr><td><a href="TRIP_FULL_CHAIN.html">全链路</a></td><td>一条消息从浏览器到落库经过什么？<code>thread_id / sessionId / messageId / questionId</code> 怎么来？刷新 / 切换会话 / 断线 / 重发怎么处理？</td><td>改前后端交互、排查超时 / 409 / 429、理解恢复与幂等</td><td>全链路全景 · 标识生成 · 发送 14 步与 SSE 事件 · 会话切换恢复 · 断线回放 · 重试与幂等 · 游客链路 · 状态码 / 超时速查</td></tr>
+        <tr><td><a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint 存什么、如何恢复</a></td><td>短期记忆存哪些字段？多节点图怎么每步落库？三张表如何关联？半轮怎么续跑或放弃？</td><td>改模型上下文 / 压缩、排查恢复问题、评估与业内最佳差异</td><td>整体结构（LangGraph 与新旧对比） · 字段映射 · 物理存储（三张表 + 实例） · 恢复三条链 · 一份完整对话 trace · 与业内差异</td></tr>
+        <tr><td><a href="TRIP_SSE_LOCK_MECHANISMS.html">SSE 串行的锁机制</a></td><td>一条 SSE 请求穿过哪五层锁？advisory lock 怎么跨实例串行？owner 认领与去重如何防重复计费？journal 怎么存、另一台机器怎么读？</td><td>改会话并发 / 锁 / 幂等、排查 409 / 503、理解流式回放</td><td>总原则 · 五层总览 · 软锁 · advisory lock（流程图 + 实例） · owner 认领 · 去重 · 传输隔离 · journal 物理存储 · 跨实例协同 · 逻辑锁 vs 硬锁</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ================= 开发与运维 ================= -->
+  <section class="section" id="ops">
+    <div class="section-head"><span class="kicker">三 · 开发与运维文档</span><h2>五篇 Markdown，覆盖本地运行到线上运维</h2><p>均为 2026-12 更新，当前有效；Markdown 在浏览器中显示为纯文本，建议用编辑器查看。</p></div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>文档</th><th>用途</th><th>适合谁</th></tr></thead>
+      <tbody>
+        <tr><td><a href="QUICK_START.md">QUICK_START.md</a></td><td>安装（<code>npm run bootstrap</code>）、自检（<code>doctor</code>）、启动（<code>dev</code>）、隔离回归与测试库管理、干净容器验收、合并门禁、故障边界</td><td>刚接手项目 / 换电脑 / 跑测试</td></tr>
+        <tr><td><a href="DEPLOYMENT.md">DEPLOYMENT.md</a></td><td>生产入口路由、凭证与授权边界、发布核验（SHA 与公开 URL）、游客配置、DB 容量监控与 checkpoint 清理、90 天保留与恢复关闭、通用历史清理、数据恢复边界</td><td>部署、运维、改平台配置前</td></tr>
+        <tr><td><a href="DATA_REFRESH.md">DATA_REFRESH.md</a></td><td>数据刷新完整链路（机场×日期覆盖审计 → 发布 <code>data</code> 分支 → Render 重建）、6 小时调度、准确性保障、运维手册、已知限制</td><td>改爬虫 / 数据链路、排查快照过期</td></tr>
+        <tr><td><a href="JSON_CRAWLER_VALIDATION_STATUS.md">JSON_CRAWLER_VALIDATION_STATUS.md</a></td><td>JSON 爬虫切换与生产验收、近期失败轮次与加固记录、覆盖门禁期望</td><td>排查爬取失败、了解当前线上爬虫状态</td></tr>
+        <tr><td><a href="WEB_ANALYTICS.md">WEB_ANALYTICS.md</a></td><td>自建访问统计的数据口径、生产配置、限流与清理、隐私说明</td><td>改统计模块、核对 PV / UV</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ================= 项目地图 ================= -->
+  <section class="section" id="map">
+    <div class="section-head"><span class="kicker">四 · 项目地图</span><h2>数据域、代码模块、关键标识一张图记住</h2><p>本节省略了「表长什么样」，只给入口与职责；细节进对应文档或源码。</p></div>
+
+    <h3>存储域与权威来源</h3>
+    <div class="table-scroll"><table>
+      <thead><tr><th>数据域</th><th>存什么</th><th>权威说明</th></tr></thead>
+      <tbody>
+        <tr><td>SQLite（航班快照）</td><td>航班、机场、查询缓存、爬虫日志；本地开发用 <code>.local/</code> 副本</td><td><a href="../README.md">README</a> · <a href="TRIP_DATA_MODEL.html">数据结构</a> · <a href="DATA_REFRESH.md">数据刷新</a></td></tr>
+        <tr><td>Postgres <code>public</code></td><td>登录会话 / 账号（Better Auth）、MCP 用户与额度、AI 开关、行程设置、访问统计、运维采样</td><td><a href="TRIP_DATA_MODEL.html">数据结构</a> · <a href="DEPLOYMENT.md">部署与运维</a> · <a href="WEB_ANALYTICS.md">访问统计</a></td></tr>
+        <tr><td>Postgres <code>trip_ai</code></td><td>模型金额账本（设置 / 日累计 / 尝试）</td><td><a href="TRIP_DATA_MODEL.html">数据结构</a> · <a href="TRIP_FULL_CHAIN.html">全链路</a></td></tr>
+        <tr><td>Postgres <code>trip_chat</code></td><td>LangGraph checkpoint 三表 + Store、会话历史表（sessions / turns / active / plans）、<code>stream_requests</code>、保留检查</td><td><a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint</a> · <a href="TRIP_FULL_CHAIN.html">全链路</a></td></tr>
+        <tr><td>Langfuse Japan</td><td>白名单脱敏后的诊断 Trace（不是用户对话主库、不是扣费依据）</td><td><a href="../.claude/skills/flight-crawler-ai-logs/SKILL.md">AI 运维技能</a></td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 style="margin-top:24px">代码模块速览</h3>
+    <div class="table-scroll"><table>
+      <thead><tr><th>层</th><th>位置</th><th>主要职责</th></tr></thead>
+      <tbody>
+        <tr><td>后端</td><td><code>backend/src/modules/route</code></td><td>航班查询接口、行程助手（<code>trip-*</code>：会话服务、多节点图、预算、journal、历史、游客）、MCP 与额度、网站账号 / 认证、AI 设置</td></tr>
+        <tr><td>后端</td><td><code>backend/src/modules/crawler</code></td><td>航班爬取、刷新调度与覆盖审计、恢复</td></tr>
+        <tr><td>后端</td><td><code>backend/src/modules/flight</code></td><td>航班数据实体与查询</td></tr>
+        <tr><td>后端</td><td><code>backend/src/modules/maintenance</code></td><td>数据 / checkpoint / 历史保留与清理、数据库容量采样、预算维护</td></tr>
+        <tr><td>后端</td><td><code>backend/src/modules/analytics</code></td><td>访问统计采集与报表</td></tr>
+        <tr><td>前端</td><td><code>frontend/src/pages</code></td><td>查询、路线规划、管理台（航班 / 机场 / 缓存 / 数据 / 用户 / 额度 / AI 设置 / 预算 / 统计 / 使用指南等）</td></tr>
+        <tr><td>前端</td><td><code>frontend/src/components</code></td><td>行程助手（<code>TripAgent</code>、<code>GuestTripAgent</code>、<code>TripAgentHost</code>、<code>TripResult</code>、<code>TripToolActivity</code>、<code>TripMarkdown</code>）与通用布局</td></tr>
+        <tr><td>文档</td><td><code>docs/</code></td><td>本页（技术方案说明）、四篇核心 HTML、开发 / 运维 / 数据文档</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3 style="margin-top:24px">关键标识速查（详见 <a href="TRIP_FULL_CHAIN.html">全链路</a>）</h3>
+    <div class="kv"><span>thread_id</span><code>sha256("suixinfei-trip-conversation-v1:" + accountId)</code> —— 账号级、LangGraph 图线程、锁与历史表的共同键</div>
+    <div class="kv"><span>sessionId</span><code>randomUUID()</code>（即 <code>traceSession</code>）—— 一段业务会话，新对话时换新</div>
+    <div class="kv"><span>messageId</span><code>crypto.randomUUID()</code>（即 <code>requestId</code>）—— 单次请求的幂等键</div>
+    <div class="kv"><span>questionId</span><code>sha256(['trip-question-v1', [thread_id, sessionId], messageId])</code> —— 金额账本归组</div>
+  </section>
+
+  <!-- ================= 按任务找入口 ================= -->
+  <section class="section" id="tasks">
+    <div class="section-head"><span class="kicker">五 · 按任务找入口</span><h2>不要全部读完再动手——按任务查技能</h2><p>这些是仓库内的权威操作流程（比历史过程文档更可信）。</p></div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>任务</th><th>入口</th></tr></thead>
+      <tbody>
+        <tr><td>新电脑、安装、启动、开发、模块改动</td><td><a href="../.claude/skills/flight-crawler-dev/SKILL.md">flight-crawler-dev</a></td></tr>
+        <tr><td>单测、浏览器回归、干净环境验收、线上测试边界</td><td><a href="../.claude/skills/flight-crawler-test/SKILL.md">flight-crawler-test</a></td></tr>
+        <tr><td>模型、提示词、LangGraph、Langfuse 接入与评估</td><td><a href="../.claude/skills/flight-crawler-ai-dev/SKILL.md">flight-crawler-ai-dev</a></td></tr>
+        <tr><td>生产问题排查与运维分流</td><td><a href="../.claude/skills/flight-crawler-ops/SKILL.md">flight-crawler-ops</a></td></tr>
+        <tr><td>线上日志 / Trace、金额与额度排查</td><td><a href="../.claude/skills/flight-crawler-ai-logs/SKILL.md">flight-crawler-ai-logs</a></td></tr>
+        <tr><td>Render 部署、回滚与发布核验</td><td><a href="../.claude/skills/flight-crawler-release/SKILL.md">flight-crawler-release</a></td></tr>
+        <tr><td>Neon / 账号 / 额度 / checkpoint 只读排查</td><td><a href="../.claude/skills/flight-crawler-db/SKILL.md">flight-crawler-db</a></td></tr>
+        <tr><td>航班快照新鲜度与爬取</td><td><a href="../.claude/skills/flight-crawler-data/SKILL.md">flight-crawler-data</a></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ================= 复核说明 ================= -->
+  <section class="section" id="review">
+    <div class="section-head"><span class="kicker">六 · 复核说明</span><h2>未纳入本索引的文档（保留作历史）</h2><p>以下文件仍留在 <code>docs/</code>，但不代表当前实现，不作为学习入口。</p></div>
+
+    <div class="callout warn"><p><strong>已过时 / 未实现，不要当当前设计读：</strong></p>
+      <ul>
+        <li><a href="TRIP_MEMORY_ARCHITECTURE.html">TRIP_MEMORY_ARCHITECTURE.html</a> —— 2026-12-10 的单 <code>answer</code> 节点时期记忆架构，已被 <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint 文档</a> 取代；页面顶部已加过时提示。</li>
+        <li><a href="DATABASE_ARCHIVE_PROPOSAL.html">DATABASE_ARCHIVE_PROPOSAL.html</a> —— 未实现的归档提案；<a href="DEPLOYMENT.md">DEPLOYMENT.md</a> 明确将其列为「未启用的后续方案」，不接入 R2。</li>
+        <li>其余 2026-03/04 的过程文档（早期爬虫手工配置、移动端优化、日期选择器修复、各 Feature 实现记录等）—— 保留作历史背景，内容与当前实现可能有出入，以源码和本索引内的文档为准。</li>
+      </ul>
+    </div>
+  </section>
+
+  <footer class="footer"><span>结论：学习路径 = 能跑（QUICK_START）→ 看全貌（数据结构 + 全链路）→ 深入助手（Checkpoint）→ 上生产（DEPLOYMENT）→ 专题（数据刷新 / 爬虫 / 统计）；改代码前按任务查 <code>.claude/skills/</code>，与源码冲突时以源码为准。</span><span><a href="#reading">回到阅读路径</a></span></footer>
+
+  <details>
+    <summary>维护约定</summary>
+    <p>新增或替换文档时同步更新本页与 <a href="../README.md">README.md</a> 的入口链接；新文档若为历史过程记录，保留在原处但不加入「推荐阅读路径」；四篇核心 HTML 的「配套阅读」互相指向本页。</p>
+  </details>
+</main>
+<script>
+(() => {
+  const toggle = document.getElementById('theme-toggle');
+  toggle.addEventListener('click', () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+  });
+})();
+</script>
+</body>
+</html>

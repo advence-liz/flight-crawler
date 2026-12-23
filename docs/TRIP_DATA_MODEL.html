@@ -1,0 +1,647 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>行程助手 · 数据结构与表设计</title>
+<style>
+:root {
+  --bg:#f0f2f5; --paper:#ffffff; --ink:#172b45; --muted:#53667e; --line:#ccd7e4;
+  --blue:#1668dc; --blue-soft:#edf4ff; --teal:#137665; --teal-soft:#ecf8f4;
+  --amber:#8a570b; --amber-soft:#fff5df; --rose:#b3402e; --rose-soft:#fdecec;
+  --display:"Avenir Next","PingFang SC",sans-serif;
+  --body:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;
+  --mono:"SFMono-Regular",Consolas,monospace; color-scheme:light;
+}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;--rose:#ff9c8a;--rose-soft:#4a2424;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101b2a;--paper:#19283b;--ink:#e3ebf6;--muted:#a8b9cf;--line:#3b5069;--blue:#8cb9ff;--blue-soft:#203b60;--teal:#7ed4bd;--teal-soft:#1b3d3a;--amber:#f2c479;--amber-soft:#433722;--rose:#ff9c8a;--rose-soft:#4a2424;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 var(--body)}
+a{color:var(--blue);text-decoration-thickness:1px;text-underline-offset:4px}button,a,summary{touch-action:manipulation}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+.wrap{max-width:1160px;margin-inline:auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:28px 54px}
+h1,h2,h3,p,figure,ul,ol{margin:0}h1,h2,h3{font-family:var(--display);line-height:1.3;text-wrap:balance}h1{font-size:clamp(30px,4.4vw,52px);font-weight:700;letter-spacing:-.035em}h2{font-size:clamp(22px,3vw,30px);letter-spacing:-.02em}h3{font-size:18px}p{max-width:78ch}code,pre{font-family:var(--mono)}code{font-size:.9em;overflow-wrap:anywhere}section{scroll-margin-top:24px}
+.mast{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:32px;font-size:13px;color:var(--muted)}.mast strong{color:var(--ink);font-size:15px}.theme{border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:6px;padding:6px 12px;cursor:pointer}.status{display:inline-flex;align-items:center;gap:7px}.status::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--teal)}
+.hero{margin-bottom:8px}.hero h1{margin-bottom:18px}.hero p{color:var(--muted);font-size:18px}.hero strong{color:var(--ink)}.thesis{font-size:13px;color:var(--blue);margin-bottom:12px}
+.crosslink{margin-top:18px;padding:12px 16px;border:1px solid var(--line);border-radius:8px;background:var(--blue-soft);font-size:14px;color:var(--ink)}
+.nav{display:flex;flex-wrap:wrap;gap:10px 24px;border-block:1px solid var(--line);padding-block:17px;margin-block:30px 36px;font-size:14px}.nav a{text-decoration:none}
+.section{background:var(--paper);padding:32px;border-radius:10px;margin-block:22px}.section-head{margin-bottom:18px}.section-head p{color:var(--muted);margin-top:8px}.kicker{color:var(--muted);font-size:13px}.pill{display:inline-block;border:1px solid var(--line);padding:1px 8px;border-radius:4px;font-size:12px;color:var(--muted);white-space:nowrap}
+.lead{font-size:15px;color:var(--muted);margin:6px 0 22px}
+.bl{font-size:14.5px;font-weight:600;color:var(--ink);border-left:3px solid var(--blue);background:var(--blue-soft);padding:10px 14px;border-radius:0 6px 6px 0;margin:0 0 18px}.bl b{color:var(--blue)}
+.table-scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px;min-width:640px;margin-top:14px}th{text-align:left;font-size:12px;color:var(--muted);font-weight:600}td,th{padding:11px 13px;border-bottom:1px solid var(--line);vertical-align:top}td:first-child,th:first-child{padding-left:0}td:last-child,th:last-child{padding-right:0}td code{font-size:12.5px}td small{display:block;color:var(--muted);font-size:12px}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:20px}.columns>*{min-width:0}.columns h3{margin-bottom:10px}
+.card{background:var(--bg);padding:18px;border-radius:6px;margin-top:14px}.card h3{font-size:16px;margin-bottom:8px}.card p,.card li{font-size:14px;color:var(--muted)}.card b{color:var(--ink)}
+pre.sql,pre.json{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:14px 16px;font-size:12.5px;line-height:1.65;overflow-x:auto;margin-top:10px}pre.sql{color:var(--teal)}pre.json{color:var(--blue)}
+.kv{display:grid;grid-template-columns:200px 1fr;gap:10px;font-size:13px;padding:8px 0;border-top:1px solid var(--line)}.kv span{color:var(--muted)}.kv code{color:var(--teal);font-size:12.5px}
+.callout{padding:16px 18px;background:var(--blue-soft);border-radius:6px;margin-top:18px;font-size:14px}.callout.warn{background:var(--amber-soft)}.callout strong{color:var(--blue)}.callout.warn strong{color:var(--amber)}
+.flow{list-style:none;padding:0;margin:16px 0 0;counter-reset:step}.flow li{position:relative;padding:0 0 14px 34px;font-size:14px;color:var(--muted)}.flow li::before{counter-increment:step;content:counter(step);position:absolute;left:0;top:0;width:22px;height:22px;border-radius:50%;background:var(--blue-soft);color:var(--blue);font:600 13px/22px var(--mono);text-align:center}.flow li::after{content:"";position:absolute;left:10px;top:24px;bottom:2px;border-left:1px dashed var(--line)}.flow li:last-child::after{display:none}.flow b{color:var(--ink)}
+.footer{margin-top:30px;color:var(--muted);font-size:13px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+details{border-top:1px solid var(--line);padding-top:16px;margin-top:22px}summary{cursor:pointer;font-size:14px;font-weight:600}details p{font-size:13.5px;margin-top:12px;color:var(--muted)}
+.fig-scroll{overflow-x:auto;overscroll-behavior-x:contain;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+svg.diagram{display:block;width:100%;min-width:780px;height:auto}
+svg text{fill:var(--ink);font-family:var(--body);font-size:14px}
+svg .minor{font-size:12px;fill:var(--muted)}
+svg .small{font-size:11.5px;fill:var(--muted)}
+svg .label{font-size:12px;fill:var(--blue)}
+svg .box{fill:var(--paper);stroke:var(--line);stroke-width:1.5}
+svg .blue-box{fill:var(--blue-soft);stroke:var(--blue);stroke-width:1.5}
+svg .teal-box{fill:var(--teal-soft);stroke:var(--teal);stroke-width:1.5}
+svg .amber-box{fill:var(--amber-soft);stroke:var(--amber);stroke-width:1.5}
+svg .edge{fill:none;stroke:var(--blue);stroke-width:1.6}
+svg .arrowhead{fill:var(--blue)}
+figcaption{font-size:13px;color:var(--muted);margin-top:12px}
+@media(max-width:720px){.wrap{padding-block:20px 36px}.section{padding:22px 18px}.columns{grid-template-columns:1fr;gap:20px}.kv{grid-template-columns:1fr;gap:3px}.mast{margin-bottom:22px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="mast"><strong>行程助手 · 数据结构与表设计</strong><span class="status">源码核对 · 2026-12-23</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
+
+  <header class="hero">
+    <div class="thesis">四个数据域 · 四类核心链路 · 每张表配具体内容实例</div>
+    <h1>数据结构与表设计</h1>
+    <p>系统梳理项目的全部存储表：<strong>SQLite 航班快照</strong>、<strong>Postgres public（账号·登录·MCP·额度·账本·统计）</strong>、<strong>Postgres trip_chat（对话状态与历史）</strong>，并用<strong>一轮对话、航班爬取与查询、登录→Token→额度、模型金额账本</strong>四个核心业务流程给出具体的表数据实例。</p>
+    <div class="crosslink">配套阅读：<a href="INDEX.html">技术方案说明（文档索引）</a> · <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">行程助手 · Checkpoint 存什么、如何恢复</a> —— 讲 checkpoint 的字段、恢复流程、断点续跑与业内差异。 · <a href="TRIP_FULL_CHAIN.html">行程助手 · 全链路</a> —— 从浏览器连接到后端处理、标识生成、会话恢复与重试的端到端流程。本文只列「表与数据长什么样」，恢复机制不再重复。</div>
+  </header>
+
+  <nav class="nav" aria-label="章节导航"><a href="#overview">一、存储全景</a><a href="#er">表关系图（ER）</a><a href="#flow-chat">二、核心链路·一轮对话</a><a href="#flow-flights">三、航班库与爬取</a><a href="#flow-account">四、登录·MCP·额度</a><a href="#flow-budget">五、模型金额账本</a><a href="#trip-chat">六、trip_chat 表清单</a><a href="#maintenance">七、清理与运维表</a><a href="#constraints">八、约束与速查</a></nav>
+
+  <!-- ================= 一、存储全景 ================= -->
+  <section class="section" id="overview">
+    <div class="section-head"><span class="kicker">一 · 存储全景</span><h2>四个数据域，各管一件事</h2><p>项目不依赖单一数据库：航班快照走本地 SQLite（只读查询 + 爬虫写），账号/额度/账本/统计走 Postgres <code>public</code>，LangGraph 对话状态与业务历史走 Postgres <code>trip_chat</code> schema。</p></div>
+
+    <div class="bl"><b>结论：</b>SQLite 只存航班快照与爬虫日志；Postgres 分成三块——<code>public</code>（登录、MCP 用户、额度、AI 开关、金额账本、访问统计）、<code>trip_chat</code>（LangGraph checkpoint/store、会话历史、流式 journal）；聊天「账号」统一映射成 <code>thread_id = sha256("suixinfei-trip-conversation-v1:" + accountId)</code>。</div>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1000 486" role="img" aria-label="存储全景：SQLite 航班快照、Postgres public 账号额度账本统计、Postgres trip_ai 金额账本、Postgres trip_chat 对话状态与历史。">
+        <defs><marker id="m-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+
+        <rect class="box" x="40" y="20" width="920" height="58" rx="8"/>
+        <text x="62" y="44" font-weight="600">入口 · 网站工作台 / 已授权 CLI / MCP 客户端 / 爬虫任务</text>
+        <text class="minor" x="62" y="64">四类请求分别落到下面四个数据域</text>
+        <path class="edge" d="M110 78 V104" marker-end="url(#m-arrow)"/>
+        <path class="edge" d="M370 78 V104" marker-end="url(#m-arrow)"/>
+        <path class="edge" d="M640 78 V104" marker-end="url(#m-arrow)"/>
+        <path class="edge" d="M880 78 V104" marker-end="url(#m-arrow)"/>
+
+        <rect class="teal-box" x="40" y="104" width="210" height="290" rx="8"/>
+        <text x="58" y="130" font-weight="600" font-size="14">SQLite 航班快照</text>
+        <text class="small" x="58" y="150">flights.db</text>
+        <text class="minor" x="58" y="180">flights</text>
+        <text class="minor" x="58" y="204">airports</text>
+        <text class="minor" x="58" y="228">query_cache</text>
+        <text class="minor" x="58" y="252">crawler_logs</text>
+        <text class="small" x="58" y="286">爬虫写、查询只读</text>
+        <text class="small" x="58" y="308">快照数据 · 过期清理</text>
+        <text class="small" x="58" y="330">默认开发入口复制到</text>
+        <text class="small" x="58" y="350">.local/dev/flights.db</text>
+
+        <rect class="blue-box" x="272" y="104" width="220" height="290" rx="8"/>
+        <text x="290" y="130" font-weight="600" font-size="14">Postgres public</text>
+        <text class="small" x="290" y="150">FLIGHT_MCP_QUOTA_DATABASE_URL</text>
+        <text class="minor" x="290" y="180">Better Auth：user / session /</text>
+        <text class="minor" x="290" y="200">account / verification / deviceCode / rateLimit</text>
+        <text class="minor" x="290" y="224">flight_mcp_users</text>
+        <text class="minor" x="290" y="248">flight_trip_settings</text>
+        <text class="minor" x="290" y="272">额度表 ×7（daily_quota / usage / site_daily_chat /</text>
+        <text class="minor" x="290" y="292">guest ×2 / email / regression）+ 设置表</text>
+        <text class="minor" x="290" y="316">analytics_pageviews / analytics_rate_limits</text>
+        <text class="minor" x="290" y="340">maintenance_database_samples</text>
+        <text class="small" x="290" y="370">登录、MCP 鉴权、每日次数</text>
+
+        <rect class="amber-box" x="514" y="104" width="196" height="290" rx="8"/>
+        <text x="532" y="130" font-weight="600" font-size="14">Postgres trip_ai</text>
+        <text class="small" x="532" y="150">TRIP_AI_BUDGET_DATABASE_URL</text>
+        <text class="minor" x="532" y="184">trip_ai_settings</text>
+        <text class="minor" x="532" y="208">trip_ai_days</text>
+        <text class="minor" x="532" y="232">trip_ai_attempts</text>
+        <text class="small" x="532" y="270">模型金额账本</text>
+        <text class="small" x="532" y="292">整轮预留 → 结算 / 未知</text>
+        <text class="small" x="532" y="314">按北京时间切日</text>
+        <text class="small" x="532" y="336">独立于航班库与对话</text>
+
+        <rect class="box" x="732" y="104" width="228" height="290" rx="8"/>
+        <text x="750" y="130" font-weight="600" font-size="14">Postgres trip_chat</text>
+        <text class="small" x="750" y="150">TRIP_CHAT_DATABASE_URL（可回落 trip_ai）</text>
+        <text class="minor" x="750" y="180">checkpoints / checkpoint_blobs /</text>
+        <text class="minor" x="750" y="200">checkpoint_writes / checkpoint_migrations</text>
+        <text class="minor" x="750" y="224">store / store_migrations</text>
+        <text class="minor" x="750" y="248">conversation_sessions / turns /</text>
+        <text class="minor" x="750" y="268">conversation_plans / conversation_active</text>
+        <text class="minor" x="750" y="292">stream_requests</text>
+        <text class="minor" x="750" y="316">history_retention_inspections</text>
+        <text class="small" x="750" y="346">LangGraph 状态 · 会话历史</text>
+        <text class="small" x="750" y="366">流式 journal · 个人偏好</text>
+
+        <text class="small" x="40" y="426">另：Langfuse Japan 只放脱敏诊断（不属于上述任何表）；模型调用 1 次失败重试最多 1 次。</text>
+        <text class="small" x="40" y="448">thread_id = sha256("suixinfei-trip-conversation-v1:" + accountId)，同一账号跨机器/刷新都落到同一 thread。</text>
+        <text class="small" x="40" y="470">trip_chat 未配置连接串时回落到 trip_ai 账本连接；public 用 FLIGHT_MCP_QUOTA_DATABASE_URL，两者可以是同一 Postgres 实例的不同 schema。</text>
+      </svg>
+    </div><figcaption>四个数据域与各自的表；箭头表示「入口 → 落到哪个存储」。详细表结构与示例行见下面各节。</figcaption></figure>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>数据域</th><th>连接串</th><th>谁写</th><th>核心用途</th></tr></thead>
+      <tbody>
+        <tr><td><b>SQLite 航班快照</b></td><td>本地文件 <code>flights.db</code>（默认开发入口复制到 <code>.local/dev/flights.db</code>）</td><td>爬虫任务；过期清理</td><td>航班/机场/查询缓存/爬虫日志</td></tr>
+        <tr><td><b>Postgres public</b></td><td><code>FLIGHT_MCP_QUOTA_DATABASE_URL</code></td><td>站点登录、MCP 鉴权、访问统计、数据库预算采样</td><td>账号、登录会话、MCP Token、每日额度、AI 开关、统计</td></tr>
+        <tr><td><b>Postgres trip_ai</b></td><td><code>TRIP_AI_BUDGET_DATABASE_URL</code></td><td>模型预算包装器</td><td>金额账本：设置、按日占用、每次尝试</td></tr>
+        <tr><td><b>Postgres trip_chat</b></td><td><code>TRIP_CHAT_DATABASE_URL</code>；未配置时复用 <code>TRIP_AI_BUDGET_DATABASE_URL</code></td><td>对话服务、历史归档、流式 journal、清理任务</td><td>LangGraph checkpoint/store、会话与轮次、流式事件、保留检查</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ================= 表关系图（ER） ================= -->
+  <section class="section" id="er">
+    <div class="section-head"><span class="kicker">关联关系</span><h2>表怎么串起来：外键 + ID 链</h2><p>三块 Postgres 之间<strong>没有跨库外键</strong>，靠派生 ID 在逻辑上连接；SQLite 航班库完全独立，不与任何 Postgres 表关联。要「顺着一张表找到另一张表」，记住两条链即可：<code>accountId → thread_id → question_id</code>，以及 <code>message_id / session_id</code> 的扇出。</p></div>
+
+    <div class="bl"><b>结论：</b>库内用外键（实线），跨库/跨 schema 用「同值或派生的 ID」（虚线）。<code>thread_id = sha256('suixinfei-trip-conversation-v1:' + accountId)</code>，<code>question_id = sha256(JSON.stringify(['trip-question-v1', JSON.stringify([thread, sessionId]), messageId]))</code>。这三条 ID 链就是一条消息写进 7 张表的「索引路径」。</div>
+
+    <figure><div class="fig-scroll">
+      <svg class="diagram" viewBox="0 0 1160 560" role="img" aria-label="ID 派生链：accountId 哈希成 thread_id，再和 sessionId、messageId 一起哈希成 question_id，各自扇出到 public、trip_ai、trip_chat 的对应表。">
+        <defs><marker id="e-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker><marker id="e-arrow-alt" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead alt" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
+
+        <!-- 左列：ID 派生链（纵向） -->
+        <rect class="blue-box" x="40" y="40" width="260" height="92" rx="8"/>
+        <text x="60" y="66" font-weight="600">accountId（原始账号）</text>
+        <text class="minor" x="60" y="88">= better-auth user.id</text>
+        <text class="minor" x="60" y="108">= flight_mcp_users.site_user_id</text>
+
+        <rect class="teal-box" x="40" y="192" width="260" height="92" rx="8"/>
+        <text x="60" y="218" font-weight="600">thread_id（03e8f178…）</text>
+        <text class="minor" x="60" y="240">= sha256('suixinfei-trip-conversation-</text>
+        <text class="minor" x="60" y="260">v1:' + accountId)</text>
+
+        <rect class="amber-box" x="40" y="344" width="260" height="92" rx="8"/>
+        <text x="60" y="370" font-weight="600">question_id</text>
+        <text class="minor" x="60" y="392">= sha256(['trip-question-v1',</text>
+        <text class="minor" x="60" y="412">[threadId,sessionId], messageId])</text>
+
+        <path class="edge" d="M170 132 V192" marker-end="url(#e-arrow)"/>
+        <path class="edge" d="M170 284 V344" marker-end="url(#e-arrow)"/>
+
+        <!-- 右列：扇出目标 -->
+        <rect class="box" x="340" y="40" width="780" height="92" rx="8"/>
+        <text x="362" y="66" font-weight="600">同值落在：user.id · flight_mcp_users.site_user_id · trip_ai_attempts.user_id</text>
+        <text class="minor" x="362" y="88">登录身份 = MCP 身份 = 账本 user_id；三处都是原始账号，未哈希</text>
+        <text class="minor" x="362" y="108">（flight_mcp_users.site_user_id 登录时写入，绑定 better-auth 身份）</text>
+        <path class="edge dash" d="M300 86 H340" marker-end="url(#e-arrow-alt)"/>
+
+        <rect class="box" x="340" y="192" width="780" height="92" rx="8"/>
+        <text x="362" y="218" font-weight="600">哈希落在：conversation_sessions.thread_id · conversation_active.thread_id · checkpoints.thread_id · stream_requests.account · store namespace</text>
+        <text class="minor" x="362" y="240">stream_requests 的列名叫 account，但值 = thread_id</text>
+        <text class="minor" x="362" y="260">store 的 namespace_path 形如 tripusers:&lt;thread_id&gt;（个人偏好）</text>
+        <path class="edge dash" d="M300 238 H340" marker-end="url(#e-arrow-alt)"/>
+
+        <rect class="box" x="340" y="344" width="780" height="92" rx="8"/>
+        <text x="362" y="370" font-weight="600">哈希落在：trip_ai_attempts.question_id</text>
+        <text class="minor" x="362" y="392">多次重试同一 question_id，按 (question_id, user_id, source) 聚合成本</text>
+        <text class="minor" x="362" y="412">每次「提问」= 一次可能多 attempt 的结算单元</text>
+        <path class="edge dash" d="M300 390 H340" marker-end="url(#e-arrow-alt)"/>
+
+        <!-- message_id / session_id 扇出 -->
+        <rect class="box" x="40" y="470" width="1080" height="72" rx="8"/>
+        <text x="62" y="496" font-weight="600">另有两条同值扇出键：message_id 与 session_id</text>
+        <text class="minor" x="62" y="518">message_id → conversation_turns.message_id · trip_ai_attempts.message_id · stream_requests.request（都是 msg_2）</text>
+        <text class="minor" x="62" y="536">session_id → conversation_sessions.session_id · conversation_active.session_id · stream_requests.session（都是 9f2c4a1e-…）</text>
+      </svg>
+    </div>
+    <figcaption>虚线 = 同值或派生的逻辑连接（无数据库外键）；同一账号、同一消息在三块库里的落地位置，靠这三条 ID 链对齐。</figcaption></figure>
+
+    <h3>关联键速查</h3>
+    <div class="table-scroll"><table>
+      <tr><th>键</th><th>怎么来</th><th>落到哪些表（列）</th><th>连接类型</th></tr>
+      <tr><td><code>accountId</code></td><td>网站登录身份（better-auth <code>user.id</code>）</td><td><code>user.id</code> · <code>flight_mcp_users.site_user_id</code> · <code>trip_ai_attempts.user_id</code></td><td>同值</td></tr>
+      <tr><td><code>thread_id</code></td><td><code>sha256('suixinfei-trip-conversation-v1:' + accountId)</code></td><td><code>conversation_sessions/active.thread_id</code> · <code>checkpoints.thread_id</code> · <code>stream_requests.account</code> · <code>store</code> namespace</td><td>派生（哈希）</td></tr>
+      <tr><td><code>question_id</code></td><td><code>sha256(JSON.stringify(['trip-question-v1', JSON.stringify([thread, sessionId]), messageId]))</code></td><td><code>trip_ai_attempts.question_id</code></td><td>派生（哈希）</td></tr>
+      <tr><td><code>message_id</code></td><td>客户端消息 id（<code>input.id</code>）</td><td><code>conversation_turns.message_id</code> · <code>trip_ai_attempts.message_id</code> · <code>stream_requests.request</code></td><td>同值</td></tr>
+      <tr><td><code>session_id</code></td><td>会话 UUID（<code>traceSession</code>）</td><td><code>conversation_sessions.session_id</code> · <code>conversation_active.session_id</code> · <code>stream_requests.session</code></td><td>同值</td></tr>
+    </table></div>
+
+    <h3>库内外键（真正的数据库约束）</h3>
+    <div class="table-scroll"><table>
+      <tr><th>外键</th><th>关系</th></tr>
+      <tr><td><code>conversation_turns</code> → <code>conversation_sessions</code></td><td><code>(thread_id, session_id)</code> ON DELETE CASCADE</td></tr>
+      <tr><td><code>conversation_plans</code> → <code>conversation_sessions</code></td><td><code>(thread_id, session_id)</code> ON DELETE CASCADE</td></tr>
+      <tr><td><code>trip_ai_attempts.budget_day</code> → <code>trip_ai_days.day</code></td><td>按日占用金额</td></tr>
+      <tr><td><code>flight_site_daily_chat.user_id</code> → <code>flight_mcp_users.id</code></td><td>登录用户每日次数</td></tr>
+      <tr><td><code>flight_mcp_user_daily_usage.user_id</code> → <code>flight_mcp_users.id</code></td><td>MCP 用户每日次数</td></tr>
+    </table></div>
+
+    <div class="callout"><strong>SQLite 是孤岛：</strong><code>flights / airports / query_cache / crawler_logs</code> 与三块 Postgres 没有任何外键或逻辑关联——航班查询结果由模型转述进对话，但不落回航班表；两边靠「快照日期 + 查询缓存」各自独立，不共享主键。</div>
+  </section>
+
+  <!-- ================= 二、核心链路：一轮对话 ================= -->
+  <section class="section" id="flow-chat">
+    <div class="section-head"><span class="kicker">二 · 核心链路一：一轮行程助手对话</span><h2>一条消息，写进 7 张表</h2><p>以「已登录用户发送第 2 条消息 <code>msg_2</code>」为例，展示一轮从额度扣减、预算预留、图执行 checkpoint、流式事件、业务历史到偏好和结算，分别落在哪些表、每行长什么样。</p></div>
+
+    <div class="bl"><b>结论：</b>一轮对话的权威写入顺序是——① 扣每日次数（<code>flight_site_daily_chat</code>）；② 预留模型预算（<code>trip_ai_attempts</code> + <code>trip_ai_days</code>）；③ LangGraph 图每步写 <code>checkpoints/blobs/writes</code>；④ 流式走 <code>stream_requests</code>；⑤ 收尾写 <code>conversation_sessions/turns/active</code> 与 <code>trip_chat.store</code> 偏好；⑥ 模型结算回写 <code>trip_ai_attempts/days</code>。</div>
+
+    <ol class="flow">
+      <li><b>账号与 thread_id。</b>站点账号（Better Auth <code>user.id</code>）通过 <code>flight_mcp_users.site_user_id</code> 绑定到 MCP 用户；对话层把业务账号 <code>accountId</code> 哈希成 <code>thread_id</code>。<code>thread_id = 03e8f1789af9021fedd9e7083927ae5a193b8e8d7076c30077ba131f7a9aeb95</code>（示例 <code>accountId = "demo-account"</code>）。</li>
+      <li><b>每日对话次数。</b>登录用户走 <code>flight_site_daily_chat (user_id, day) calls +1</code>，受 <code>flight_trip_settings.daily_messages</code>（默认 100，0 = 关闭）限制；游客走 <code>flight_site_guest_daily_chat</code>（20 次/设备/天）与 <code>flight_site_guest_ip_daily_chat</code>（60 次/IP/天）。</li>
+      <li><b>模型预算预留。</b>以 <code>(thread, sessionId, messageId)</code> 生成 <code>question_id</code>，在 <code>trip_ai_days</code> 上按行锁检查当日上限，插入 <code>trip_ai_attempts(state='pending', reserved_nano_cny=MAX_ATTEMPT_NANO_CNY)</code>。</li>
+      <li><b>图执行（写 checkpoint）。</b><code>prepare → model ⇄ tool → finalize</code> 每完成一个 superstep 写一行 <code>checkpoints</code>；channel 值（turns / previous / summary / exec…）按版本存 <code>checkpoint_blobs</code>；task 输出写 <code>checkpoint_writes</code>。具体字段与恢复机制见 <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">checkpoint 文档</a>。</li>
+      <li><b>流式事件。</b>SSE 每个事件追加到 <code>stream_requests.events</code>（jsonb），<code>owner</code> 防重复、<code>terminal</code> 标记结束、<code>expires</code> 7 天后过期。</li>
+      <li><b>收尾落业务历史。</b><code>conversation_sessions</code> 存会话头（<code>value</code> jsonb），<code>conversation_turns</code> 存每轮 <code>sequence/message_id/value</code>，<code>conversation_active</code> 指向当前会话。</li>
+      <li><b>个人偏好。</b>若模型调用 <code>update_travel_memory</code>，<code>finalize</code> 先把 <code>pendingMemory</code> 写进 checkpoint，图返回后 <code>finishMemory</code> 写入 <code>trip_chat.store</code>（<code>tripusers:&lt;thread&gt;</code> / <code>preferences</code>）并把 <code>pendingMemory</code> 清空。</li>
+      <li><b>结算。</b>模型返回后按实际 token 计算 <code>upper/estimated</code>，<code>trip_ai_attempts</code> 置 <code>settled</code> 并写入 <code>trip_ai_days</code> 差额（<code>-reserved + upper</code>）；失败则 <code>unknown</code> 保留预留。</li>
+    </ol>
+
+    <h3 style="margin-top:26px">1) 额度 · <code>flight_site_daily_chat</code>（public）</h3>
+    <pre class="sql">CREATE TABLE flight_site_daily_chat (
+  user_id uuid NOT NULL REFERENCES flight_mcp_users (id),
+  day date NOT NULL,
+  calls integer NOT NULL,
+  PRIMARY KEY (user_id, day)
+);</pre>
+    <pre class="json">// 一次 reserveChat 后的行（day 为北京时间自然日）
+{ "user_id": "3b2f7c1a-8e4d-4a6b-9c2e-5f1d0a7b6c3e", "day": "2026-12-22", "calls": 3 }</pre>
+
+    <h3 style="margin-top:26px">2) 预算预留 · <code>trip_ai_days</code> + <code>trip_ai_attempts</code>（trip_ai）</h3>
+    <pre class="sql">CREATE TABLE trip_ai_days (
+  day date PRIMARY KEY,
+  accounted_nano_cny bigint NOT NULL CHECK (accounted_nano_cny >= 0)
+);
+CREATE TABLE trip_ai_attempts (
+  id uuid PRIMARY KEY,
+  budget_day date NOT NULL REFERENCES trip_ai_days(day),
+  started_at timestamptz NOT NULL, finished_at timestamptz,
+  channel text CHECK (channel IN ('chat','interpret')),
+  model text NOT NULL, tariff_version text NOT NULL,
+  state text CHECK (state IN ('pending','unknown','settled')),
+  reserved_nano_cny bigint NOT NULL CHECK (reserved_nano_cny > 0),
+  upper_nano_cny bigint, estimated_nano_cny bigint,
+  rate text, cache_hit_tokens integer, cache_miss_tokens integer,
+  output_tokens integer, reasoning_tokens integer,
+  question_id text, source text, user_id text, message_id text
+);</pre>
+    <pre class="json">// 预留后（state=pending）：reserved = MAX_ATTEMPT_NANO_CNY = 1048576×2000 + 4096×8000 = 2129920000（≈2.13 元）
+{ "day": "2026-12-22", "accounted_nano_cny": 2129920000 }
+
+{ "id": "7e5a0f1c-2b4d-4c8e-9a31-0d6b7c2f4a10", "budget_day": "2026-12-22",
+  "channel": "chat", "model": "deepseek-flash", "tariff_version": "deepseek-flash-cny-2026-11-25",
+  "state": "pending", "reserved_nano_cny": 2129920000,
+  "question_id": "&lt;sha256(JSON.stringify(['trip-question-v1', JSON.stringify([thread, sessionId]), messageId]))&gt;",
+  "source": "user", "user_id": "demo-account", "message_id": "msg_2" }</pre>
+
+    <h3 style="margin-top:26px">3) 图执行 · <code>trip_chat.checkpoints</code> + <code>checkpoint_blobs</code></h3>
+    <pre class="sql">CREATE TABLE trip_chat.checkpoints (
+  thread_id text, checkpoint_ns text, checkpoint_id text,
+  parent_checkpoint_id text, type text, checkpoint jsonb, metadata jsonb,
+  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
+);</pre>
+    <pre class="json">// 每个 superstep 一行；checkpoint JSONB 存版本指针与时间戳，不存全文
+{ "thread_id": "03e8f1789af9021fedd9e7083927ae5a193b8e8d7076c30077ba131f7a9aeb95",
+  "checkpoint_ns": "",
+  "checkpoint_id": "1ef0a2b4-7c3d-6e8f-9a01-23456789abcd",
+  "parent_checkpoint_id": "1ef0a2b4-7c3d-6e8f-9a00-23456789abcd",
+  "checkpoint": { "ts": "2026-12-22T13:44:12.345Z",
+    "channel_versions": { "turns": 17, "summary": 1, "previous": 17, "unverifiedConstraints": 17,
+      "traceSession": 2, "traceTurn": 2, "historyCount": 2, "incoming": 2, "exec": 6, "guest": 1 } },
+  "metadata": { "source": "loop", "step": 4, "parents": {} } }
+
+// channel_versions 存数字（生产 PostgresSaver 为浮点如 17.48…，MemorySaver 为整数）；blobs.version 列是 text（数字转字符串）
+// channel 值另存 blob（bytea）；同一 version 只存一份
+{ "thread_id": "03e8…", "checkpoint_ns": "", "channel": "turns", "version": "17", "type": "json",
+  "blob": "&lt;序列化的 Turn[]，含 message / reply（criteria / results）&gt;" }
+{ "channel": "exec", "version": "6", "blob": "&lt;本步进行态 AgentExecState：round / pendingTools / searchState / conversation…&gt;" }</pre>
+
+    <h3 style="margin-top:26px">4) 流式事件 · <code>trip_chat.stream_requests</code></h3>
+    <pre class="sql">CREATE TABLE trip_chat.stream_requests (
+  account text NOT NULL, session text NOT NULL, request text NOT NULL,
+  owner text NOT NULL, events jsonb NOT NULL DEFAULT '[]'::jsonb,
+  bytes integer NOT NULL DEFAULT 0, terminal boolean NOT NULL DEFAULT false,
+  expires bigint NOT NULL, PRIMARY KEY (account, session, request)
+);</pre>
+    <pre class="json">// account = thread_id（不是原始账号），request = 消息 id，expires = epoch 毫秒（7 天）
+{ "account": "03e8f178…", "session": "9f2c4a1e-5b7d-4c3a-8e21-6d0c9b7a4e11", "request": "msg_2",
+  "owner": "a1b2c3d4-…", "terminal": true, "bytes": 1480, "expires": 1798647852345,
+  "events": [
+    { "type": "start", "sessionId": "9f2c4a1e-5b7d-4c3a-8e21-6d0c9b7a4e11" },
+    { "type": "progress", "stage": "searching" },
+    { "type": "tool", "id": "call-2-0", "name": "search_round_trips", "status": "completed", "outcome": "ok", "summary": "3 个候选" },
+    { "type": "result", "reply": { "text": "…", "criteria": { … }, "unverifiedConstraints": ["不下雨"] }, "sessionId": "9f2c4a1e-…" }
+  ] }</pre>
+
+    <h3 style="margin-top:26px">5) 业务历史 · <code>conversation_sessions</code> / <code>conversation_turns</code> / <code>conversation_active</code></h3>
+    <pre class="sql">CREATE TABLE trip_chat.conversation_sessions (
+  thread_id text, session_id text, value jsonb, created_at timestamptz, updated_at timestamptz,
+  PRIMARY KEY (thread_id, session_id)
+);
+CREATE TABLE trip_chat.conversation_turns (
+  thread_id text, session_id text, sequence bigint, message_id text, value jsonb,
+  recorded_at timestamptz DEFAULT clock_timestamp(),
+  PRIMARY KEY (thread_id, session_id, sequence),
+  UNIQUE (thread_id, session_id, message_id),
+  FOREIGN KEY (thread_id, session_id) REFERENCES trip_chat.conversation_sessions (thread_id, session_id) ON DELETE CASCADE
+);
+CREATE TABLE trip_chat.conversation_active (thread_id text PRIMARY KEY, session_id text);</pre>
+    <pre class="json">// conversation_sessions.value（Header + 会话头）
+{ "title": "上海出发周末直飞", "first": 1, "group": "", "archived": false,
+  "traceSession": "9f2c4a1e-5b7d-4c3a-8e21-6d0c9b7a4e11", "traceTurn": 2, "historyCount": 2,
+  "summary": "", "summaryThrough": null,
+  "previous": { "origin": "上海", "destination": null, "startDate": "2026-12-26", "endDate": "2026-12-27", "maxTransfers": 0, "unresolved": [] },
+  "unverifiedConstraints": ["不下雨"] }
+
+// conversation_turns（一行一轮）：message_id = value->'message'->>'id'
+{ "thread_id": "03e8…", "session_id": "9f2c4a1e-…", "sequence": 2, "message_id": "msg_2",
+  "value": { "message": { "id": "msg_2", "text": "改成下周末，其他照旧。" },
+    "reply": { "text": "…", "criteria": { … }, "unverifiedConstraints": ["不下雨"], "results": { … } } },
+  "recorded_at": "2026-12-22T13:44:13.101Z" }
+
+// conversation_active：该 thread 当前会话指针
+{ "thread_id": "03e8f1789af9021fedd9e7083927ae5a193b8e8d7076c30077ba131f7a9aeb95",
+  "session_id": "9f2c4a1e-5b7d-4c3a-8e21-6d0c9b7a4e11" }</pre>
+
+    <h3 style="margin-top:26px">6) 个人偏好 · <code>trip_chat.store</code></h3>
+    <pre class="json">// LangGraph Store 表：namespace_path / key / value / created_at / updated_at
+{ "namespace_path": "tripusers:03e8f1789af9021fedd9e7083927ae5a193b8e8d7076c30077ba131f7a9aeb95",
+  "key": "preferences",
+  "value": { "origin": "上海浦东", "card": "666", "maxTransfers": 0,
+    "departAfter": "18:00", "returnDepartAfter": "19:00", "excludeDestinations": ["福州"] } }</pre>
+    <p style="margin-top:8px;font-size:13px;color:var(--muted)">偏好只允许 6 个白名单字段；旧版历史/偏好曾放在 <code>tripconversations:</code> / <code>tripturns:</code> / <code>tripmessages:</code> / <code>tripplans:</code> / <code>tripactive</code> 命名空间，现在迁移到 <code>conversation_*</code> 表（保留旧数据只读迁移与 90 天清理）。</p>
+
+    <h3 style="margin-top:26px">7) 结算 · <code>trip_ai_attempts</code> 回写</h3>
+    <pre class="json">// 示例：cache hit 5000、miss 8000、output 1200；
+// upper = 5000×40 + 8000×2000 + 1200×8000 = 25800000 nanoCNY（≈0.0258 元）
+{ "state": "settled", "finished_at": "2026-12-22T13:44:13.500Z",
+  "upper_nano_cny": 25800000, "estimated_nano_cny": 24000000, "rate": "peak",
+  "cache_hit_tokens": 5000, "cache_miss_tokens": 8000, "output_tokens": 1200, "reasoning_tokens": 0 }
+
+// trip_ai_days 从 reserved 调成实际 upper：accounted = accounted - 2129920000 + 25800000
+{ "day": "2026-12-22", "accounted_nano_cny": 25800000 }</pre>
+  </section>
+
+  <!-- ================= 三、航班库与爬取 ================= -->
+  <section class="section" id="flow-flights">
+    <div class="section-head"><span class="kicker">三 · 核心链路二：航班爬取与查询</span><h2>SQLite 快照库：四张表</h2><p>航班数据全在本地 SQLite <code>flights.db</code>。爬虫任务写 <code>flights / airports / crawler_logs</code>，查询读 <code>flights</code> 并把结果缓存在 <code>query_cache</code>。</p></div>
+
+    <div class="bl"><b>结论：</b><code>flights</code> 一行一个航班（按 <code>flightNo + origin + destination + departureTime + cardType</code> 唯一）；<code>airports</code> 维护城市↔机场；<code>crawler_logs</code> 记录父/子爬取任务；<code>query_cache</code> 是带过期时间的 JSON 缓存。</div>
+
+    <pre class="sql">CREATE TABLE flights (
+  id integer PRIMARY KEY, flightNo varchar, origin varchar, destination varchar,
+  departureTime datetime, arrivalTime datetime, availableSeats integer, aircraftType varchar,
+  cardType varchar DEFAULT '全部', has666Card boolean DEFAULT false, has2666Card boolean DEFAULT false,
+  crawledAt datetime, createdAt datetime, updatedAt datetime
+);
+CREATE TABLE airports (
+  id integer PRIMARY KEY, name varchar UNIQUE, city varchar, enableCrawl boolean DEFAULT true,
+  discoveredAt datetime, updatedAt datetime
+);
+CREATE TABLE query_cache ( cacheKey varchar(512) PRIMARY KEY, data text, expireAt datetime, createdAt datetime );
+CREATE TABLE crawler_logs (
+  id integer PRIMARY KEY, taskType varchar(50), status varchar(20), parentId integer,
+  days integer, airportCount integer, flightCount integer, details text, errorMessage text,
+  startTime datetime, endTime datetime, duration integer, createdAt datetime
+);</pre>
+
+    <div class="columns">
+      <div>
+        <h3>示例行 · <code>flights</code></h3>
+        <pre class="json">{ "id": 182341, "flightNo": "MU5137",
+  "origin": "上海虹桥", "destination": "北京首都",
+  "departureTime": "2026-12-26T09:00:00.000Z",
+  "arrivalTime": "2026-12-26T11:25:00.000Z",
+  "availableSeats": 9, "aircraftType": "A321",
+  "cardType": "666权益卡", "has666Card": true, "has2666Card": false,
+  "crawledAt": "2026-12-22T03:10:00.000Z" }</pre>
+      </div>
+      <div>
+        <h3>示例行 · <code>airports</code> / <code>crawler_logs</code></h3>
+        <pre class="json">{ "id": 12, "name": "上海虹桥", "city": "上海", "enableCrawl": true }
+
+{ "id": 9021, "taskType": "refresh_flights_daily",
+  "status": "success", "parentId": 9020, "days": 1,
+  "airportCount": 0, "flightCount": 3184,
+  "startTime": "2026-12-22T03:00:00.000Z",
+  "endTime": "2026-12-22T03:12:41.000Z", "duration": 761 }</pre>
+      </div>
+    </div>
+
+    <h3 style="margin-top:20px">示例行 · <code>query_cache</code></h3>
+    <pre class="json">{ "cacheKey": "routes:上海虹桥:2026-12-26:2026-12-27:maxTransfers=0:card=666",
+  "data": "{\"destinations\":[…]}",
+  "expireAt": "2026-12-22T15:00:00.000Z", "createdAt": "2026-12-22T13:00:00.000Z" }</pre>
+
+    <div class="callout"><p><strong>清理：</strong><code>flights</code> 按 <code>date(departureTime) &lt; 北京今天</code> 删除过期航班（或整批清理命中后清空 <code>query_cache</code>），<code>query_cache</code> 按 <code>expireAt</code> 清理，<code>crawler_logs</code> 只清非 running 且超过 <code>DATA_RETENTION_LOG_DAYS</code> 的记录。</p></div>
+  </section>
+
+  <!-- ================= 四、账号·登录·MCP·额度 ================= -->
+  <section class="section" id="flow-account">
+    <div class="section-head"><span class="kicker">四 · 核心链路三：登录 → MCP Token → 额度</span><h2>public schema：账号与每日次数</h2><p>网站登录由 Better Auth 管理（表由迁移自动创建），MCP 用户是同一数据库里的 <code>flight_mcp_users</code>；每日额度按「全站 / 用户 / 站点 / 游客 / 邮箱 / 回归」分表计数。</p></div>
+
+    <div class="bl"><b>结论：</b>站点账号通过 <code>flight_mcp_users.site_user_id</code> 绑定一个 MCP 用户（uuid）；MCP Token 形如 <code>sxf_&lt;64 hex&gt;</code>，只在数据库存 sha256 的 <code>token_hash</code>；一次 MCP 调用的鉴权+扣全站+扣用户在同一 SQL CTE 里原子完成。</div>
+
+    <div class="columns">
+      <div>
+        <h3>Better Auth 表（登录/会话）</h3>
+        <pre class="sql">user        (id, name, email UNIQUE, emailVerified, image, createdAt, updatedAt)
+session     (id, token UNIQUE, userId, expiresAt, ipAddress, userAgent,
+             cliSession boolean DEFAULT false)        // device 登录时 1 小时过期
+account     (id, accountId, providerId, userId, password?, accessToken?, …)
+verification(id, identifier, value, expiresAt)
+deviceCode  (deviceCode, userCode, userId?, expiresAt, status, …)   // CLI 设备授权
+rateLimit   (key, count, lastRequest)                              // 数据库限流</pre>
+        <p style="margin-top:8px;font-size:13px;color:var(--muted)">另：<code>flight_mcp_users</code> 上还有 <code>token_hash</code>、<code>login_email</code>、<code>site_user_id</code>、<code>otp_last_sent_at</code>、<code>email_invited</code> 列。</p>
+      </div>
+      <div>
+        <h3><code>flight_mcp_users</code> 示例行</h3>
+        <pre class="json">{ "id": "3b2f7c1a-8e4d-4a6b-9c2e-5f1d0a7b6c3e",
+  "name": "张三",
+  "active": true,
+  "token_hash": "&lt;sha256('sxf_…')&gt;",
+  "login_email": "zhangsan@example.com",
+  "site_user_id": "9f2c4a1e5b7d4c3a8e216d0c9b7a4e11",
+  "otp_last_sent_at": "2026-12-22T08:00:00.000Z",
+  "email_invited": true }</pre>
+      </div>
+    </div>
+
+    <h3 style="margin-top:22px">每日额度表（一次展示调用写的行）</h3>
+    <pre class="sql">flight_mcp_daily_quota        (day date PRIMARY KEY, calls integer)                 // MCP 全站每日总次数
+flight_mcp_user_daily_usage   (user_id uuid, day date, calls integer, PRIMARY KEY(user_id, day))
+flight_site_daily_chat        (user_id uuid, day date, calls integer, PRIMARY KEY(user_id, day))
+flight_site_guest_daily_chat  (guest_id uuid, day date, calls integer, PRIMARY KEY(guest_id, day))
+flight_site_guest_ip_daily_chat(ip_hash text, day date, calls integer, PRIMARY KEY(ip_hash, day))
+flight_site_daily_email       (day date PRIMARY KEY, calls integer)                 // 登录验证码每日上限
+flight_trip_regression_daily  (day date PRIMARY KEY, calls integer CHECK 1..6)      // 回归专用额度
+flight_trip_settings          (singleton boolean PRIMARY KEY, tracing, prompt, chat, daily_messages 0..100)</pre>
+    <pre class="json">// 某天 MCP 调用 1 次后：全站 +1，用户 +1（同一事务）
+{ "day": "2026-12-22", "calls": 482 }                                              // flight_mcp_daily_quota
+{ "user_id": "3b2f7c1a-…", "day": "2026-12-22", "calls": 7 }                        // flight_mcp_user_daily_usage
+
+// 站点登录用户当天第 3 次对话；游客另计
+{ "user_id": "3b2f7c1a-…", "day": "2026-12-22", "calls": 3 }                        // flight_site_daily_chat
+{ "guest_id": "c0ffee11-…", "day": "2026-12-22", "calls": 2 }                       // flight_site_guest_daily_chat
+{ "ip_hash": "&lt;sha256(ip)&gt;", "day": "2026-12-22", "calls": 5 }                      // flight_site_guest_ip_daily_chat
+
+// AI 开关（singleton）
+{ "singleton": true, "tracing": false, "prompt": false, "chat": true, "daily_messages": 100 }</pre>
+
+    <h3 style="margin-top:22px">示例流程：站点登录 → 发 MCP Token → 调 MCP</h3>
+    <ol class="flow">
+      <li><b>登录。</b>Better Auth 维护 <code>user / session / account / verification</code>；邮箱验证码登录走 <code>emailOTP</code>，CLI 走 <code>deviceCode</code>，数据库限流写 <code>rateLimit</code>。会话 Cookie 前缀 <code>flight-site</code>（HttpOnly）。</li>
+      <li><b>绑定 MCP 用户。</b><code>siteUser(identity)</code> 按 <code>site_user_id</code> 查 <code>flight_mcp_users</code>，没有则插入（<code>login_email</code> + <code>site_user_id</code>）。</li>
+      <li><b>发放 Token。</b><code>issue(id)</code> 生成 <code>sxf_&lt;64 hex&gt;</code>，数据库只存 <code>token_hash = sha256(token)</code>；撤销即置 <code>token_hash = NULL</code>。</li>
+      <li><b>MCP 调用扣额度。</b><code>take(token, limit)</code> 在一个 CTE 中校验 <code>active + token_hash</code>，并原子插入/累加 <code>flight_mcp_daily_quota</code> 与 <code>flight_mcp_user_daily_usage</code>；超额返回 <code>daily_quota</code>。</li>
+      <li><b>站点对话扣次数。</b><code>reserveChat</code> 写 <code>flight_site_daily_chat</code>（上限取 <code>flight_trip_settings.daily_messages</code>）；游客 <code>reserveGuestChat</code> 同时检查设备表与 IP 表。</li>
+    </ol>
+  </section>
+
+  <!-- ================= 五、模型金额账本 ================= -->
+  <section class="section" id="flow-budget">
+    <div class="section-head"><span class="kicker">五 · 核心链路四：模型金额账本</span><h2>trip_ai：预留 → 结算 / 未知</h2><p>独立于航班库和对话：每次模型调用先按上限 <strong>预留</strong>，拿到真实 token 后 <strong>结算</strong> 成实际金额，失败则标 <strong>unknown</strong> 保留预留；金额单位是「nano 元」（1 元 = 1,000,000,000 nano）。</p></div>
+
+    <div class="bl"><b>结论：</b><code>trip_ai_settings</code> 存全站每日上限（默认 5 元，且必须是 0.01 元的整数倍）；<code>trip_ai_days</code> 按北京时间存当日已计入金额；<code>trip_ai_attempts</code> 一行一次 HTTP 尝试——<code>pending → settled / unknown</code>。</div>
+
+    <pre class="sql">CREATE TABLE trip_ai_settings (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  limit_nano_cny bigint CHECK (limit_nano_cny BETWEEN 0 AND 9007199250000000 AND limit_nano_cny % 10000000 = 0)
+);
+CREATE TABLE trip_ai_days ( day date PRIMARY KEY, accounted_nano_cny bigint NOT NULL CHECK (>= 0) );
+CREATE TABLE trip_ai_attempts (
+  id uuid PRIMARY KEY, budget_day date NOT NULL REFERENCES trip_ai_days(day),
+  started_at timestamptz NOT NULL, finished_at timestamptz,
+  channel text NOT NULL CHECK (channel IN ('chat','interpret')),
+  model text NOT NULL, tariff_version text NOT NULL,
+  state text NOT NULL CHECK (state IN ('pending','unknown','settled')),
+  reserved_nano_cny bigint NOT NULL CHECK (reserved_nano_cny > 0),
+  upper_nano_cny bigint CHECK (0 <= upper_nano_cny <= reserved_nano_cny),
+  estimated_nano_cny bigint CHECK (0 <= estimated_nano_cny <= upper_nano_cny),
+  rate text, cache_hit_tokens integer, cache_miss_tokens integer,
+  output_tokens integer, reasoning_tokens integer,
+  question_id text CHECK (question_id ~ '^[a-f0-9]{64}$'),
+  source text CHECK (source IN ('user','regression')),
+  user_id text, message_id text
+);</pre>
+
+    <div class="columns">
+      <div>
+        <h3>常量与示例数值</h3>
+        <pre class="json">// trip_ai_settings
+{ "singleton": true, "limit_nano_cny": 5000000000 }   // 5.00 元
+
+// MAX_ATTEMPT_NANO_CNY（单次尝试预留上限）
+1048576×2000 + 4096×8000 = 2129920000 nanoCNY（≈2.13 元）</pre>
+      </div>
+      <div>
+        <h3>一次调用的三态</h3>
+        <pre class="json">reserve → { state:"pending", reserved:2129920000 }
+settle  → { state:"settled", upper:25800000, estimated:24000000,
+            cache_hit:5000, cache_miss:8000, output:1200, rate:"peak" }
+失败    → { state:"unknown", finished_at:"…" }   // 预留保留</pre>
+      </div>
+    </div>
+
+    <h3 style="margin-top:20px">reserve / settle 的 SQL 语义</h3>
+    <pre class="sql">-- reserve（一个 CTE）：行锁检查上限 → 累加 trip_ai_days → 插入 pending 尝试
+WITH settings AS MATERIALIZED (SELECT COALESCE(limit_nano_cny, $2) AS cap FROM trip_ai_settings WHERE singleton FOR SHARE),
+allocation AS (
+  INSERT INTO trip_ai_days (day, accounted_nano_cny) SELECT BEIJING_DAY, $1 FROM settings WHERE $1 &lt;= cap
+  ON CONFLICT (day) DO UPDATE SET accounted_nano_cny = trip_ai_days.accounted_nano_cny + EXCLUDED.accounted_nano_cny
+  WHERE trip_ai_days.accounted_nano_cny + EXCLUDED.accounted_nano_cny &lt;= (SELECT cap FROM settings)
+  RETURNING day
+)
+INSERT INTO trip_ai_attempts (id, budget_day, started_at, channel, model, tariff_version, state, reserved_nano_cny, question_id, source, user_id, message_id)
+SELECT … FROM allocation;
+
+-- settle：只结算 pending；把 days 从 reserved 调成 upper
+UPDATE trip_ai_attempts SET state='settled', upper_nano_cny=…, estimated_nano_cny=…, cache_hit_tokens=…, … WHERE id=$1 AND state='pending';
+UPDATE trip_ai_days d SET accounted_nano_cny = d.accounted_nano_cny - r.reserved_nano_cny + r.upper_nano_cny FROM receipt r …;</pre>
+  </section>
+
+  <!-- ================= 六、trip_chat 表清单 ================= -->
+  <section class="section" id="trip-chat">
+    <div class="section-head"><span class="kicker">六 · trip_chat schema 表清单</span><h2>LangGraph 状态 · 会话历史 · 流式 journal</h2><p>这一块是对话能力的核心存储；表结构与恢复机制已在配套文档展开，这里给出清单与每张表「存一行什么」的速查。</p></div>
+
+    <div class="bl"><b>结论：</b><code>trip_chat</code> 分四组表——LangGraph 持久化（<code>checkpoints / checkpoint_blobs / checkpoint_writes / checkpoint_migrations</code> + <code>store / store_migrations</code>）、业务历史（<code>conversation_sessions / conversation_turns / conversation_plans / conversation_active</code>）、流式 journal（<code>stream_requests</code>）、保留检查（<code>history_retention_inspections</code>）。</div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>表</th><th>主键 / 外键</th><th>一行是什么</th><th>关键列</th></tr></thead>
+      <tbody>
+        <tr><td><code>checkpoints</code></td><td>PK <code>(thread_id, checkpoint_ns, checkpoint_id)</code></td><td>图的一个 superstep 快照（版本指针 + ts + metadata）</td><td><code>parent_checkpoint_id</code>、<code>checkpoint</code> JSONB、<code>metadata</code></td></tr>
+        <tr><td><code>checkpoint_blobs</code></td><td>PK <code>(thread_id, checkpoint_ns, channel, version)</code></td><td>某个 channel 某个版本的序列化值（bytea）</td><td><code>type</code>、<code>blob</code></td></tr>
+        <tr><td><code>checkpoint_writes</code></td><td>PK 含 <code>checkpoint_id, task_id, idx</code></td><td>每个 task 的输出 / pending writes</td><td><code>task_id</code>、<code>task_path</code>、<code>channel</code>、<code>blob</code></td></tr>
+        <tr><td><code>store</code></td><td>PK <code>(namespace_path, key)</code></td><td>LangGraph Store 的键值：个人偏好（<code>tripusers:&lt;thread&gt;/preferences</code>）及历史遗留命名空间</td><td><code>namespace_path</code>、<code>key</code>、<code>value</code> JSONB</td></tr>
+        <tr><td><code>conversation_sessions</code></td><td>PK <code>(thread_id, session_id)</code></td><td>一次业务会话的头：标题、首轮序号、当前摘要/条件/计数</td><td><code>value</code> JSONB（Header）</td></tr>
+        <tr><td><code>conversation_turns</code></td><td>PK <code>(thread_id, session_id, sequence)</code>；UNIQUE <code>(thread, session, message_id)</code>；FK → sessions ON DELETE CASCADE</td><td>一轮对话的完整 Turn（message + reply）</td><td><code>sequence</code>、<code>message_id</code>、<code>value</code> JSONB、<code>recorded_at</code></td></tr>
+        <tr><td><code>conversation_plans</code></td><td>PK <code>(thread_id, session_id, plan_id)</code>；FK → sessions ON DELETE CASCADE</td><td>用户保存的行程方案</td><td><code>value</code> JSONB（ConversationPlan）</td></tr>
+        <tr><td><code>conversation_active</code></td><td>PK <code>thread_id</code></td><td>该账号当前活跃会话指针</td><td><code>session_id</code></td></tr>
+        <tr><td><code>stream_requests</code></td><td>PK <code>(account, session, request)</code></td><td>一次流式回答的事件流与所有权</td><td><code>owner</code>、<code>events</code> JSONB、<code>terminal</code>、<code>expires</code></td></tr>
+        <tr><td><code>history_retention_inspections</code></td><td>PK <code>thread_id</code></td><td>历史保留巡检的时间戳</td><td><code>inspected_at</code></td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="callout"><p><strong>下一步：</strong>checkpoint 每个 superstep 写什么、<code>exec</code> channel 怎么支撑断点续跑、恢复的三条链（续跑 / 放弃 / 兜底重建）——见 <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">行程助手 · Checkpoint 存什么、如何恢复</a>。</p></div>
+  </section>
+
+  <!-- ================= 七、清理与运维表 ================= -->
+  <section class="section" id="maintenance">
+    <div class="section-head"><span class="kicker">七 · 清理与运维表</span><h2>保留规则与健康采样</h2><p>清理分成三条独立任务 + 两张运维表；互不覆盖，各自有开关与默认值。</p></div>
+
+    <div class="bl"><b>结论：</b>对话相关的保留有 90 天（业务历史 tombstone）、30 天（retention sweep，默认关闭/dry-run）、每 thread 最新 2 个且 24h 前（checkpoint pruning，生产默认开启）；流式 journal 7 天；额度/用量表 90 天；另有模型金额账本按自然日与采样表。</div>
+
+    <div class="table-scroll"><table>
+      <thead><tr><th>任务 / 表</th><th>触发与默认</th><th>作用对象</th><th>行为</th></tr></thead>
+      <tbody>
+        <tr><td>retention sweep（<code>retention.postgres.ts</code> / <code>retention.sqlite.ts</code>）</td><td><code>DATA_RETENTION_ENABLED</code> 默认 false；<code>DATA_RETENTION_DRY_RUN</code> 默认 true；<code>DATA_RETENTION_CONVERSATION_DAYS</code> 30 天</td><td><code>trip_chat.checkpoints/blobs/writes</code>、5 张 usage 表、SQLite <code>flights/query_cache/crawler_logs</code></td><td>过期 checkpoint 与孤儿 blob/writes；usage 表按 90 天；SQLite 过期航班/缓存/日志</td></tr>
+        <tr><td>checkpoint pruning（<code>checkpoint-pruning.ts</code>）</td><td><code>CHECKPOINT_PRUNING_ENABLED</code> 生产默认 true；<code>CHECKPOINT_KEEP_LATEST</code> 2；<code>CHECKPOINT_MIN_AGE_HOURS</code> 24</td><td><code>trip_chat.checkpoints/blobs/writes</code></td><td>每个 <code>(thread, checkpoint_ns)</code> 保留最新 2 个、仅删 24h 前且孤儿引用；按 <code>MAX_THREAD_CHECKPOINTS</code> / 每次上限分页</td></tr>
+        <tr><td>history retention（<code>history-retention.ts</code>）</td><td><code>HISTORY_RETENTION_ENABLED</code> 生产默认 true；固定 90 天</td><td><code>conversation_turns</code>、<code>stream_requests</code>、旧 <code>store</code> 副本、必要时 checkpoint 三表</td><td>把过期 turn 改写成 tombstone（<code>kind='expired-trip-history-v1'</code>，保留 message_id 唯一性），清空过期流式 payload，必要时删该 thread 的 checkpoint</td></tr>
+        <tr><td><code>stream_requests</code></td><td>写入时设置 <code>expires = now + 7 天</code></td><td>同表</td><td>过期后只保留小 tombstone，不再重放</td></tr>
+        <tr><td><code>history_retention_inspections</code></td><td>history retention 巡检时写</td><td>thread</td><td>记录最近巡检时间，避免重复扫描</td></tr>
+        <tr><td><code>maintenance_database_samples</code></td><td>数据库预算任务每日采样</td><td>本表</td><td><code>day</code>、<code>sampled_at</code>、<code>bytes</code>（库大小）</td></tr>
+        <tr><td><code>analytics_pageviews</code> / <code>analytics_rate_limits</code></td><td>访问统计开启时</td><td>同表</td><td>PV 明细（event_id / visitor_id / path / referrer / occurred_at）与限流计数；只保留当前上海日 + 前 89 天</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ================= 八、约束与速查 ================= -->
+  <section class="section" id="constraints">
+    <div class="section-head"><span class="kicker">八 · 约束与速查</span><h2>跨表约定与易混点</h2><p>把这些固定规则记住，读表就不会歧义。</p></div>
+
+    <div class="columns">
+      <div>
+        <h3>ID 与时间</h3>
+        <ul class="flow">
+          <li><b>thread_id</b> = <code>sha256("suixinfei-trip-conversation-v1:" + accountId)</code>；对话相关的 <code>checkpoints / store / conversation_* / stream_requests</code> 都用它隔离（<code>stream_requests.account</code> 也存 thread_id）。</li>
+          <li><b>session_id</b> 是业务会话 uuid；<b>message_id</b> 是消息 id（<code>/^[\w-]{1,64}$/</code>），在 <code>(thread, session)</code> 内唯一。</li>
+          <li><b>MCP token</b> = <code>sxf_</code> + 64 hex；数据库只存 <code>sha256</code> 的 <code>token_hash</code>；<code>flight_mcp_users.id</code> 是 uuid。</li>
+          <li><b>日期</b>：额度/账本/航班过期按<strong>北京时间</strong>自然日；<code>day</code> 是 <code>date</code>；<code>stream_requests.expires</code> 是 epoch 毫秒。</li>
+          <li><b>金额</b>：nano 元（1 元 = 1e9 nano）；<code>limit_nano_cny</code> 必须是 10,000,000（0.01 元）的整数倍；<code>accounted_nano_cny</code> 含预留。</li>
+        </ul>
+      </div>
+      <div>
+        <h3>一致性与并发</h3>
+        <ul class="flow">
+          <li><b>advisory lock</b>：初始化 schema 用 <code>pg_advisory_xact_lock(1050901, 1..3)</code>（账本/额度/登录）；对话写入按 thread 哈希加锁；清理/巡检用全局或 thread 锁。</li>
+          <li><b>原子计数</b>：额度扣减用单条 CTE <code>INSERT … ON CONFLICT DO UPDATE … WHERE calls &lt; limit</code>；预算 <code>reserve</code> 在行锁下检查 <code>trip_ai_settings</code> 上限。</li>
+          <li><b>唯一性</b>：<code>flights</code> 唯一键 <code>(flightNo, origin, destination, departureTime, cardType)</code>；<code>conversation_turns</code> 唯一 <code>(thread, session, message_id)</code>；<code>flight_mcp_users.token_hash / login_email / site_user_id</code> 各自唯一。</li>
+          <li><b>级联</b>：<code>conversation_turns</code> / <code>conversation_plans</code> 随 <code>conversation_sessions</code> 级联删除（<code>ON DELETE CASCADE</code>）。</li>
+          <li><b>tombstone</b>：过期 turn 不物理删，改写成 <code>kind='expired-trip-history-v1'</code> 的标记，保留 <code>message_id</code> 唯一性，避免旧 ID 复活。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <details>
+    <summary>源码定位与依据</summary>
+    <p>SQLite 实体：<code>backend/src/modules/flight/entities/flight.entity.ts</code>（<code>flights</code>）、<code>airport.entity.ts</code>（<code>airports</code>）、<code>backend/src/modules/route/entities/query-cache.entity.ts</code>、<code>backend/src/modules/crawler/entities/crawler-log.entity.ts</code>。<br>
+    public schema：<code>backend/src/modules/route/flight-mcp-quota.ts</code>（账号/额度/开关 DDL 与原子计数）、<code>backend/auth/site-auth.cjs</code>（Better Auth 配置与插件）、<code>backend/src/modules/analytics/analytics.service.ts</code>、<code>backend/src/modules/maintenance/database-budget.service.ts</code>。<br>
+    trip_ai：<code>backend/src/modules/route/trip-ai-ledger.ts</code>（DDL / reserve / settle / markUnknown）、<code>trip-ai-budget.ts</code>（question_id 作用域）、<code>trip-ai-pricing.ts</code>（单价与上限）。<br>
+    trip_chat：<code>backend/src/modules/route/trip-conversation-history.ts</code>、<code>trip-stream-journal.ts</code>、<code>trip-personal-memory.ts</code>、<code>trip-conversation.service.ts</code>（LangGraph checkpointer / <code>state</code> channels）、<code>maintenance/history-retention.ts</code>。<br>
+    文档中所有示例行均为合成示意（ID、邮箱、数字为演示值），不代表真实用户数据或生产记录。</p>
+  </details>
+
+  <footer class="footer"><span>结论：SQLite 存航班快照；Postgres public 存登录/MCP/额度/账本/统计；Postgres trip_chat 存 LangGraph checkpoint、会话历史、流式 journal。核心链路按「扣次数 → 预留 → 图 checkpoint → 流式 → 历史 → 偏好 → 结算」落表。</span><span><a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">看 Checkpoint 文档 →</a> · <a href="#overview">回到存储全景</a></span></footer>
+</main>
+<script>
+(() => {
+  const toggle = document.getElementById('theme-toggle');
+  toggle.addEventListener('click', () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+  });
+})();
+</script>
+</body>
+</html>
