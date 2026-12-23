@@ -142,7 +142,7 @@ export class TripConversationHistory {
     return value ? structuredClone(value) : undefined;
   }
 
-  async save(thread: string, memory: Partial<ConversationMemory>) {
+  async save(thread: string, memory: Partial<ConversationMemory>, activate = true) {
     if (!memory.turns?.length || !memory.traceSession) return;
     const session = memory.traceSession;
     const count = memory.historyCount ?? memory.traceTurn ?? memory.turns.length;
@@ -165,7 +165,7 @@ export class TripConversationHistory {
         records.set(session, { record: { session_id: session, value: structuredClone(next(old?.record.value)), created_at: old?.record.created_at ?? now, updated_at: now }, turns, plans: old?.plans ?? new Map() });
         this.local.set(thread, records);
       }
-      this.active.set(thread, session);
+      if (activate) this.active.set(thread, session);
       return;
     }
     await this.transaction(async client => {
@@ -178,9 +178,15 @@ export class TripConversationHistory {
           await client.query('INSERT INTO trip_chat.conversation_turns (thread_id, session_id, sequence, message_id, value) VALUES ($1, $2, $3, $4, $5::jsonb)', [thread, session, first + index, turn.message.id, JSON.stringify(turn)]);
         }
       }
-      await client.query(`INSERT INTO trip_chat.conversation_active (thread_id, session_id) VALUES ($1, $2)
+      if (activate) await client.query(`INSERT INTO trip_chat.conversation_active (thread_id, session_id) VALUES ($1, $2)
         ON CONFLICT (thread_id) DO UPDATE SET session_id = EXCLUDED.session_id`, [thread, session]);
     });
+  }
+
+  async setActive(thread: string, session: string | null) {
+    if (this.pool) await this.pool.query(`INSERT INTO trip_chat.conversation_active (thread_id, session_id) VALUES ($1, $2)
+      ON CONFLICT (thread_id) DO UPDATE SET session_id = EXCLUDED.session_id`, [thread, session]);
+    else this.active.set(thread, session);
   }
 
   async sequenceForMessage(thread: string, session: string, id: string): Promise<number | undefined> {
@@ -312,9 +318,7 @@ export class TripConversationHistory {
   }
 
   async detach(thread: string) {
-    if (this.pool) await this.pool.query(`INSERT INTO trip_chat.conversation_active (thread_id, session_id) VALUES ($1, NULL)
-      ON CONFLICT (thread_id) DO UPDATE SET session_id = NULL`, [thread]);
-    else this.active.set(thread, null);
+    await this.setActive(thread, null);
   }
 
   async purgeLegacy(thread: string) {

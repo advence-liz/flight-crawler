@@ -3,13 +3,13 @@ import { createPortal } from 'react-dom';
 import { AimOutlined, ArrowRightOutlined, FolderOpenOutlined, HistoryOutlined, PlusOutlined } from '@ant-design/icons';
 import { Sender } from '@ant-design/x';
 import { Alert, Button, Drawer, Grid, Modal, Spin } from 'antd';
-import { useChat } from '@ai-sdk/react';
+import { Chat, useChat } from '@ai-sdk/react';
 import {
   getTripConversation, getTripConversationSessions, getTripPlans, resetTripConversation, resumeTripConversation,
-  saveTripPlan, SiteRequestError, updateTripPlan, updateTripSession,
-  type TripConversationPage, type TripConversationSession, type TripPlan, type TripSessionFilters,
+  saveTripPlan, sendTripMessage, SiteRequestError, updateTripPlan, updateTripSession,
+  type TripConversationPage, type TripConversationSession, type TripConversationTurn, type TripPlan, type TripSessionFilters,
 } from '@/api/site-auth';
-import { restoreTripMessages, tripChatTransport, tripMessageText, type TripChatUiMessage } from '@/api/trip-chat-transport';
+import { createTripChatTransport, restoreTripMessages, tripMessageText, type TripChatUiMessage } from '@/api/trip-chat-transport';
 import TripMarkdown from './TripMarkdown';
 import { FlightDetails, FlightOptions, SearchCriteria } from './TripResult';
 import TripMascot from './TripMascot';
@@ -80,13 +80,42 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     queue.current = result.catch(() => {});
     return result;
   }, []);
-  const { messages, sendMessage, setMessages, status, error, clearError, stop } = useChat<TripChatUiMessage>({
-    transport: tripChatTransport,
-    onError: () => { failed.current = true; },
-    onFinish: ({ message, isError, isAbort }) => {
-      if (mounted.current && !isError && !isAbort && message.metadata?.sessionId) finished.current(message.metadata.sessionId);
-    },
-  });
+  const sessionChats = useRef(new Map<string, Chat<TripChatUiMessage>>());
+  const [chatKey, setChatKey] = useState('new');
+  const [generating, setGenerating] = useState<ReadonlySet<string>>(new Set());
+  const chatFor = useCallback((key: string): Chat<TripChatUiMessage> => {
+    const existing = sessionChats.current.get(key);
+    if (existing) return existing;
+    const chat = new Chat<TripChatUiMessage>({
+      transport: createTripChatTransport({ fetch: (...args) => fetch(...args), send: sendTripMessage, get: getTripConversation }),
+      onError: () => { failed.current = true; },
+      onFinish: ({ message, isError, isAbort }) => {
+        setGenerating(prev => { const next = new Set(prev); next.delete(key); return next; });
+        const sid = message.metadata?.sessionId;
+        if (!isError && !isAbort && sid) {
+          if (key !== sid) {
+            sessionChats.current.delete(key);
+            sessionChats.current.set(sid, chat);
+            if (selectedId.current === null && key === 'new') { selectedId.current = sid; setChatKey(sid); }
+          }
+          if (mounted.current) finished.current(sid);
+        }
+      },
+    });
+    sessionChats.current.set(key, chat);
+    return chat;
+  }, []);
+  const switchChat = useCallback((sessionId: string | null, turns: TripConversationTurn[]) => {
+    const key = sessionId ?? 'new';
+    const chat = chatFor(key);
+    if (chat.status !== 'submitted' && chat.status !== 'streaming') {
+      chat.messages = restoreTripMessages(turns);
+    }
+    chat.clearError();
+    selectedId.current = sessionId;
+    setChatKey(key);
+  }, [chatFor]);
+  const { messages, sendMessage, setMessages, status, error, stop } = useChat<TripChatUiMessage>({ chat: chatFor(chatKey) });
   const pending = status === 'submitted' || status === 'streaming';
   const lastParts = messages[messages.length - 1]?.parts ?? [];
   const progress = lastParts.slice().reverse().flatMap(part => part.type === 'data-trip-progress' ? [part.data.stage] : [])[0];
@@ -96,6 +125,7 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     : activeStep ? `正在${activeStep.label}${activeStep.detail ? `：${activeStep.detail}` : ''}…`
       : progress === 'searching' ? '正在查询航班快照…' : progress === 'answering' ? '正在整理回答…' : '正在处理需求…';
   const busy = pending || loading || working || earlierLoading;
+  const switchingBusy = loading || working || earlierLoading;
   const archived = session?.archived === true;
   const selectedPlan = plans.find(plan => plan.id === planId);
   const planDirty = !!selectedPlan && (planTitle !== selectedPlan.title || planNotes !== selectedPlan.notes);
@@ -128,10 +158,9 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
         drafts.current.delete(key);
       }
     }
-    selectedId.current = page.sessionId;
+    switchChat(page.sessionId, page.turns);
     setSession(page.session);
     setNewGroup(page.session?.group ?? '');
-    setMessages(restoreTripMessages(page.turns));
     setHasMore(page.hasMore);
     setBefore(page.before);
     setDraft(drafts.current.get(page.sessionId ?? 'new') ?? '');
@@ -139,8 +168,7 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     setPlanTitle(''); setPlanNotes(''); setPlansError(''); setNotice('');
     scrollRestore.current = undefined;
     retry.current = undefined;
-    clearError();
-  }, [clearError, setMessages]);
+  }, [switchChat]);
 
   const loadPlans = useCallback(async (id: string, offset = 0) => {
     const page = await exclusive(() => getTripPlans(id, offset, controller.current.signal));
@@ -167,8 +195,9 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     mounted.current = true;
     controller.current = new AbortController();
     void restoreCurrent();
-    return () => { mounted.current = false; controller.current.abort(); void stop(); };
-  }, [restoreCurrent, stop]);
+    const chats = sessionChats.current;
+    return () => { mounted.current = false; controller.current.abort(); for (const chat of chats.values()) void chat.stop(); };
+  }, [restoreCurrent]);
   useEffect(() => {
     if (loading || pending || working || sending.current) return;
     const timer = window.setTimeout(() => { if (!sending.current) void loadSessions(); }, 200);
@@ -190,22 +219,19 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
   }, [messages.length, pending, error, presentation]);
 
   finished.current = id => {
-    retry.current = undefined;
-    const previousId = selectedId.current;
-    selectedId.current = id;
-    drafts.current.delete(previousId ?? 'new');
-    setWorking(true);
+    const isActive = selectedId.current === id;
+    if (isActive) { retry.current = undefined; drafts.current.delete(id ?? 'new'); setWorking(true); }
     void exclusive(() => getTripConversation(controller.current.signal, { sessionId: id })).then(page => {
       if (mounted.current && selectedId.current === id) { setSession(page.session); setNewGroup(page.session?.group ?? ''); }
-    }).catch(error => { if (mounted.current) setActionError(problem(error, '回答已生成，但没能更新会话信息，请刷新恢复。')); })
-      .finally(() => { if (mounted.current) { setWorking(false); setSidebarRevision(value => value + 1); } });
+    }).catch(error => { if (mounted.current && selectedId.current === id) setActionError(problem(error, '回答已生成，但没能更新会话信息，请刷新恢复。')); })
+      .finally(() => { if (mounted.current) { if (isActive) setWorking(false); setSidebarRevision(value => value + 1); } });
   };
 
   function canLeavePlan() { return !planDirty || window.confirm('行程修改尚未保存，确定放弃这些修改？'); }
   function rememberDraft() { drafts.current.set(selectedId.current ?? 'new', draft); }
 
   async function openSession(item: TripConversationSession) {
-    if (busy || sending.current || item.id === selectedId.current || !canLeavePlan()) return;
+    if (switchingBusy || sending.current || item.id === selectedId.current || !canLeavePlan()) return;
     rememberDraft(); setWorking(true); setActionError(''); setHistoryError(''); setMobileSessions(false);
     try {
       const page = await exclusive(() => item.archived || item.expired ? getTripConversation(controller.current.signal, { sessionId: item.id })
@@ -218,7 +244,7 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
   }
 
   async function newConversation() {
-    if (busy || sending.current || !canLeavePlan()) return;
+    if (switchingBusy || sending.current || !canLeavePlan()) return;
     rememberDraft(); setWorking(true); setActionError('');
     try {
       await exclusive(resetTripConversation);
@@ -244,20 +270,24 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     finally { if (mounted.current) setEarlierLoading(false); }
   }
 
-  async function send(input: string) {
+  function send(input: string) {
     const content = input.trim();
     if (!content || content.length > 500 || busy || historyError || archived || !tripAgentEnabled || sending.current) return;
     sending.current = true; failed.current = false; cancelled.current = false; setDraft(''); setActionError(''); setNotice('');
+    setGenerating(prev => { const next = new Set(prev); next.add(selectedId.current ?? 'new'); return next; });
     const attempt = retry.current?.text === content && retry.current.sessionId === selectedId.current
       ? retry.current : { id: crypto.randomUUID(), text: content, sessionId: selectedId.current };
     retry.current = attempt;
-    try {
-      await sendMessage({ id: attempt.id, role: 'user', parts: [{ type: 'text', text: content }], metadata: { sessionId: attempt.sessionId } });
+    const snapshot = messages;
+    const applySnapshot = setMessages;
+    const request = sendMessage({ id: attempt.id, role: 'user', parts: [{ type: 'text', text: content }], metadata: { sessionId: attempt.sessionId } });
+    sending.current = false;
+    void request.catch(() => {}).then(() => {
       if (mounted.current && (failed.current || cancelled.current)) {
-        setMessages(messages); setDraft(current => current || content);
+        applySnapshot(snapshot); setDraft(current => current || content);
         if (cancelled.current) setNotice('已停止等待。请求可能仍在服务端处理，稍后可重新加载对话查看结果。');
       }
-    } finally { sending.current = false; }
+    });
   }
 
   function refreshConversation() {
@@ -340,7 +370,7 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
   const groupEditor = session && <div className={styles.groupEditor}><label htmlFor="trip-session-group">分组</label><input id="trip-session-group" aria-label="会话分组" placeholder="未分组" maxLength={40} value={newGroup} disabled={busy} onChange={event => setNewGroup(event.target.value)} /><Button size="small" disabled={busy || newGroup.trim() === session.group} onClick={() => void editSession({ group: newGroup.trim() })}>保存分组</Button></div>;
   const groups = [...new Set(sessions.map(item => item.group || '未分组'))];
   const sidebar = <div className={styles.sidebar} data-testid="session-sidebar">
-    <div className={styles.sidebarHeading}><h2>我的会话</h2><Button type="primary" icon={<PlusOutlined />} onClick={() => void newConversation()} disabled={busy}>新对话</Button></div>
+    <div className={styles.sidebarHeading}><h2>我的会话</h2><Button type="primary" icon={<PlusOutlined />} onClick={() => void newConversation()} disabled={switchingBusy}>新对话</Button></div>
     {floating && <section className={styles.drawerManagement} aria-label="当前会话管理"><strong>{session?.title ?? '新对话'}</strong>{sessionActions}<Button size="small" disabled={busy} onClick={refreshConversation}>重新加载对话</Button>{groupEditor}</section>}
     <label className={styles.search}><HistoryOutlined /><input aria-label="搜索会话" placeholder="搜索会话或分组" maxLength={80} value={query} disabled={pending || working} onChange={event => setQuery(event.target.value)} /></label>
     <div className={styles.filters}><select aria-label="会话状态" value={sessionState} disabled={pending || working} onChange={event => setSessionState(event.target.value)}>
@@ -349,7 +379,7 @@ export default function TripAgent({ enabled: tripAgentEnabled, presentation, con
     <div className={styles.sessionList} aria-label="会话列表">
       {groups.map(group => <section key={group}><h3>{group}</h3>{sessions.filter(item => (item.group || '未分组') === group).map(item =>
         <button key={item.id} type="button" className={item.id === session?.id ? styles.activeSession : undefined} aria-label={`打开会话：${item.title}`} aria-current={item.id === session?.id ? 'page' : undefined}
-          disabled={busy || sessionsLoading} onClick={() => void openSession(item)}><span>{item.title}</span><small>{timestamp(item.updatedAt)}{item.archived ? ' · 已归档' : ''}</small></button>)}</section>)}
+          disabled={switchingBusy || sessionsLoading} onClick={() => void openSession(item)}><span>{item.title}</span><small>{timestamp(item.updatedAt)}{item.archived ? ' · 已归档' : ''}{generating.has(item.id) ? ' · 生成中' : ''}</small></button>)}</section>)}
       {sessionsLoading && <p role="status">正在加载会话…</p>}
       {!sessionsLoading && !sessionsError && !sessions.length && <p className={styles.muted}>{query || groupFilter ? '没有匹配的会话，试试其他关键词。' : sessionState === 'archived' ? '还没有归档会话。' : '开始一次规划，完成的对话会保存在这里。'}</p>}
       {sessionsError && <Alert type="error" message={sessionsError} action={<Button size="small" disabled={busy || sessionsLoading} onClick={() => void loadSessions()}>重试</Button>} />}

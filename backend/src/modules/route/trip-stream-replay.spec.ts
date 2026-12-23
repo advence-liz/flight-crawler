@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { TripStreamEnvelope } from './trip-stream-journal';
 import { TripConversationService } from './trip-conversation.service';
+import { stepAgent } from './trip-agent.fixture';
 import { AiTripController } from './ai-trip.controller';
 
 function responseFixture() {
@@ -12,7 +13,7 @@ function responseFixture() {
 it('GET replays durable cursors with read authentication only and isolates account/session', async () => {
   const account = randomUUID();
   const chat = jest.fn(async (_a, _b, _c, _d, emit) => { emit({ type: 'text-delta', delta: '合成回复' }); return { text: '合成回复' }; });
-  const service = new TripConversationService({ chat } as never);
+  const service = new TripConversationService(stepAgent(chat) as never);
   const reserve = jest.fn().mockResolvedValue(undefined);
   const frames: TripStreamEnvelope[] = [];
   const input = { id: 'replay', text: '合成问题', sessionId: null };
@@ -49,7 +50,7 @@ it('GET disconnect releases readers while paid work completes; terminal errors c
   const account = randomUUID();
   const chat = jest.fn(async () => { started(); await wait; return { text: '完成' }; });
   const reserve = jest.fn().mockResolvedValue(undefined);
-  const service = new TripConversationService({ chat } as never);
+  const service = new TripConversationService(stepAgent(chat) as never);
   const frames: TripStreamEnvelope[] = [];
   const input = { id: 'disconnect-get', text: '合成问题', sessionId: null };
   const pending = service.sendMessage(account, input, reserve, undefined, frame => frames.push(frame));
@@ -90,7 +91,7 @@ it('bounds GET readers and rejects unauthenticated access before reading', async
 it('journal write failure surfaces a terminal notice and never repeats a paid attempt', async () => {
   const account = randomUUID();
   const chat = jest.fn(async (_a, _b, _c, _d, emit) => { emit({ type: 'text-delta', delta: '合成' }); return { text: '合成' }; });
-  const service = new TripConversationService({ chat } as never);
+  const service = new TripConversationService(stepAgent(chat) as never);
   const context = await service['getStore']();
   const original = context.journal.append.bind(context.journal);
   const append = jest.spyOn(context.journal, 'append');
@@ -117,8 +118,8 @@ const database = process.env.TEST_TRIP_AI_DATABASE_URL;
   const began = new Promise<void>(resolve => { started = resolve; });
   const chat = jest.fn(async (_a, _b, _c, _d, emit) => { emit({ type: 'text-delta', delta: '跨实例' }); started(); await wait; return { text: '跨实例' }; });
   const siblingChat = jest.fn();
-  const first = new TripConversationService({ chat } as never);
-  const second = new TripConversationService({ chat: siblingChat } as never);
+  const first = new TripConversationService(stepAgent(chat) as never);
+  const second = new TripConversationService(stepAgent(siblingChat) as never);
   const reserve = jest.fn().mockResolvedValue(undefined);
   const account = randomUUID();
   const frames: TripStreamEnvelope[] = [];

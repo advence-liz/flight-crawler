@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { TripConversationHistory, type ConversationTurn } from '../route/trip-conversation-history';
 import { TripConversationService } from '../route/trip-conversation.service';
 import type { TripAgentService } from '../route/trip-agent.service';
+import { stepAgent } from '../route/trip-agent.fixture';
 import { expireHistory } from './history-retention';
 import { TripStreamJournal } from '../route/trip-stream-journal';
 const database = process.env.TEST_TRIP_AI_DATABASE_URL;
@@ -19,6 +20,7 @@ const options = { dryRun: false, days: 90, maxThreads: 50, maxTurns: 100 };
     }
   });
   afterAll(async () => { await pool.end(); });
+  const sessionThread = (thread: string, session: string) => createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${thread}:${session}`).digest('hex');
   const fixture = async (count = 28, old = 8) => {
     const thread = `history-ttl-${randomUUID()}`, session = randomUUID(); threads.push(thread);
     const turns: ConversationTurn[] = Array.from({ length: count }, (_, n) => ({ message: { id: `ttl-${n + 1}`, text: `question ${n + 1}` }, reply: { text: `reply ${n + 1}` } }));
@@ -81,40 +83,49 @@ const options = { dryRun: false, days: 90, maxThreads: 50, maxTurns: 100 };
     expect((await history.page(f.thread, f.session)).turns).toHaveLength(20);
   });
   it('keeps incomplete personal-memory updates safe instead of discarding their checkpoint', async () => {
-    const { createHash } = await import('node:crypto'); const account = `ttl-pending-${randomUUID()}`;
+    const account = `ttl-pending-${randomUUID()}`;
     const thread = createHash('sha256').update(`suixinfei-trip-conversation-v1:${account}`).digest('hex'); threads.push(thread);
-    const service = new TripConversationService({ chat: async () => ({ text: 'fixture reply' }) } as unknown as TripAgentService);
+    const service = new TripConversationService(stepAgent(async () => ({ text: 'fixture reply' })) as unknown as TripAgentService);
     const previous = process.env.TRIP_CHAT_DATABASE_URL; process.env.TRIP_CHAT_DATABASE_URL = database;
+    let session: string | undefined;
     try {
       await service.send(account, { id: 'pending-1', text: 'fixture pending memory' }, async () => {});
+      session = (await history.current(thread))!;
       const context = await Reflect.get(service, 'store');
-      await context.graph.updateState({ configurable: { thread_id: thread } }, { pendingMemory: { remember: [] } }, 'answer');
+      await context.graph.updateState({ configurable: { thread_id: sessionThread(thread, session) } }, { pendingMemory: { remember: [] } }, 'finalize');
       await pool.query('UPDATE trip_chat.conversation_turns SET recorded_at=$2 WHERE thread_id=$1', [thread, new Date(now.getTime() - 91 * 86400000)]);
       expect((await sweep()).pendingThreads).toBeGreaterThanOrEqual(1);
-      expect(await history.find(thread, (await history.current(thread))!, 'pending-1')).toBeDefined();
+      expect(await history.find(thread, session, 'pending-1')).toBeDefined();
     } finally {
       await service.onModuleDestroy();
-      for (const table of ['checkpoint_writes','checkpoint_blobs','checkpoints']) await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id=$1`, [thread]);
+      for (const table of ['checkpoint_writes','checkpoint_blobs','checkpoints']) {
+        await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id=$1`, [thread]);
+        if (session) await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id=$1`, [sessionThread(thread, session)]);
+      }
       if (previous === undefined) delete process.env.TRIP_CHAT_DATABASE_URL; else process.env.TRIP_CHAT_DATABASE_URL = previous;
     }
   });
   it('does not discard a completed checkpoint response missing from business history', async () => {
-    const { createHash } = await import('node:crypto'); const account = `ttl-unarchived-${randomUUID()}`;
+    const account = `ttl-unarchived-${randomUUID()}`;
     const thread = createHash('sha256').update(`suixinfei-trip-conversation-v1:${account}`).digest('hex'); threads.push(thread);
-    const service = new TripConversationService({ chat: async () => ({ text: 'completed reply' }) } as unknown as TripAgentService);
+    const service = new TripConversationService(stepAgent(async () => ({ text: 'completed reply' })) as unknown as TripAgentService);
     const previous = process.env.TRIP_CHAT_DATABASE_URL; process.env.TRIP_CHAT_DATABASE_URL = database;
+    let session: string | undefined;
     try {
       await service.send(account, { id: 'archived-1', text: 'old message' }, async () => {});
       await service.send(account, { id: 'unarchived-2', text: 'completed message' }, async () => {});
-      const session = (await history.current(thread))!;
+      session = (await history.current(thread))!;
       await pool.query('DELETE FROM trip_chat.conversation_turns WHERE thread_id=$1 AND message_id=$2', [thread, 'unarchived-2']);
       await pool.query('UPDATE trip_chat.conversation_turns SET recorded_at=$2 WHERE thread_id=$1', [thread, new Date(now.getTime() - 91 * 86400000)]);
       expect((await sweep()).pendingThreads).toBeGreaterThanOrEqual(1);
       expect(await history.find(thread, session, 'archived-1')).toBeDefined();
-      expect((await pool.query('SELECT count(*) AS n FROM trip_chat.checkpoints WHERE thread_id=$1', [thread])).rows[0].n).not.toBe('0');
+      expect((await pool.query('SELECT count(*) AS n FROM trip_chat.checkpoints WHERE thread_id=$1', [sessionThread(thread, session)])).rows[0].n).not.toBe('0');
     } finally {
       await service.onModuleDestroy();
-      for (const table of ['checkpoint_writes','checkpoint_blobs','checkpoints']) await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id=$1`, [thread]);
+      for (const table of ['checkpoint_writes','checkpoint_blobs','checkpoints']) {
+        await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id=$1`, [thread]);
+        if (session) await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id=$1`, [sessionThread(thread, session)]);
+      }
       if (previous === undefined) delete process.env.TRIP_CHAT_DATABASE_URL; else process.env.TRIP_CHAT_DATABASE_URL = previous;
     }
   });
@@ -163,10 +174,10 @@ const options = { dryRun: false, days: 90, maxThreads: 50, maxTurns: 100 };
     } finally { await store.stop(); await pool.query('DELETE FROM trip_chat.store WHERE starts_with(namespace_path,$1)', [`tripturns:${f.thread}:`]); await pool.query('DELETE FROM trip_chat.stream_requests WHERE account=$1', [f.thread]); }
   });
   it('continues summarizing with sparse retained message sequences instead of guessing anchors from counts', async () => {
-    const { createHash } = await import('node:crypto'); const account = `ttl-sparse-${randomUUID()}`;
+    const account = `ttl-sparse-${randomUUID()}`;
     const thread = createHash('sha256').update(`suixinfei-trip-conversation-v1:${account}`).digest('hex'); threads.push(thread);
     let calls = 0; const reserve = jest.fn();
-    const service = new TripConversationService({ chat: async () => { calls++; return { text: 'fixture reply' }; }, summarize: async () => 'fixture summary' } as unknown as TripAgentService);
+    const service = new TripConversationService(stepAgent(async () => { calls++; return { text: 'fixture reply' }; }, async () => 'fixture summary') as unknown as TripAgentService);
     const previous = process.env.TRIP_CHAT_DATABASE_URL; process.env.TRIP_CHAT_DATABASE_URL = database;
     try {
       for (let n = 1; n <= 8; n++) await service.send(account, { id: `gap-${n}`, text: `fixture ${n}` }, reserve);
@@ -182,9 +193,9 @@ const options = { dryRun: false, days: 90, maxThreads: 50, maxTurns: 100 };
   });
   it('clears dependent checkpoint/summary state and repairs from remaining history without another model call', async () => {
     const account = `ttl-agent-${randomUUID()}`;
-    const { createHash } = await import('node:crypto'); const thread = createHash('sha256').update(`suixinfei-trip-conversation-v1:${account}`).digest('hex'); threads.push(thread);
+    const thread = createHash('sha256').update(`suixinfei-trip-conversation-v1:${account}`).digest('hex'); threads.push(thread);
     let calls = 0; const reserve = jest.fn();
-    const service = new TripConversationService({ chat: async () => { calls++; return { text: 'fixture reply' }; }, summarize: async () => 'fixture summary' } as unknown as TripAgentService);
+    const service = new TripConversationService(stepAgent(async () => { calls++; return { text: 'fixture reply' }; }, async () => 'fixture summary') as unknown as TripAgentService);
     const previous = process.env.TRIP_CHAT_DATABASE_URL; process.env.TRIP_CHAT_DATABASE_URL = database;
     try {
       for (let n = 1; n <= 8; n++) await service.send(account, { id: `old-${n}`, text: `fixture ${n}` }, reserve);

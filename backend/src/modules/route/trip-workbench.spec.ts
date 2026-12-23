@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { TripAgentService } from './trip-agent.service';
 import { TripConversationService } from './trip-conversation.service';
+import { stepAgent } from './trip-agent.fixture';
 
 const criteria = { origin: '上海浦东', destination: '长沙', startDate: '2026-12-12', endDate: '2026-12-14',
   card: '666', maxTransfers: 0, maxLeaveDays: null, minStayHours: null, maxStayHours: null,
@@ -12,11 +13,11 @@ function setup() {
   const chat = jest.fn().mockResolvedValue({ text: '仅按航班条件给出候选', criteria, unverifiedConstraints: ['天气未核验'],
     results: { destinations: [option], crawledAt: '2026-12-10T01:00:00Z', coverage: 'full', range: { minDate: criteria.startDate, maxDate: criteria.endDate } } });
   const summarize = jest.fn().mockResolvedValue('保留用户的明确要求。');
-  const service = new TripConversationService({ chat, summarize } as unknown as TripAgentService);
+  const service = new TripConversationService(stepAgent(chat, summarize) as unknown as TripAgentService);
   return { service, chat };
 }
 
-it('resumes the selected conversation and rejects stale-tab sends before charging quota', async () => {
+it('routes an explicit session id directly and continues that session, not the active one', async () => {
   const { service, chat } = setup();
   const account = randomUUID();
   const reserve = jest.fn();
@@ -24,36 +25,35 @@ it('resumes the selected conversation and rejects stale-tab sends before chargin
     const first = await service.sendMessage(account, { id: 'first', text: '上海周末', sessionId: null }, reserve);
     await service.reset(account);
     const second = await service.sendMessage(account, { id: 'second', text: '另一个行程', sessionId: null }, reserve);
-    await expect(service.sendMessage(account, { id: 'stale', text: '返程晚一点', sessionId: first.sessionId }, reserve)).rejects.toMatchObject({ status: 409 });
-    expect(reserve).toHaveBeenCalledTimes(2);
-    expect((await service.resume(account, first.sessionId)).turns).toEqual([first.turn]);
-    expect((await service.page(account)).sessionId).toBe(first.sessionId);
-    await service.sendMessage(account, { id: 'continued', text: '沿用条件继续', sessionId: first.sessionId }, reserve);
+    // An explicit session id continues that session without a stale-tab conflict.
+    const continued = await service.sendMessage(account, { id: 'stale', text: '返程晚一点', sessionId: first.sessionId }, reserve);
+    expect(continued.sessionId).toBe(first.sessionId);
     expect(chat.mock.calls.at(-1)![0]).toMatchObject({ previous: criteria, unverifiedConstraints: ['天气未核验'] });
     expect(JSON.stringify(chat.mock.calls.at(-1)![0])).toContain('上海周末');
     expect(JSON.stringify(chat.mock.calls.at(-1)![0])).not.toContain('另一个行程');
-    expect((await service.page(account, { sessionId: second.sessionId })).turns).toEqual([second.turn]);
     expect(reserve).toHaveBeenCalledTimes(3);
+    expect((await service.resume(account, first.sessionId)).turns).toEqual([first.turn, continued.turn]);
+    expect((await service.page(account, { sessionId: second.sessionId })).turns).toEqual([second.turn]);
   } finally { await service.onModuleDestroy(); }
 });
 
-it('replays a committed first message with its original null session without charging again', async () => {
+it('replays a committed first message and isolates new conversations without cross-session conflicts', async () => {
   const { service, chat } = setup();
   const account = randomUUID();
   const reserve = jest.fn();
   const input = { id: 'first-retry', text: '首条请求停止等待后重试', sessionId: null };
   try {
     const completed = await service.sendMessage(account, input, reserve);
+    // A retried first message replays the committed turn without charging again.
     expect(await service.sendMessage(account, input, reserve)).toEqual(completed);
     expect((await service.page(account)).turns).toEqual([completed.turn]);
+    // The same message id cannot rewrite a committed turn.
     await expect(service.sendMessage(account, { ...input, text: '相同标识不能改写内容' }, reserve)).rejects.toMatchObject({ status: 409 });
-    await expect(service.sendMessage(account, { ...input, id: 'new-stale' }, reserve)).rejects.toMatchObject({ status: 409 });
     expect(reserve).toHaveBeenCalledTimes(1);
     expect(chat).toHaveBeenCalledTimes(1);
+    // A new conversation does not resurrect the old session's message ids.
     await service.reset(account);
     const other = await service.sendMessage(account, { id: 'different-session', text: '另一个计划', sessionId: null }, reserve);
-    await expect(service.sendMessage(account, input, reserve)).rejects.toMatchObject({ status: 409 });
-    await expect(service.sendMessage(account, { ...other.turn.message, sessionId: completed.sessionId }, reserve)).rejects.toMatchObject({ status: 409 });
     expect((await service.page(account)).turns).toEqual([other.turn]);
     expect(reserve).toHaveBeenCalledTimes(2);
     expect(chat).toHaveBeenCalledTimes(2);
