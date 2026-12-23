@@ -2,6 +2,7 @@ import { TripAiBudget } from './trip-ai-budget';
 import { TripAiLedger } from './trip-ai-ledger';
 import { TripConversationService } from './trip-conversation.service';
 import { TripAgentService } from './trip-agent.service';
+import { stepAgent } from './trip-agent.fixture';
 import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { MAX_ATTEMPT_NANO_CNY, quoteUsage } from './trip-ai-pricing';
@@ -60,7 +61,7 @@ it('captures every chat and automatic summary attempt without adding monetary ch
   const call = () => budget.run('fixture', 'chat', async () => ({ usage }), value => value.usage);
   const chat = jest.fn(async () => { await call(); await call(); return { text: '合成答复' }; });
   const summarize = jest.fn(async () => { await call(); return '合成摘要'; });
-  const service = new TripConversationService({ chat, summarize } as unknown as TripAgentService, budget);
+  const service = new TripConversationService(stepAgent(chat, summarize) as unknown as TripAgentService, budget);
   const account = randomUUID();
   const approve = jest.fn();
   try {
@@ -87,7 +88,7 @@ it('keeps reused message IDs in different conversations as separate questions', 
   const ledger = { reserve: jest.fn().mockResolvedValue({ id: 'ticket', startedAt: new Date() }), settle: jest.fn(), markUnknown: jest.fn() };
   const budget = new TripAiBudget(ledger as unknown as TripAiLedger);
   const chat = async () => { await budget.run('fixture', 'chat', async () => ({ usage }), value => value.usage); return { text: '合成回答' }; };
-  const service = new TripConversationService({ chat } as unknown as TripAgentService, budget);
+  const service = new TripConversationService(stepAgent(chat) as unknown as TripAgentService, budget);
   const account = randomUUID();
   try {
     await service.sendMessage(account, { id: 'reused', text: '合成问题' }, async () => {});
@@ -106,7 +107,7 @@ it('keeps failed model attempts and same-ID retry in the same conversation quest
     await budget.run('fixture', 'chat', async () => { if (!failed) { failed = true; throw new Error('fixture model failure'); } return { usage }; }, value => value.usage);
     return { text: '合成回答' };
   };
-  const service = new TripConversationService({ chat } as unknown as TripAgentService, budget);
+  const service = new TripConversationService(stepAgent(chat) as unknown as TripAgentService, budget);
   const account = randomUUID();
   try {
     const input = { id: 'retry', text: '合成问题' };

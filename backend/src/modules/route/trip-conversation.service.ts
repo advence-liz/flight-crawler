@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, GoneException, HttpException, Injectable, NotFoundException, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, GoneException, HttpException, Injectable, NotFoundException, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { Annotation, END, InMemoryStore, MemorySaver, START, StateGraph, type BaseCheckpointSaver, type BaseStore } from '@langchain/langgraph';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import { PostgresStore } from '@langchain/langgraph-checkpoint-postgres/store';
@@ -9,7 +9,7 @@ import { TripStreamJournal, type TripStreamEnvelope } from './trip-stream-journa
 import { Pool } from 'pg';
 import { z } from 'zod/v4';
 import { tripSearchCriteria } from './ai-trip-intent';
-import { TripAgentService } from './trip-agent.service';
+import { MAX_TOOL_ROUNDS, STEP_DEADLINE_MS, TripAgentService, type AgentExecState } from './trip-agent.service';
 import { TripPersonalMemory, type PersonalMemoryChanges } from './trip-personal-memory';
 import { compactSummary, modelContext, type SummaryAnchor, type ContextMessage } from './trip-context-memory';
 import type { RunnableConfig } from '@langchain/core/runnables';
@@ -40,9 +40,17 @@ const state = Annotation.Root({
   summaryThrough: Annotation<SummaryAnchor | undefined>(),
   pendingMemory: Annotation<PersonalMemoryChanges | null>(),
   guest: Annotation<boolean>(),
+  // In-flight turn state: one checkpoint per model step and per tool call.
+  exec: Annotation<AgentExecState | null>(),
 });
 const MAX_TURNS = 5;
+// prepare + finalize + per round: one model step and up to ten sequential tool steps.
+const GRAPH_RECURSION_LIMIT = 2 + MAX_TOOL_ROUNDS * 11;
 const SCHEMA_LOCK = 'suixinfei-trip-conversation-schema-v1';
+// Bounded global write fan-out: each write holds one DB connection for its graph run.
+const MAX_CONCURRENT_WRITES = 6;
+// A single account may run several sessions at once, but never unboundedly.
+const MAX_ACCOUNT_RUNS = 3;
 
 @Injectable()
 export class TripConversationService implements OnModuleDestroy {
@@ -50,42 +58,91 @@ export class TripConversationService implements OnModuleDestroy {
   private readonly writing = new Set<string>();
   private readonly events = new AsyncLocalStorage<TripStreamObserver>();
   private readonly pending = new Map<string, { input: z.infer<typeof messageSchema>; promise: Promise<{ turn: Turn; sessionId: string }>; waiters: number }>();
+  private readonly accountRuns = new Map<string, number>();
   private store?: ReturnType<TripConversationService['initialize']>;
 
   constructor(private readonly agent: TripAgentService, @Optional() private readonly budget?: TripAiBudget) {}
 
   private createGraph(saver: BaseCheckpointSaver, store: BaseStore, archive: TripConversationHistory) {
     const personal = new TripPersonalMemory(store);
+    const agent = this.agent;
+    const text = (items: Turn[]): ContextMessage[] => items.flatMap(({ message, reply }) => [
+      { role: 'user' as const, content: message.text }, { role: 'assistant' as const, content: reply.text },
+    ]);
+    const traceOf = (sessionId: string, turn: number) => ({ sessionId, turn });
+    const deadlineOf = (config: RunnableConfig) => {
+      const at = (config?.configurable as { deadlineAt?: number } | undefined)?.deadlineAt;
+      return AbortSignal.timeout(at === undefined ? STEP_DEADLINE_MS : Math.max(1, at - Date.now()));
+    };
+    const route = (exec: AgentExecState | null | undefined) => {
+      if (exec?.final) return 'finalize' as const;
+      if (exec?.pendingTools?.length) return 'tool' as const;
+      return 'model' as const;
+    };
+    const contextOf = (snapshot: Partial<typeof state.State>, config: RunnableConfig) => {
+      const emit = this.events.getStore();
+      return { trace: traceOf(snapshot.traceSession!, snapshot.traceTurn!), allowMemory: !snapshot.guest, emit, deadline: deadlineOf(config) };
+    };
     return new StateGraph(state)
-      .addNode('answer', async ({ incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, historyCount = 0, summary = '', summaryThrough, guest = false }, config: RunnableConfig) => {
+      .addNode('prepare', async (snapshot, config: RunnableConfig) => {
+        const { incoming, turns = [], previous, unverifiedConstraints, traceSession, traceTurn, guest = false } = snapshot;
         if (!incoming) throw new BadRequestException('请提供一条有效的对话消息');
-        const text = (items: Turn[]): ContextMessage[] => items.flatMap(({ message, reply }) => [
-          { role: 'user' as const, content: message.text }, { role: 'assistant' as const, content: reply.text },
-        ]);
+        let summary = snapshot.summary ?? '';
+        let summaryThrough = snapshot.summaryThrough;
         const older = turns.slice(0, Math.max(0, turns.length - MAX_TURNS + 1));
         const recent = turns.slice(-MAX_TURNS + 1);
-        const thread = config.configurable!.thread_id as string;
+        // The graph runs on a session-scoped thread; history/personal memory stay account-scoped.
+        const historyThread = (config.configurable as { history_thread_id?: string }).history_thread_id ?? (config.configurable!.thread_id as string);
         if (older.length) {
-          const sequence = await archive.sequenceForMessage(thread, traceSession, older.at(-1)!.message.id);
+          const sequence = await archive.sequenceForMessage(historyThread, traceSession, older.at(-1)!.message.id);
           if (!sequence) throw new ServiceUnavailableException('摘要源历史暂不可用，请稍后重试');
           summary = await compactSummary(summary, text(older), (prior, batch, signal) =>
-            this.agent.summarize(prior, batch, { sessionId: traceSession, turn: traceTurn }, signal));
+            agent.summarize(prior, batch, { sessionId: traceSession, turn: traceTurn }, signal));
           summaryThrough = { sequence, messageId: older.at(-1)!.message.id };
         }
-        const personalMemory = guest ? {} : await personal.read(thread);
-        const emit = this.events.getStore();
+        const personalMemory = guest ? {} : await personal.read(historyThread);
         const request = { messages: modelContext([...text(recent), { role: 'user', content: incoming.text }], summary), previous,
           ...(Object.keys(personalMemory).length ? { personalMemory } : {}),
           ...(summary ? { summary } : {}), ...(unverifiedConstraints === undefined ? {} : { unverifiedConstraints }) };
-        const trace = { sessionId: traceSession, turn: traceTurn };
-        const allowMemory = !guest;
-        const { memoryChanges, ...reply } = await (emit ? this.agent.chat(request, trace, undefined, allowMemory, emit)
-          : this.agent.chat(request, trace, undefined, allowMemory));
-        return { incoming: null, pendingMemory: guest ? null : memoryChanges ?? null, turns: [...recent, { message: incoming, reply }], summary, summaryThrough, historyCount: historyCount + 1,
-          previous: reply.criteria ?? previous, unverifiedConstraints: reply.unverifiedConstraints ?? unverifiedConstraints };
+        const exec = await agent.prepareTurn(request, contextOf(snapshot, config));
+        return { exec: { ...exec, summary, summaryThrough } };
       })
-      .addEdge(START, 'answer')
-      .addEdge('answer', END)
+      .addNode('model', async (snapshot, config: RunnableConfig) => {
+        const exec = snapshot.exec;
+        if (!exec) throw new ServiceUnavailableException('会话状态暂不可用，请稍后重试');
+        const next = await agent.modelStep(exec, contextOf(snapshot, config));
+        return { exec: next };
+      })
+      .addNode('tool', async (snapshot, config: RunnableConfig) => {
+        const exec = snapshot.exec;
+        if (!exec?.pendingTools?.length) throw new ServiceUnavailableException('会话状态暂不可用，请稍后重试');
+        const next = await agent.toolStep(exec, contextOf(snapshot, config));
+        return { exec: next };
+      })
+      .addNode('finalize', async (snapshot, config: RunnableConfig) => {
+        const { incoming, turns = [], previous, unverifiedConstraints, summary = '', summaryThrough, historyCount = 0, guest = false } = snapshot;
+        const exec = snapshot.exec;
+        if (!exec?.final) throw new ServiceUnavailableException('会话状态暂不可用，请稍后重试');
+        const reply = await agent.finalizeTurn(exec, contextOf(snapshot, config));
+        const { memoryChanges, ...clean } = reply;
+        const recent = turns.slice(-MAX_TURNS + 1);
+        return {
+          incoming: null,
+          pendingMemory: guest ? null : memoryChanges ?? null,
+          turns: [...recent, { message: incoming!, reply: clean }],
+          summary: exec.summary ?? summary,
+          summaryThrough: exec.summaryThrough ?? summaryThrough,
+          historyCount: historyCount + 1,
+          previous: clean.criteria ?? previous,
+          unverifiedConstraints: clean.unverifiedConstraints ?? unverifiedConstraints,
+          exec: null,
+        };
+      })
+      .addEdge(START, 'prepare')
+      .addEdge('prepare', 'model')
+      .addConditionalEdges('model', snapshot => route(snapshot.exec), { tool: 'tool', finalize: 'finalize' })
+      .addConditionalEdges('tool', snapshot => route(snapshot.exec), { tool: 'tool', model: 'model', finalize: 'finalize' })
+      .addEdge('finalize', END)
       .compile({ checkpointer: saver, store });
   }
 
@@ -127,9 +184,28 @@ export class TripConversationService implements OnModuleDestroy {
     return this.store;
   }
 
+  // Business history, personal memory, the journal and the active pointer stay keyed
+  // by an account-derived key (unchanged across the session-level migration). The
+  // LangGraph checkpoint thread is derived per session so distinct sessions can run
+  // in parallel.
+  private historyThread(accountId: string) {
+    return createHash('sha256').update(`suixinfei-trip-conversation-v1:${accountId}`).digest('hex');
+  }
+
+  // Derived from the account key (not the raw account id) so maintenance jobs that
+  // only hold the account key can reconstruct a session's checkpoint thread.
+  private sessionThread(accountKey: string, sessionId: string) {
+    return createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${accountKey}:${sessionId}`).digest('hex');
+  }
+
   private config(accountId: string) {
-    const key = createHash('sha256').update(`suixinfei-trip-conversation-v1:${accountId}`).digest('hex');
-    return { configurable: { thread_id: key }, durability: 'sync' as const };
+    const thread = this.historyThread(accountId);
+    return { configurable: { thread_id: thread, history_thread_id: thread }, durability: 'sync' as const };
+  }
+
+  private sessionConfig(accountId: string, sessionId: string) {
+    const accountKey = this.historyThread(accountId);
+    return { configurable: { thread_id: this.sessionThread(accountKey, sessionId), history_thread_id: accountKey }, durability: 'sync' as const };
   }
 
   private async withDbLock<T>(key: string, run: () => Promise<T>, wait = false, waitMs = 5000): Promise<T> {
@@ -160,45 +236,67 @@ export class TripConversationService implements OnModuleDestroy {
   private async write<T>(thread: string, run: () => Promise<T>, wait = false) {
     if (this.writing.has(thread)) throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
     // Reserve connections for checkpointer operations and restore requests.
-    if (this.writing.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+    if (this.writing.size >= MAX_CONCURRENT_WRITES) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
     this.writing.add(thread);
     try { return await this.safely(() => this.withDbLock(thread, run, wait, 65_000)); }
     finally { this.writing.delete(thread); }
   }
 
-  private async finishMemory(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string, snapshot: Partial<typeof state.State>) {
+  private async withAccountRun<T>(accountKey: string, run: () => Promise<T>): Promise<T> {
+    const current = this.accountRuns.get(accountKey) ?? 0;
+    if (current >= MAX_ACCOUNT_RUNS) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+    this.accountRuns.set(accountKey, current + 1);
+    try { return await run(); } finally {
+      const next = (this.accountRuns.get(accountKey) ?? 1) - 1;
+      if (next <= 0) this.accountRuns.delete(accountKey); else this.accountRuns.set(accountKey, next);
+    }
+  }
+
+  private async finishMemory(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string, accountKey: string, snapshot: Partial<typeof state.State>) {
     if (snapshot.guest || !snapshot.pendingMemory) return;
-    await context.personal.apply(thread, snapshot.pendingMemory);
-    await context.graph.updateState({ configurable: { thread_id: thread } }, { pendingMemory: null }, 'answer');
+    await context.personal.apply(accountKey, snapshot.pendingMemory);
+    await context.graph.updateState({ configurable: { thread_id: thread, history_thread_id: accountKey } }, { pendingMemory: null }, 'finalize');
     snapshot.pendingMemory = null;
   }
 
-  private async summaryMatches(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string, memory: Partial<typeof state.State>) {
+  private async summaryMatches(context: Awaited<ReturnType<TripConversationService['initialize']>>, accountKey: string, memory: Partial<typeof state.State>) {
     // Legacy summaries remain readable; only newly anchored summaries claim provenance.
     const anchor = memory.summaryThrough;
     if (!anchor) return true;
     if (!memory.traceSession || !memory.summary || !Number.isSafeInteger(anchor.sequence) || anchor.sequence <= 0
       || anchor.sequence > (memory.historyCount ?? 0) || !memory.turns?.length) return false;
-    return context.archive.matchesSummaryAnchor(thread, memory.traceSession, anchor, memory.turns[0].message.id);
+    return context.archive.matchesSummaryAnchor(accountKey, memory.traceSession, anchor, memory.turns[0].message.id);
   }
 
-  private async load(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string) {
-    const config = { configurable: { thread_id: thread }, durability: 'sync' as const };
-    await context.archive.migrate(thread);
+  // Legacy releases stored the active session's checkpoint on the account thread.
+  // Fold any turns the archive is still missing into the archive on first access,
+  // then clear the legacy thread so the migration runs exactly once.
+  private async migrateLegacy(context: Awaited<ReturnType<TripConversationService['initialize']>>, accountKey: string) {
+    const legacyConfig = { configurable: { thread_id: accountKey, history_thread_id: accountKey }, durability: 'sync' as const };
+    const legacy = (await context.graph.getState(legacyConfig)).values as Partial<typeof state.State>;
+    if (!legacy.turns?.length || !legacy.traceSession) return;
+    const header = await context.archive.header(accountKey, legacy.traceSession);
+    if (!header || (header.historyCount ?? 0) < (legacy.historyCount ?? legacy.traceTurn ?? legacy.turns.length)) {
+      await context.archive.save(accountKey, legacy, true);
+      await context.saver.deleteThread(accountKey);
+    }
+  }
+
+  private async load(context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string, accountKey: string, sessionId: string) {
+    const config = { configurable: { thread_id: thread, history_thread_id: accountKey }, durability: 'sync' as const };
+    await context.archive.migrate(accountKey);
     const { values } = await context.graph.getState(config);
     const snapshot = values as Partial<typeof state.State>;
-    await this.finishMemory(context, thread, snapshot);
-    if (snapshot.turns?.length && await this.summaryMatches(context, thread, snapshot)) return snapshot;
-    const session = await context.archive.current(thread);
-    if (!session) return snapshot;
-    const header = await context.archive.header(thread, session);
-    if (!header) throw new ServiceUnavailableException('会话历史暂不可用');
-    const page = await context.archive.page(thread, session, undefined, MAX_TURNS);
-    const restored: ConversationMemory = { turns: page.turns, traceSession: session, traceTurn: header.traceTurn,
+    await this.finishMemory(context, thread, accountKey, snapshot);
+    if (snapshot.turns?.length && await this.summaryMatches(context, accountKey, snapshot)) return snapshot;
+    const header = await context.archive.header(accountKey, sessionId);
+    if (!header) return snapshot; // Mid-turn or freshly created session: keep raw checkpoint state.
+    const page = await context.archive.page(accountKey, sessionId, undefined, MAX_TURNS);
+    const restored: ConversationMemory = { turns: page.turns, traceSession: sessionId, traceTurn: header.traceTurn,
       historyCount: header.historyCount, summary: header.summary, summaryThrough: header.summaryThrough,
       previous: header.previous, unverifiedConstraints: header.unverifiedConstraints };
-    if (!await this.summaryMatches(context, thread, restored)) throw new ServiceUnavailableException('摘要与历史不一致，请稍后重新加载；原始历史仍保留');
-    await context.graph.updateState(config, restored, 'answer');
+    if (!await this.summaryMatches(context, accountKey, restored)) throw new ServiceUnavailableException('摘要与历史不一致，请稍后重新加载；原始历史仍保留');
+    await context.graph.updateState(config, { ...restored, exec: null }, 'finalize');
     return restored;
   }
 
@@ -208,15 +306,22 @@ export class TripConversationService implements OnModuleDestroy {
     const parsed = pageSchema.safeParse(input);
     if (!parsed.success) throw new BadRequestException('无效的历史分页参数');
     const context = await this.getStore();
-    const thread = this.config(accountId).configurable.thread_id;
+    const accountKey = this.historyThread(accountId);
+    await this.migrateLegacy(context, accountKey);
+    const explicit = parsed.data.sessionId !== undefined && parsed.data.sessionId !== null;
+    const sessionId = explicit ? parsed.data.sessionId! : await context.archive.current(accountKey);
+    if (!sessionId) return { sessionId: null, session: null, turns: [] as Turn[], hasMore: false, before: null };
+    const thread = this.sessionThread(accountKey, sessionId);
     // A history read may repair checkpoints/archive rows. Concurrent instances
     // must serialize those repairs, not reject an otherwise read-only restore.
     return this.write(thread, async () => {
-      const snapshot = await this.load(context, thread);
-      await context.archive.save(thread, snapshot);
-      const session = parsed.data.sessionId ?? (snapshot.turns?.length ? snapshot.traceSession : undefined);
-      if (!session) return { sessionId: null, session: null, turns: [] as Turn[], hasMore: false, before: null };
-      return context.archive.page(thread, session, parsed.data.before);
+      if (!await context.archive.header(accountKey, sessionId)) {
+        // A brand-new or mid-turn session has no materialized history yet.
+        if (explicit) throw new NotFoundException('会话不存在');
+        return { sessionId: null, session: null, turns: [] as Turn[], hasMore: false, before: null };
+      }
+      await this.load(context, thread, accountKey, sessionId);
+      return context.archive.page(accountKey, sessionId, parsed.data.before);
     }, true);
   }
 
@@ -225,11 +330,10 @@ export class TripConversationService implements OnModuleDestroy {
     const selected = sessionFilters.safeParse(filter);
     if (!parsed.success || !selected.success) throw new BadRequestException('无效的历史分页参数');
     const context = await this.getStore();
-    const thread = this.config(accountId).configurable.thread_id;
-    return this.write(thread, async () => {
-      await context.archive.save(thread, await this.load(context, thread));
-      return context.archive.sessions(thread, parsed.data, selected.data);
-    });
+    const accountKey = this.historyThread(accountId);
+    await context.archive.migrate(accountKey);
+    await this.migrateLegacy(context, accountKey);
+    return context.archive.sessions(accountKey, parsed.data, selected.data);
   }
 
   async regressionState(id: string) {
@@ -238,57 +342,53 @@ export class TripConversationService implements OnModuleDestroy {
   }
 
   private async withSession<T>(accountId: string, sessionId: unknown,
-    run: (context: Awaited<ReturnType<TripConversationService['initialize']>>, thread: string, session: string) => Promise<T>) {
+    run: (context: Awaited<ReturnType<TripConversationService['initialize']>>, accountKey: string, session: string) => Promise<T>) {
     const parsed = z.uuid().safeParse(sessionId);
     if (!parsed.success) throw new BadRequestException('无效的会话标识');
     const context = await this.getStore();
-    const thread = this.config(accountId).configurable.thread_id;
+    const accountKey = this.historyThread(accountId);
+    const thread = this.sessionThread(accountKey, parsed.data);
     return this.write(thread, async () => {
-      await context.archive.save(thread, await this.load(context, thread));
-      if (!await context.archive.header(thread, parsed.data)) throw new NotFoundException('会话不存在');
-      return run(context, thread, parsed.data);
+      if (!await context.archive.header(accountKey, parsed.data)) throw new NotFoundException('会话不存在');
+      return run(context, accountKey, parsed.data);
     });
   }
 
   async resume(accountId: string, sessionId: unknown) {
-    return this.withSession(accountId, sessionId, async (context, thread, session) => {
-      const header = (await context.archive.header(thread, session))!;
+    return this.withSession(accountId, sessionId, async (context, accountKey, session) => {
+      const header = (await context.archive.header(accountKey, session))!;
       if (header.historyCount > 0 && header.first > header.historyCount) throw new GoneException('这段聊天记录已超过 90 天保留期限，请新建对话；不会重新生成旧回答。');
       if (header.archived) throw new ConflictException('请先恢复已归档的会话');
-      const recent = await context.archive.page(thread, session, undefined, MAX_TURNS);
-      const memory = { turns: recent.turns, traceSession: session, traceTurn: header.traceTurn, historyCount: header.historyCount,
-        previous: header.previous, unverifiedConstraints: header.unverifiedConstraints, summary: header.summary ?? '', summaryThrough: header.summaryThrough, incoming: null };
-      if (!await this.summaryMatches(context, thread, memory)) throw new ServiceUnavailableException('摘要与历史不一致，请重新加载');
-      await context.saver.deleteThread(thread);
-      await context.graph.updateState({ configurable: { thread_id: thread } }, memory, 'answer');
-      await context.archive.save(thread, memory);
-      return context.archive.page(thread, session);
+      const thread = this.sessionThread(accountKey, session);
+      await this.load(context, thread, accountKey, session);
+      await context.archive.setActive(accountKey, session);
+      return context.archive.page(accountKey, session);
     });
   }
 
   async updateSession(accountId: string, sessionId: unknown, input: unknown) {
     const parsed = sessionPatch.safeParse(input);
     if (!parsed.success) throw new BadRequestException('请提供有效的会话名称、分组或归档状态');
-    return this.withSession(accountId, sessionId, (context, thread, session) => context.archive.updateSession(thread, session, parsed.data));
+    return this.withSession(accountId, sessionId, (context, accountKey, session) => context.archive.updateSession(accountKey, session, parsed.data));
   }
 
   async plans(accountId: string, sessionId: unknown, offset: unknown = 0) {
     const parsed = offsetSchema.safeParse(offset);
     if (!parsed.success) throw new BadRequestException('无效的行程分页参数');
-    return this.withSession(accountId, sessionId, (context, thread, session) => context.archive.plans(thread, session, parsed.data));
+    return this.withSession(accountId, sessionId, (context, accountKey, session) => context.archive.plans(accountKey, session, parsed.data));
   }
 
   async savePlan(accountId: string, sessionId: unknown, input: unknown) {
     const parsed = planSource.safeParse(input);
     if (!parsed.success) throw new BadRequestException('请选择有效的会话消息与目的地');
-    return this.withSession(accountId, sessionId, (context, thread, session) => context.archive.savePlan(thread, session, parsed.data.messageId, parsed.data.city));
+    return this.withSession(accountId, sessionId, (context, accountKey, session) => context.archive.savePlan(accountKey, session, parsed.data.messageId, parsed.data.city));
   }
 
   async updatePlan(accountId: string, sessionId: unknown, planId: unknown, input: unknown) {
     const parsed = planPatch.safeParse(input);
     const id = z.string().regex(/^[a-f0-9]{64}$/).safeParse(planId);
     if (!parsed.success || !id.success) throw new BadRequestException('请提供有效的行程名称、备注和版本');
-    return this.withSession(accountId, sessionId, (context, thread, session) => context.archive.updatePlan(thread, session, id.data, parsed.data));
+    return this.withSession(accountId, sessionId, (context, accountKey, session) => context.archive.updatePlan(accountKey, session, id.data, parsed.data));
   }
 
   async send(accountId: string, input: unknown, reserve: () => Promise<void>) {
@@ -298,8 +398,27 @@ export class TripConversationService implements OnModuleDestroy {
   async sendMessage(accountId: string, input: unknown, reserve: () => Promise<void>, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void, guest = false) {
     const parsed = messageSchema.safeParse(input);
     if (!parsed.success) throw new BadRequestException('请提供一条有效的对话消息');
-    const thread = this.config(accountId).configurable.thread_id;
-    const running = this.pending.get(thread);
+    const context = await this.getStore();
+    const accountKey = this.historyThread(accountId);
+    await this.migrateLegacy(context, accountKey);
+    // Resolve the lock key up front: an explicit session locks its own thread; an
+    // undefined session follows the active pointer; a null session (a new conversation
+    // or a retried first message) locks the account so concurrent same-ID sends merge
+    // and a retried first message cannot double-charge across instances.
+    let resolvedSession: string | null;
+    let lockKey: string;
+    if (parsed.data.sessionId) {
+      resolvedSession = parsed.data.sessionId;
+      lockKey = this.sessionThread(accountKey, resolvedSession);
+    } else if (parsed.data.sessionId === null) {
+      resolvedSession = null;
+      lockKey = `${accountKey}:new-session`;
+    } else {
+      const active = await context.archive.current(accountKey);
+      if (active) { resolvedSession = active; lockKey = this.sessionThread(accountKey, active); }
+      else { resolvedSession = null; lockKey = `${accountKey}:new-session`; }
+    }
+    const running = this.pending.get(lockKey);
     if (running) {
       if (JSON.stringify(running.input) !== JSON.stringify(parsed.data)) throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
       if (running.waiters >= 8) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
@@ -307,56 +426,81 @@ export class TripConversationService implements OnModuleDestroy {
       try {
         const result = await running.promise;
         emit?.({ type: 'start', sessionId: result.sessionId });
-        if (envelope) await this.performMessage(accountId, parsed.data, reserve, undefined, envelope, guest);
+        if (envelope) await this.performMessage(accountId, parsed.data, reserve, undefined, envelope, guest, resolvedSession);
         return result;
       } finally { running.waiters--; }
     }
-    if (this.pending.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
-    const operation = () => this.performMessage(accountId, parsed.data, reserve, emit, envelope, guest);
+    if (this.pending.size >= MAX_CONCURRENT_WRITES) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+    const operation = () => this.withAccountRun(accountKey, () => this.performMessage(accountId, parsed.data, reserve, emit, envelope, guest, resolvedSession));
     const promise = emit ? this.events.run(emit, operation) : operation();
-    this.pending.set(thread, { input: parsed.data, promise, waiters: 0 });
-    try { return await promise; } finally { this.pending.delete(thread); }
+    this.pending.set(lockKey, { input: parsed.data, promise, waiters: 0 });
+    try { return await promise; } finally { this.pending.delete(lockKey); }
   }
 
-  private async performMessage(accountId: string, input: z.infer<typeof messageSchema>, reserve: () => Promise<void>, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void, guest = false) {
+  private async replaySaved(context: Awaited<ReturnType<TripConversationService['initialize']>>, accountKey: string, sessionId: string, turn: Turn, requestId: string, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void) {
+    emit?.({ type: 'start', sessionId });
+    if (envelope) {
+      const key = { account: accountKey, session: sessionId, request: requestId };
+      const owner = await context.journal.begin(key);
+      if (owner) await context.journal.append(key, owner, { type: 'start', sessionId });
+      const page = await context.journal.read(accountKey, requestId, sessionId, 0);
+      if (!page.terminal) await context.journal.append(key, owner ?? page.owner, { type: 'result', reply: turn.reply, sessionId });
+      (await context.journal.read(accountKey, requestId, sessionId, 0)).events.forEach(envelope);
+    }
+  }
+
+  private async performMessage(accountId: string, input: z.infer<typeof messageSchema>, reserve: () => Promise<void>, emit?: TripStreamObserver, envelope?: (event: TripStreamEnvelope) => void, guest = false, resolvedSession: string | null = null) {
     const context = await this.getStore();
-    const config = this.config(accountId);
-    const thread = config.configurable.thread_id;
-    return this.write(thread, async () => {
-      const snapshot = await this.load(context, thread);
-      await context.archive.save(thread, snapshot);
-      const current = snapshot.turns?.length ? snapshot.traceSession : null;
-      const saved = snapshot.traceSession ? await context.archive.find(thread, snapshot.traceSession, input.id) : undefined;
-      // The first response can be lost before the client learns the new session ID.
-      if (input.sessionId !== undefined && input.sessionId !== current && !(input.sessionId === null && saved)) {
-        throw new ConflictException('会话已在其他页面切换，请刷新后重试');
-      }
-      if (saved) {
-        if (saved.message.text !== input.text) throw new ConflictException('消息标识已使用');
-        emit?.({ type: 'start', sessionId: snapshot.traceSession! });
-        if (envelope) {
-          const key = { account: thread, session: snapshot.traceSession!, request: input.id };
-          const owner = await context.journal.begin(key);
-          if (owner) await context.journal.append(key, owner, { type: 'start', sessionId: key.session });
-          const page = await context.journal.read(thread, input.id, key.session, 0);
-          if (!page.terminal) await context.journal.append(key, owner ?? page.owner, { type: 'result', reply: saved.reply, sessionId: key.session });
-          (await context.journal.read(thread, input.id, key.session, 0)).events.forEach(envelope);
+    const accountKey = this.historyThread(accountId);
+    // resolvedSession is null only for a brand-new conversation, which is serialized
+    // by the account-level lock already held by sendMessage.
+    const lockThread = resolvedSession ? this.sessionThread(accountKey, resolvedSession) : `${accountKey}:new-session`;
+    return this.write(lockThread, async () => {
+      let sessionId: string;
+      let snapshot: Partial<typeof state.State> | undefined;
+      if (resolvedSession) {
+        sessionId = resolvedSession;
+        const thread = this.sessionThread(accountKey, sessionId);
+        snapshot = await this.load(context, thread, accountKey, sessionId);
+        await context.archive.save(accountKey, snapshot, true);
+        const saved = snapshot.traceSession ? await context.archive.find(accountKey, sessionId, input.id) : undefined;
+        if (saved) {
+          if (saved.message.text !== input.text) throw new ConflictException('消息标识已使用');
+          await this.replaySaved(context, accountKey, sessionId, saved, input.id, emit, envelope);
+          return { turn: saved, sessionId };
         }
-        return { turn: saved, sessionId: snapshot.traceSession! };
+        if ((await context.archive.header(accountKey, sessionId))?.archived) throw new ConflictException('请先恢复已归档的会话');
+      } else {
+        // Brand-new conversation. A retried first message whose turn is already
+        // committed to the active session replays instead of creating a new session.
+        const active = await context.archive.current(accountKey);
+        if (active) {
+          const saved = await context.archive.find(accountKey, active, input.id);
+          if (saved) {
+            if (saved.message.text !== input.text) throw new ConflictException('消息标识已使用');
+            await this.replaySaved(context, accountKey, active, saved, input.id, emit, envelope);
+            return { turn: saved, sessionId: active };
+          }
+        }
+        sessionId = randomUUID();
+        snapshot = undefined;
+        // Materialize the active pointer now so a retried first message (or a
+        // mid-turn crash) resolves back to this session and resumes, not re-runs.
+        await context.archive.setActive(accountKey, sessionId);
       }
-      if (current && (await context.archive.header(thread, current))?.archived) throw new ConflictException('请先恢复已归档的会话');
-      const incoming = { id: input.id, text: input.text };
-      const sessionId = snapshot.traceSession ?? randomUUID();
-      const key = { account: thread, session: sessionId, request: input.id };
-      // Check any prior journal even on JSON: a failed/abandoned paid stream
-      // must not become another model attempt merely by changing transport.
+
+      // A prior journal record for this (session, request) means the turn was
+      // already claimed; never repeat a paid attempt or rewrite a committed turn.
       let prior: Awaited<ReturnType<TripStreamJournal['read']>> | undefined;
-      try { prior = await context.journal.read(thread, input.id, sessionId, 0); }
+      try { prior = await context.journal.read(accountKey, input.id, sessionId, 0); }
       catch (error) { if (!(error instanceof NotFoundException)) throw error; }
       if (prior) {
         if (envelope) { prior.events.forEach(envelope); return Promise.reject(new ConflictException('回复处理未完成，请查看会话历史；不要重复发送问题')); }
         throw new ConflictException('回复处理未完成，请查看会话历史；不要重复发送问题');
       }
+
+      const incoming = { id: input.id, text: input.text };
+      const key = { account: accountKey, session: sessionId, request: input.id };
       let owner: string | null = null;
       let queue = Promise.resolve();
       let pendingWrites = 0;
@@ -365,7 +509,7 @@ export class TripConversationService implements OnModuleDestroy {
       if (envelope) {
         // Persist the actual new session before exposing start, so reconnects
         // and crashes cannot allocate a different journal key for this turn.
-        if (!snapshot.traceSession) await context.graph.updateState(config, { traceSession: sessionId, turns: [], traceTurn: 0, incoming: null }, 'answer');
+        if (!resolvedSession) await context.graph.updateState(this.sessionConfig(accountId, sessionId), { traceSession: sessionId, turns: [], traceTurn: 0, incoming: null }, 'finalize');
         owner = await context.journal.begin(key);
         if (!owner) throw new ConflictException('回复已接受，请恢复已有回复');
         const start = await context.journal.append(key, owner, { type: 'start', sessionId });
@@ -387,18 +531,45 @@ export class TripConversationService implements OnModuleDestroy {
       };
       const run = async () => {
         emit?.({ type: 'start', sessionId });
-        const result = await context.graph.invoke({ incoming, traceSession: sessionId, guest,
-          historyCount: snapshot.historyCount ?? snapshot.traceTurn ?? snapshot.turns?.length ?? 0,
-          traceTurn: (snapshot.traceTurn ?? snapshot.turns?.length ?? 0) + 1 }, config);
-        await this.finishMemory(context, thread, result);
-        // Checkpoint first: a failed archive write is repaired on retry without another model call.
-        await context.archive.save(thread, result);
+        const base = this.sessionConfig(accountId, sessionId);
+        const invokeConfig = { ...base, recursionLimit: GRAPH_RECURSION_LIMIT,
+          configurable: { ...base.configurable, deadlineAt: Date.now() + STEP_DEADLINE_MS } };
+        const savedState = await context.graph.getState(base);
+        const pending = savedState.values.incoming;
+        const resuming = Boolean(savedState.next?.length && pending && pending.id === input.id && pending.text === input.text);
+        const traceTurn = resuming ? savedState.values.traceTurn ?? 1
+          : (snapshot?.traceTurn ?? snapshot?.turns?.length ?? 0) + 1;
+        const result = await this.agent.traceTurn({ sessionId, turn: traceTurn }, async () => {
+          if (savedState.next?.length) {
+            // A message retry resumes the interrupted turn on its last completed step;
+            // any other message discards the stale mid-turn state and starts cleanly.
+            if (resuming) return context.graph.invoke(null, invokeConfig);
+            await context.graph.updateState(base, { exec: null, incoming: null }, 'finalize');
+          }
+          try {
+            return await context.graph.invoke({ incoming, traceSession: sessionId, guest,
+              historyCount: snapshot?.historyCount ?? snapshot?.traceTurn ?? snapshot?.turns?.length ?? 0,
+              traceTurn }, invokeConfig);
+          } catch (error) {
+            if (error instanceof Error && (error.name === 'GraphRecursionError'
+              || 'lc_error_code' in error && (error as { lc_error_code?: string }).lc_error_code === 'GRAPH_RECURSION_LIMIT')) {
+              throw new BadGatewayException('行程助手处理步骤超过上限，请简化需求后重试');
+            }
+            throw error;
+          }
+        });
+        // Materialize the active pointer before archiving, so a failed archive write
+        // never orphans a finished turn: a retried first message resolves the session
+        // through the active pointer and re-runs only the archive repair.
+        await context.archive.setActive(accountKey, sessionId);
+        await context.archive.save(accountKey, result, true);
+        await this.finishMemory(context, this.sessionThread(accountKey, sessionId), accountKey, result);
         return { turn: result.turns[result.turns.length - 1], sessionId: result.traceSession };
       };
       // Message IDs are unique within a conversation, not necessarily across new conversations.
       try {
         await reserve();
-        const execute = () => this.budget ? this.budget.withQuestion(JSON.stringify([thread, sessionId]), input.id, accountId, run) : run();
+        const execute = () => this.budget ? this.budget.withQuestion(JSON.stringify([this.sessionThread(accountKey, sessionId), sessionId]), input.id, accountId, run) : run();
         const result = await (owner ? this.events.run(observe, execute) : execute());
         await queue;
         if (failure) throw failure;
@@ -430,28 +601,33 @@ export class TripConversationService implements OnModuleDestroy {
       throw new BadRequestException('无效的回复恢复参数');
     }
     const context = await this.getStore();
-    return context.journal.read(this.config(accountId).configurable.thread_id, requestId, sessionId, after);
+    return context.journal.read(this.historyThread(accountId), requestId, sessionId, after);
   }
 
   async reset(accountId: string, purgeRegression = false) {
     if (purgeRegression && !/^trip-regression:\d+:\d+$/.test(accountId)) throw new BadRequestException('无效的回归会话');
     const context = await this.getStore();
-    const thread = this.config(accountId).configurable.thread_id;
-    await this.write(thread, async () => {
-      const snapshot = await this.load(context, thread);
-      await context.archive.save(thread, snapshot);
-      await context.saver.deleteThread(thread);
-      await context.archive.detach(thread);
-      if (purgeRegression) {
-        await context.personal.clear(thread);
-        let sessions = (await context.archive.sessions(thread, 0)).sessions;
-        while (sessions.length) {
-          for (const session of sessions) await context.archive.purge(thread, session.id);
-          sessions = (await context.archive.sessions(thread, 0)).sessions;
+    const accountKey = this.historyThread(accountId);
+    // A plain reset only detaches the active pointer; every session keeps its own
+    // checkpoint and history so it can still be resumed later.
+    if (!purgeRegression) {
+      await context.archive.detach(accountKey);
+      return;
+    }
+    await this.write(`${accountKey}:reset`, async () => {
+      await context.personal.clear(accountKey);
+      let sessions = (await context.archive.sessions(accountKey, 0)).sessions;
+      while (sessions.length) {
+        for (const session of sessions) {
+          await context.saver.deleteThread(this.sessionThread(accountKey, session.id));
+          await context.archive.purge(accountKey, session.id);
         }
-        await context.archive.purgeLegacy(thread);
+        sessions = (await context.archive.sessions(accountKey, 0)).sessions;
       }
-    });
+      await context.saver.deleteThread(accountKey);
+      await context.archive.detach(accountKey);
+      await context.archive.purgeLegacy(accountKey);
+    }, true);
   }
 
   async onModuleDestroy() {

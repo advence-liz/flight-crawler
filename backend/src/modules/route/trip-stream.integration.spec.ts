@@ -4,6 +4,7 @@ import type { TripStreamEnvelope } from './trip-stream-journal';
 import { type TripStreamEvent, type TripToolEvent, TripSseWriter } from './trip-stream';
 import { EventEmitter } from 'node:events';
 import { TripConversationService } from './trip-conversation.service';
+import { stepAgent } from './trip-agent.fixture';
 import { randomUUID } from 'node:crypto';
 import { AiTripController } from './ai-trip.controller';
 
@@ -127,7 +128,7 @@ it('joins disconnected streaming work with same-ID JSON fallback before reserve 
     await pending;
     return { text: '合成答复' };
   });
-  const service = new TripConversationService({ chat } as never);
+  const service = new TripConversationService(stepAgent(chat) as never);
   const reserve = jest.fn().mockResolvedValue(undefined);
   const account = randomUUID();
   const input = { id: 'shared-1', text: '想旅行', sessionId: null };
@@ -191,7 +192,7 @@ it('only emits result after persisted completion and ends with one sanitized err
   const chat = jest.fn(async (_a, _b, _c, _d, emit) => {
     emit({ type: 'text-delta', delta: '合成答复' }); answered(); await wait; return { text: '合成答复' };
   });
-  const service = new TripConversationService({ chat } as never);
+  const service = new TripConversationService(stepAgent(chat) as never);
   const controller = new AiTripController({} as never, { streamingEnabled: () => true, enabled: () => true } as never, {} as never,
     { user: async () => ({ id: account, isAdmin: true }) } as never, {} as never, service,
     { runtime: async () => ({ chat: true, dailyMessages: 10 }) } as never);
@@ -235,8 +236,8 @@ const database = process.env.TEST_TRIP_AI_DATABASE_URL;
   const started = new Promise<void>(resolve => { began = resolve; });
   const chat = jest.fn(async () => { began(); await paused; return { text: '跨实例合成结果' }; });
   const siblingChat = jest.fn();
-  const first = new TripConversationService({ chat } as never);
-  const second = new TripConversationService({ chat: siblingChat } as never);
+  const first = new TripConversationService(stepAgent(chat) as never);
+  const second = new TripConversationService(stepAgent(siblingChat) as never);
   const account = randomUUID();
   const input = { id: 'cross-instance', text: '合成旅行', sessionId: null };
   const reserve = jest.fn().mockResolvedValue(undefined);

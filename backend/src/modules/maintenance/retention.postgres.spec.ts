@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Pool, PoolClient } from 'pg';
 import { FlightMcpQuota } from '../route/flight-mcp-quota';
 import { TripAgentService } from '../route/trip-agent.service';
+import { stepAgent } from '../route/trip-agent.fixture';
 import { TripAiLedger } from '../route/trip-ai-ledger';
 import { TripConversationService } from '../route/trip-conversation.service';
 import { readRetentionConfig } from './retention.config';
@@ -29,7 +30,7 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
 (database ? describe : describe.skip)('PostgreSQL retention on the disposable regression database', () => {
   const pool = new Pool({ connectionString: database, max: 4, connectionTimeoutMillis: 3000, statement_timeout: 5000 });
   const chat = jest.fn().mockResolvedValue({ text: '找到可用班表', criteria: { origin: '上海', card: '666' } });
-  const service = new TripConversationService({ chat } as unknown as TripAgentService);
+  const service = new TripConversationService(stepAgent(chat) as unknown as TripAgentService);
   const quota = new FlightMcpQuota();
   const ledger = new TripAiLedger();
   const accounts: string[] = [];
@@ -120,7 +121,7 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
     expect(await counts(old)).toEqual({ checkpoints: 0, checkpoint_blobs: 0, checkpoint_writes: 0 });
     await expect(service.read(recent)).resolves.toEqual({ turns: [saved] });
     await expect(run()).resolves.toMatchObject({ threads: 0, checkpoints: 0, blobs: 0, writes: 0 });
-    const restored = new TripConversationService({ chat } as unknown as TripAgentService);
+    const restored = new TripConversationService(stepAgent(chat) as unknown as TripAgentService);
     extraServices.push(restored);
     const reserve = jest.fn();
     await expect(restored.read(old)).resolves.toEqual({ turns: [archived] });
@@ -146,7 +147,7 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
     const applied = await run();
     expect(applied).toMatchObject({ checkpoints: preview.checkpoints, blobs: preview.blobs, writes: preview.writes });
     expect((await counts(id)).checkpoints).toBe(1);
-    const restored = new TripConversationService({ chat } as unknown as TripAgentService);
+    const restored = new TripConversationService(stepAgent(chat) as unknown as TripAgentService);
     extraServices.push(restored);
     await expect(restored.read(id)).resolves.toEqual({ turns: [first, latest] });
     const reserve = jest.fn().mockResolvedValue(undefined);

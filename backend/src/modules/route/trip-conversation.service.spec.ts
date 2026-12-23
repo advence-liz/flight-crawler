@@ -1,3 +1,4 @@
+import { AIMessage } from '@langchain/core/messages';
 import { TripStreamJournal } from './trip-stream-journal';
 import { createHash, randomUUID } from 'node:crypto';
 import { InMemoryStore } from '@langchain/langgraph';
@@ -5,6 +6,7 @@ import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import { PostgresStore } from '@langchain/langgraph-checkpoint-postgres/store';
 import { Pool, type PoolClient } from 'pg';
 import { TripAgentService } from './trip-agent.service';
+import { stepAgent } from './trip-agent.fixture';
 import { TripConversationService } from './trip-conversation.service';
 import { TripConversationHistory } from './trip-conversation-history';
 
@@ -17,7 +19,7 @@ function setup() {
   const criteria = { origin: '上海', card: '666' };
   const chat = jest.fn().mockResolvedValueOnce({ text: '找到长沙', criteria }).mockResolvedValue({ text: '已更新' });
   const summarize = jest.fn().mockResolvedValue('用户希望周末直飞往返；以最新结构化条件为准。');
-  return { criteria, chat, summarize, service: new TripConversationService({ chat, summarize } as unknown as TripAgentService) };
+  return { criteria, chat, summarize, service: new TripConversationService(stepAgent(chat, summarize) as unknown as TripAgentService) };
 }
 
 it('shares only explicit personal memories across new conversations and never across accounts', async () => {
@@ -282,10 +284,10 @@ it('persists summary anchors and repairs a mismatching checkpoint from the archi
   try {
     for (let n = 1; n <= 8; n++) await service.send(account, { id: `anchored-${n}`, text: `请求 ${n}` }, async () => {});
     const context = await service['getStore']();
-    const config = service['config'](account);
+    const config = service['sessionConfig'](account, (await service.page(account)).sessionId!);
     const good = (await context.graph.getState(config)).values;
     expect(good.summaryThrough).toEqual({ sequence: 3, messageId: 'anchored-3' });
-    await context.graph.updateState(config, { summary: '错误的摘要', summaryThrough: { sequence: 3, messageId: 'wrong-message' } }, 'answer');
+    await context.graph.updateState(config, { summary: '错误的摘要', summaryThrough: { sequence: 3, messageId: 'wrong-message' } }, 'finalize');
     const calls = [chat.mock.calls.length, summarize.mock.calls.length];
     await service.page(account);
     const restored = (await context.graph.getState(config)).values;
@@ -304,7 +306,7 @@ it('does not advance summary provenance or lose history when a later compaction 
     summarize.mockResolvedValueOnce('部分摘要').mockRejectedValueOnce(new Error('second batch failed'));
     await expect(service.send(account, { id: 'partial-6', text: '继续' }, async () => {})).rejects.toMatchObject({ status: 503 });
     const context = await service['getStore']();
-    const snapshot = (await context.graph.getState(service['config'](account))).values;
+    const snapshot = (await context.graph.getState(service['sessionConfig'](account, (await service.page(account)).sessionId!))).values;
     expect(snapshot.summaryThrough).toBeUndefined();
     expect(snapshot.historyCount).toBe(5);
     expect((await service.read(account)).turns).toHaveLength(5);
@@ -399,23 +401,28 @@ it.each([{ sessionId: 'invalid' }, { before: 0 }, { before: -1 }, { before: 'not
   } finally { await service.onModuleDestroy(); }
 });
 
-it('archives every surviving legacy checkpoint turn before shrinking the model window', async () => {
+it('folds a legacy account-thread checkpoint into the archive without losing turns', async () => {
   const { service, chat, summarize } = setup();
   const account = randomUUID();
+  const legacySession = randomUUID();
   const thread = createHash('sha256').update(`suixinfei-trip-conversation-v1:${account}`).digest('hex');
   const legacy = Array.from({ length: 20 }, (_, n) => ({ message: { id: `legacy-${n}`, text: `旧请求 ${n}` }, reply: { text: `旧回答 ${n}` } }));
   try {
     const context = await service['getStore']();
+    // Pre-migration layout: the account thread holds the active session's checkpoint.
     await context.graph.updateState({ configurable: { thread_id: thread } }, {
-      turns: legacy, traceSession: randomUUID(), traceTurn: 28,
-    }, 'answer');
+      turns: legacy, traceSession: legacySession, traceTurn: 28,
+    }, 'finalize');
+    // The first account access migrates the legacy turns into the archive and makes them recoverable.
+    const migrated = await service.page(account);
+    expect(migrated.sessionId).toBe(legacySession);
+    expect(migrated.turns).toEqual(legacy);
     expect((await service.read(account)).turns).toEqual(legacy);
+    // The model window still shrinks to the recent turns on the next send.
     const current = await service.send(account, message, async () => {});
-    expect(summarize.mock.calls[0][1]).toHaveLength(32);
     expect(chat.mock.calls[0][0].messages).toHaveLength(9);
-    const page = await service.page(account);
-    expect(page.turns).toEqual([...legacy.slice(1), current]);
-    expect((await service.page(account, { before: page.before })).turns).toEqual(legacy.slice(0, 1));
+    expect(summarize.mock.calls[0][1]).toHaveLength(2);
+    expect((await service.page(account)).turns).toEqual([...legacy.slice(1), current]);
   } finally { await service.onModuleDestroy(); }
 });
 
@@ -427,12 +434,14 @@ it('archives every surviving legacy checkpoint turn before shrinking the model w
   const pool = new Pool({ connectionString: database });
   const account = randomUUID();
   const thread = createHash('sha256').update(`suixinfei-trip-conversation-v1:${account}`).digest('hex');
-  const config = { configurable: { thread_id: thread } };
   const reserve = jest.fn();
   const all = [];
   try {
     await Promise.all([service.read(account), next.service.read(account)]);
     for (let n = 1; n <= 8; n++) all.push(await service.send(account, { id: `pg-${n}`, text: `合成持久历史 ${n}` }, reserve));
+    const sessionId = (await service.page(account)).sessionId!;
+    const sessionThread = createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${thread}:${sessionId}`).digest('hex');
+    const config = { configurable: { thread_id: sessionThread } };
     const saver = new PostgresSaver(pool, undefined, { schema: 'trip_chat' });
     expect((await saver.getTuple(config))?.checkpoint.channel_values.turns).toEqual(all.slice(-5));
     const stored = await pool.query('SELECT value FROM trip_chat.conversation_turns WHERE thread_id = $1 ORDER BY sequence', [thread]);
@@ -442,7 +451,7 @@ it('archives every surviving legacy checkpoint turn before shrinking the model w
     expect((await saver.getTuple(config))?.checkpoint.channel_values.summaryThrough).toEqual({ sequence: 3, messageId: 'pg-3' });
     expect((await pool.query('SELECT value FROM trip_chat.conversation_sessions WHERE thread_id = $1', [thread])).rows[0].value.summaryThrough)
       .toEqual({ sequence: 3, messageId: 'pg-3' });
-    await saver.deleteThread(thread);
+    await saver.deleteThread(sessionThread);
     expect(await saver.getTuple(config)).toBeUndefined();
     expect((await next.service.read(account)).turns).toEqual(all);
     expect(next.chat).not.toHaveBeenCalled();
@@ -555,3 +564,117 @@ it('archives every surviving legacy checkpoint turn before shrinking the model w
     else process.env.TRIP_CHAT_DATABASE_URL = prior;
   }
 });
+
+describe('multi-node graph checkpoints', () => {
+  const criteria = {
+    origin: '上海', destination: null, startDate: '2026-12-01', endDate: '2026-12-25',
+    card: '666', maxTransfers: 0, maxLeaveDays: 0, minStayHours: 30, maxStayHours: null,
+    departureWeekday: 5, arrivalWeekday: 0, departAfter: '18:00', arriveBefore: '22:00', unresolved: [],
+  };
+
+  function realAgent(invokeChat: jest.Mock) {
+    const planner = {
+      search: jest.fn().mockResolvedValue({ coverage: 'full', crawledAt: null,
+        range: { minDate: '2026-12-01', maxDate: '2026-12-25' },
+        destinations: [{ city: '长沙', departDate: '2026-12-11', returnDate: '2026-12-13',
+          stayMinutes: 1920, leaveDays: 0, travelMinutes: 240 }] }),
+      getCoverage: jest.fn().mockResolvedValue({ range: { minDate: '2026-12-01', maxDate: '2027-01-05' },
+        crawledAt: null, total: 1, today: '2026-12-22' }),
+    };
+    const agent = new TripAgentService(planner as never, { enabled: () => true, invokeChat } as never);
+    return { agent, planner };
+  }
+
+  it('writes one checkpoint per model step and per tool call', async () => {
+    const invokeChat = jest.fn()
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [
+        { id: 'cov', name: 'get_flight_data_coverage', args: {} },
+        { id: 'cal', name: 'get_travel_calendar', args: { startDate: '2026-11-13', endDate: '2026-11-16', departTime: '18:00', arriveTime: '07:59' } },
+      ] }))
+      .mockResolvedValueOnce(new AIMessage({ content: '当前快照可用，且无需请假。', response_metadata: { finish_reason: 'stop' } }));
+    const { agent } = realAgent(invokeChat);
+    const service = new TripConversationService(agent);
+    const account = randomUUID();
+    try {
+      const saved = await service.send(account, { id: 'steps', text: '数据覆盖到哪天？需要请假吗？' }, async () => {});
+      expect(saved.reply.text).toBe('当前快照可用，且无需请假。');
+      expect(invokeChat).toHaveBeenCalledTimes(2);
+      const context = await service['getStore']();
+      const config = service['sessionConfig'](account, (await service.page(account)).sessionId!);
+      const snapshots = [];
+      for await (const snap of context.graph.getStateHistory(config)) snapshots.push(snap);
+      const steps = snapshots.filter(snap => snap.values.exec != null).reverse()
+        .map(snap => [snap.next.join(','), snap.values.exec!.round, snap.values.exec!.pendingTools.length, Boolean(snap.values.exec!.final)]);
+      expect(steps).toEqual([
+        ['model', 0, 0, false],
+        ['tool', 1, 2, false],
+        ['tool', 1, 1, false],
+        ['model', 1, 0, false],
+        ['finalize', 2, 0, true],
+      ]);
+      const latest = await context.graph.getState(config);
+      expect(latest.next).toEqual([]);
+      expect(latest.values.exec).toBeNull();
+      expect(latest.values.turns).toHaveLength(1);
+    } finally { await service.onModuleDestroy(); }
+  });
+
+  it('resumes an interrupted turn from its last completed checkpoint step', async () => {
+    const query = { ...criteria, excludeDestinations: ['北京'] };
+    const invokeChat = jest.fn()
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{ id: 'find', name: 'search_round_trips', args: query }] }))
+      .mockRejectedValueOnce(new Error('synthetic model outage after tool'))
+      .mockResolvedValueOnce(new AIMessage({ content: '已按有效日期重新查询。', response_metadata: { finish_reason: 'stop' } }));
+    const { agent, planner } = realAgent(invokeChat);
+    const service = new TripConversationService(agent);
+    const account = randomUUID();
+    const input = { id: 'resume-1', text: '上海出发' };
+    try {
+      await expect(service.send(account, input, async () => {})).rejects.toMatchObject({ status: 502 });
+      expect(planner.search).toHaveBeenCalledTimes(1);
+      expect(invokeChat).toHaveBeenCalledTimes(2);
+      const context = await service['getStore']();
+      const accountKey = service['config'](account).configurable.thread_id;
+      const sessionId = await context.archive.current(accountKey);
+      const config = service['sessionConfig'](account, sessionId!);
+      const crashed = await context.graph.getState(config);
+      expect(crashed.next).toEqual(['model']);
+      expect(crashed.values.exec?.round).toBe(1);
+      expect(crashed.values.exec?.pendingTools).toEqual([]);
+      const saved = await service.send(account, input, async () => {});
+      expect(saved.reply.text).toContain('找到 1 个符合条件的方案：长沙');
+      expect(saved.reply.text).toContain('已按有效日期重新查询。');
+      expect(planner.search).toHaveBeenCalledTimes(1);
+      expect(invokeChat).toHaveBeenCalledTimes(3);
+      const resumedMessages = invokeChat.mock.calls[2][0] as { getType: () => string; tool_call_id?: string }[];
+      expect(resumedMessages.some(message => message.getType() === 'tool' && message.tool_call_id === 'find')).toBe(true);
+      expect((await service.read(account)).turns).toHaveLength(1);
+      expect((await context.graph.getState(config)).next).toEqual([]);
+    } finally { await service.onModuleDestroy(); }
+  });
+
+  it('discards a stale interrupted turn when a different message arrives', async () => {
+    const query = { ...criteria, excludeDestinations: ['北京'] };
+    const invokeChat = jest.fn()
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [{ id: 'find', name: 'search_round_trips', args: query }] }))
+      .mockRejectedValueOnce(new Error('synthetic model outage after tool'))
+      .mockResolvedValueOnce(new AIMessage({ content: '新的回答', response_metadata: { finish_reason: 'stop' } }));
+    const { agent, planner } = realAgent(invokeChat);
+    const service = new TripConversationService(agent);
+    const account = randomUUID();
+    try {
+      await expect(service.send(account, { id: 'old-1', text: '上海出发' }, async () => {})).rejects.toMatchObject({ status: 502 });
+      const saved = await service.send(account, { id: 'new-1', text: '换个问题' }, async () => {});
+      expect(saved.reply).toEqual({ text: '新的回答' });
+      expect(planner.search).toHaveBeenCalledTimes(1);
+      expect(invokeChat).toHaveBeenCalledTimes(3);
+      const freshMessages = invokeChat.mock.calls[2][0] as { getType: () => string; content?: unknown }[];
+      expect(freshMessages.map(message => message.getType())).toEqual(['system', 'human']);
+      expect(String(freshMessages.at(-1)?.content)).toBe('换个问题');
+      const turns = (await service.read(account)).turns;
+      expect(turns).toHaveLength(1);
+      expect(turns[0].message.text).toBe('换个问题');
+    } finally { await service.onModuleDestroy(); }
+  });
+});
+

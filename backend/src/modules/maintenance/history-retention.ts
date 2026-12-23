@@ -57,12 +57,16 @@ export async function expireHistory(pool: Pool, options: HistoryExpiryOptions, n
         const checkpointTables = [tables.checkpoints, tables.blobs, tables.writes];
         if (checkpointTables.some(Boolean)) {
           if (!checkpointTables.every(Boolean)) { report.pendingThreads++; continue; }
+          // Session-level checkpoints live on a per-session thread derived from the
+          // account key; fall back to the legacy account thread while un-migrated.
+          const active = (await query(lease, 'SELECT session_id FROM trip_chat.conversation_active WHERE thread_id = $1', [thread])).rows[0]?.session_id;
+          const checkpointThread = active ? createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${thread}:${active}`).digest('hex') : thread;
           const size = Number((await query(lease, `WITH latest AS (SELECT * FROM trip_chat.checkpoints WHERE thread_id=$1 ORDER BY checkpoint_id DESC LIMIT 1)
             SELECT COALESCE(sum(octet_length(b.blob)),0) AS bytes FROM latest c
             JOIN LATERAL jsonb_each_text(c.checkpoint->'channel_versions') v ON true
-            JOIN trip_chat.checkpoint_blobs b ON b.thread_id=c.thread_id AND b.checkpoint_ns=c.checkpoint_ns AND b.channel=v.key AND b.version=v.value`, [thread])).rows[0].bytes);
+            JOIN trip_chat.checkpoint_blobs b ON b.thread_id=c.thread_id AND b.checkpoint_ns=c.checkpoint_ns AND b.channel=v.key AND b.version=v.value`, [checkpointThread])).rows[0].bytes);
           if (!Number.isSafeInteger(size) || size > 4 * 1024 ** 2) { report.pendingThreads++; continue; }
-          const tuple = await new PostgresSaver(pool, undefined, { schema: 'trip_chat' }).getTuple({ configurable: { thread_id: thread } });
+          const tuple = await new PostgresSaver(pool, undefined, { schema: 'trip_chat' }).getTuple({ configurable: { thread_id: checkpointThread } });
           cached = tuple?.checkpoint.channel_values;
           if (cached?.pendingMemory != null || cached?.incoming != null || (cached?.turns !== undefined && !Array.isArray(cached.turns))) { report.pendingThreads++; continue; }
         }

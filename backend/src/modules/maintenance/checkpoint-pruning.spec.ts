@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Pool, PoolClient } from 'pg';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import { TripAgentService } from '../route/trip-agent.service';
+import { stepAgent } from '../route/trip-agent.fixture';
 import { TripConversationService } from '../route/trip-conversation.service';
 import { TripAiLedger } from '../route/trip-ai-ledger';
 import { FlightMcpQuota } from '../route/flight-mcp-quota';
@@ -150,7 +151,7 @@ describe('checkpoint pruning input boundaries', () => {
 (database ? describe : describe.skip)('checkpoint pruning with real PostgreSQL and PostgresSaver', () => {
   const pool = new Pool({ connectionString: database, max: 4, connectionTimeoutMillis: 3000, statement_timeout: 5000 });
   const chat = jest.fn().mockResolvedValue({ text: '可用班表', criteria: { origin: '上海', card: '666' } });
-  const service = new TripConversationService({ chat } as unknown as TripAgentService);
+  const service = new TripConversationService(stepAgent(chat) as unknown as TripAgentService);
   const services: TripConversationService[] = [];
   const accounts: string[] = [];
   const priorChat = process.env.TRIP_CHAT_DATABASE_URL;
@@ -238,7 +239,7 @@ describe('checkpoint pruning input boundaries', () => {
     expect((await snapshot(id)).checkpoints).toHaveLength(2);
     expect(await saver.getTuple({ configurable: { thread_id: threadId(id) } })).toEqual(saved);
     expect(await business()).toEqual(protectedBusiness);
-    const restored = new TripConversationService({ chat } as unknown as TripAgentService);
+    const restored = new TripConversationService(stepAgent(chat) as unknown as TripAgentService);
     services.push(restored);
     await expect(restored.read(id)).resolves.toEqual({ turns: [first, latest] });
     const reserve = jest.fn();
