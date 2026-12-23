@@ -54,13 +54,14 @@ export async function expireHistory(pool: Pool, options: HistoryExpiryOptions, n
           to_regclass('trip_chat.checkpoint_blobs') AS blobs,to_regclass('trip_chat.checkpoint_writes') AS writes,
           to_regclass('trip_chat.store') AS store,to_regclass('trip_chat.stream_requests') AS streams`)).rows[0];
         let cached: Record<string, unknown> | undefined;
+        let checkpointThread = thread;
         const checkpointTables = [tables.checkpoints, tables.blobs, tables.writes];
         if (checkpointTables.some(Boolean)) {
           if (!checkpointTables.every(Boolean)) { report.pendingThreads++; continue; }
           // Session-level checkpoints live on a per-session thread derived from the
           // account key; fall back to the legacy account thread while un-migrated.
           const active = (await query(lease, 'SELECT session_id FROM trip_chat.conversation_active WHERE thread_id = $1', [thread])).rows[0]?.session_id;
-          const checkpointThread = active ? createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${thread}:${active}`).digest('hex') : thread;
+          checkpointThread = active ? createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${thread}:${active}`).digest('hex') : thread;
           const size = Number((await query(lease, `WITH latest AS (SELECT * FROM trip_chat.checkpoints WHERE thread_id=$1 ORDER BY checkpoint_id DESC LIMIT 1)
             SELECT COALESCE(sum(octet_length(b.blob)),0) AS bytes FROM latest c
             JOIN LATERAL jsonb_each_text(c.checkpoint->'channel_versions') v ON true
@@ -130,7 +131,7 @@ export async function expireHistory(pool: Pool, options: HistoryExpiryOptions, n
           if (rows.length && tables.streams) streamPayloads = (await query(client, `${cte} UPDATE trip_chat.stream_requests r SET events='[]'::jsonb,bytes=0
             FROM doomed d WHERE r.account=$1 AND r.session=d.session_id AND r.request=d.message_id AND r.expires<$3 AND jsonb_array_length(r.events)>0`,
           [...values, now.getTime()])).rowCount ?? 0;
-          if (dropCheckpoint) for (const table of ['checkpoint_writes', 'checkpoint_blobs', 'checkpoints']) await query(client, `DELETE FROM trip_chat.${table} WHERE thread_id=$1`, [thread]);
+          if (dropCheckpoint) for (const table of ['checkpoint_writes', 'checkpoint_blobs', 'checkpoints']) await query(client, `DELETE FROM trip_chat.${table} WHERE thread_id=$1`, [checkpointThread]);
           if (rows.length) {
             const changed = await query(client, `${cte} UPDATE trip_chat.conversation_turns t SET value=d.marker FROM doomed d
               WHERE t.thread_id=$1 AND t.session_id=d.session_id AND t.sequence=d.sequence AND t.message_id=d.message_id

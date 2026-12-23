@@ -45,15 +45,19 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
   const run = (dryRun = false, roles: ReadonlySet<'chat' | 'usage' | 'budget'> = chatRole) =>
     sweepPostgres(pool, roles, { ...config, dryRun }, now, signal());
   const account = () => { const value = randomUUID(); accounts.push(value); return value; };
+  const sessionThread = async (id: string) => {
+    const sessionId = (await service.page(id)).sessionId!;
+    return createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${threadId(id)}:${sessionId}`).digest('hex');
+  };
   const counts = async (id: string) => {
     const values: Record<string, number> = {};
     for (const table of ['checkpoints', 'checkpoint_blobs', 'checkpoint_writes']) {
-      values[table] = Number((await pool.query(`SELECT count(*) FROM trip_chat.${table} WHERE thread_id = $1`, [threadId(id)])).rows[0].count);
+      values[table] = Number((await pool.query(`SELECT count(*) FROM trip_chat.${table} WHERE thread_id = $1`, [await sessionThread(id)])).rows[0].count);
     }
     return values;
   };
-  const age = (id: string) => pool.query(`UPDATE trip_chat.checkpoints
-    SET checkpoint = jsonb_set(checkpoint, '{ts}', '"2000-01-01T00:00:00.000Z"') WHERE thread_id = $1`, [threadId(id)]);
+  const age = async (id: string) => pool.query(`UPDATE trip_chat.checkpoints
+    SET checkpoint = jsonb_set(checkpoint, '{ts}', '"2000-01-01T00:00:00.000Z"') WHERE thread_id = $1`, [await sessionThread(id)]);
   const money = async () => {
     const snapshot: Record<string, unknown[]> = {};
     for (const table of ['trip_ai_attempts', 'trip_ai_days', 'trip_ai_settings']) {
@@ -74,8 +78,14 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
   });
 
   afterEach(async () => {
+    const sessionThreads: string[] = [];
+    for (const id of accounts) {
+      const sessionId = (await service.page(id)).sessionId;
+      if (sessionId) sessionThreads.push(createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${threadId(id)}:${sessionId}`).digest('hex'));
+    }
+    const checkpointThreads = [...accounts.map(threadId), ...sessionThreads];
     for (const table of ['checkpoint_blobs', 'checkpoint_writes', 'checkpoints']) {
-      await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id = ANY($1::text[])`, [accounts.map(threadId)]);
+      await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id = ANY($1::text[])`, [checkpointThreads]);
     }
     accounts.length = 0;
     for (const table of usageTables) {
@@ -138,7 +148,7 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
       FROM trip_chat.checkpoints WHERE thread_id = $1
     ) UPDATE trip_chat.checkpoints c SET checkpoint = jsonb_set(c.checkpoint, '{ts}', '"2000-01-01T00:00:00.000Z"')
       FROM history h WHERE c.thread_id = $1 AND c.checkpoint_ns = h.checkpoint_ns
-      AND c.checkpoint_id = h.checkpoint_id AND h.n > 1`, [threadId(id)]);
+      AND c.checkpoint_id = h.checkpoint_id AND h.n > 1`, [await sessionThread(id)]);
     const before = await counts(id);
     const preview = await run(true);
     expect(preview.threads).toBe(0);
@@ -167,7 +177,7 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
     const writer = await pool.connect();
     try {
       await writer.query('BEGIN');
-      await writer.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [threadId(id)]);
+      await writer.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [await sessionThread(id)]);
       await expect(run()).resolves.toMatchObject({ threads: 0, checkpoints: 0, blobs: 0, writes: 0 });
       expect(await counts(id)).toEqual(before);
     } finally { await writer.query('ROLLBACK'); writer.release(); }
@@ -196,7 +206,7 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
     const before = await counts(id);
     const name = `retention_${randomUUID().replace(/-/g, '')}`;
     await pool.query(`CREATE FUNCTION public.${name}() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN IF OLD.thread_id = '${threadId(id)}' THEN RAISE EXCEPTION 'fixture deletion failure'; END IF; RETURN OLD; END $$`);
+      BEGIN IF OLD.thread_id = '${await sessionThread(id)}' THEN RAISE EXCEPTION 'fixture deletion failure'; END IF; RETURN OLD; END $$`);
     try {
       await pool.query(`CREATE TRIGGER ${name} BEFORE DELETE ON trip_chat.checkpoints FOR EACH ROW EXECUTE FUNCTION public.${name}()`);
       await expect(run()).rejects.toThrow();
@@ -272,15 +282,16 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
     const template = account();
     await service.send(template, { id: 'batch', text: '分批清理测试' }, async () => {});
     await age(template);
-    const copies = Array.from({ length: 100 }, () => threadId(account()));
+    const templateThread = await sessionThread(template);
+    const copies = Array.from({ length: 100 }, () => randomUUID());
     await pool.query(`INSERT INTO trip_chat.checkpoints (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata)
       SELECT target, c.checkpoint_ns, c.checkpoint_id, c.parent_checkpoint_id, c.type, c.checkpoint, c.metadata
-      FROM trip_chat.checkpoints c CROSS JOIN unnest($2::text[]) target WHERE c.thread_id = $1`, [threadId(template), copies]);
+      FROM trip_chat.checkpoints c CROSS JOIN unnest($2::text[]) target WHERE c.thread_id = $1`, [templateThread, copies]);
     await expect(run(true)).resolves.toMatchObject({ threads: 100 });
-    const before = await pool.query('SELECT count(DISTINCT thread_id) FROM trip_chat.checkpoints WHERE thread_id = ANY($1::text[])', [accounts.map(threadId)]);
+    const before = await pool.query('SELECT count(DISTINCT thread_id) FROM trip_chat.checkpoints WHERE thread_id = ANY($1::text[])', [[templateThread, ...copies]]);
     expect(before.rows[0].count).toBe('101');
     await expect(run()).resolves.toMatchObject({ threads: 100 });
-    const after = await pool.query('SELECT count(DISTINCT thread_id) FROM trip_chat.checkpoints WHERE thread_id = ANY($1::text[])', [accounts.map(threadId)]);
+    const after = await pool.query('SELECT count(DISTINCT thread_id) FROM trip_chat.checkpoints WHERE thread_id = ANY($1::text[])', [[templateThread, ...copies]]);
     expect(after.rows[0].count).toBe('1');
     await expect(run()).resolves.toMatchObject({ threads: 1 });
   });
@@ -296,7 +307,7 @@ const usageTables = ['flight_mcp_daily_quota', 'flight_trip_regression_daily', '
     const connections = new Set<PoolClient>();
     const acquire = (client: PoolClient) => { connections.add(client); client.once('notice', noticed); };
     await pool.query(`CREATE FUNCTION public.${name}() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN IF OLD.thread_id = '${threadId(id)}' THEN RAISE NOTICE '${name}'; PERFORM pg_sleep(2); END IF; RETURN OLD; END $$`);
+      BEGIN IF OLD.thread_id = '${await sessionThread(id)}' THEN RAISE NOTICE '${name}'; PERFORM pg_sleep(2); END IF; RETURN OLD; END $$`);
     try {
       await pool.query(`CREATE TRIGGER ${name} BEFORE DELETE ON trip_chat.checkpoints FOR EACH ROW EXECUTE FUNCTION public.${name}()`);
       pool.on('acquire', acquire);

@@ -163,19 +163,23 @@ describe('checkpoint pruning input boundaries', () => {
   const fixtureDay = new Date(Date.UTC(1700, 0, 1) + Math.floor(Math.random() * 100_000) * 86400_000).toISOString().slice(0, 10);
   const saver = new PostgresSaver(pool, undefined, { schema: 'trip_chat' });
   const account = () => { const id = randomUUID(); accounts.push(id); return id; };
+  const sessionThreads = new Map<string, string>();
+  const checkpointThread = (id: string) => sessionThreads.get(id)!;
   const run = (override = {}) => pruneCheckpoints(pool, { ...options, ...override }, now, signal());
   const snapshot = async (id: string) => {
     const result: Record<string, unknown[]> = {};
     for (const table of ['checkpoints', 'checkpoint_blobs', 'checkpoint_writes']) {
-      result[table] = (await pool.query(`SELECT row_to_json(t) AS data FROM trip_chat.${table} t WHERE thread_id = $1 ORDER BY row_to_json(t)::text`, [threadId(id)])).rows;
+      result[table] = (await pool.query(`SELECT row_to_json(t) AS data FROM trip_chat.${table} t WHERE thread_id = $1 ORDER BY row_to_json(t)::text`, [checkpointThread(id)])).rows;
     }
     return result;
   };
-  const age = (id: string) => pool.query(`UPDATE trip_chat.checkpoints SET checkpoint = jsonb_set(checkpoint, '{ts}', '"2000-01-01T00:00:00.000Z"') WHERE thread_id = $1`, [threadId(id)]);
+  const age = (id: string) => pool.query(`UPDATE trip_chat.checkpoints SET checkpoint = jsonb_set(checkpoint, '{ts}', '"2000-01-01T00:00:00.000Z"') WHERE thread_id = $1`, [checkpointThread(id)]);
   const seed = async () => {
     const id = account();
     const first = await service.send(id, { id: 'first', text: '查去程' }, async () => {});
     const latest = await service.send(id, { id: 'second', text: '查返程' }, async () => {});
+    const sessionId = (await service.page(id)).sessionId!;
+    sessionThreads.set(id, createHash('sha256').update(`suixinfei-trip-conversation-session-v1:${threadId(id)}:${sessionId}`).digest('hex'));
     await age(id);
     return { id, first, latest };
   };
@@ -205,7 +209,7 @@ describe('checkpoint pruning input boundaries', () => {
   });
   afterEach(async () => {
     for (const table of ['checkpoint_blobs', 'checkpoint_writes', 'checkpoints']) {
-      await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id = ANY($1::text[])`, [accounts.map(threadId)]);
+      await pool.query(`DELETE FROM trip_chat.${table} WHERE thread_id = ANY($1::text[])`, [accounts.map(checkpointThread)]);
     }
     await pool.query(`DELETE FROM trip_chat.stream_requests WHERE account = ANY($1::text[])`, [accounts.map(threadId)]);
     await pool.query(`DELETE FROM trip_chat.store WHERE namespace_path = ANY($1::text[])`, [accounts.map(id => `tripusers:${threadId(id)}`)]);
@@ -230,14 +234,14 @@ describe('checkpoint pruning input boundaries', () => {
     await pool.query(`INSERT INTO trip_chat.stream_requests (account, session, request, owner, terminal, expires)
       VALUES ($1, 'expired-session', 'expired-request', 'fixture', true, 0)`, [threadId(id)]);
     const before = await snapshot(id);
-    const saved = await saver.getTuple({ configurable: { thread_id: threadId(id) } });
+    const saved = await saver.getTuple({ configurable: { thread_id: checkpointThread(id) } });
     const protectedBusiness = await business();
     const preview = await run({ dryRun: true });
     expect(preview).toMatchObject({ skipped: false, threads: 1, checkpoints: before.checkpoints.length - 2 });
     expect(await snapshot(id)).toEqual(before);
     expect(await run()).toEqual(preview);
     expect((await snapshot(id)).checkpoints).toHaveLength(2);
-    expect(await saver.getTuple({ configurable: { thread_id: threadId(id) } })).toEqual(saved);
+    expect(await saver.getTuple({ configurable: { thread_id: checkpointThread(id) } })).toEqual(saved);
     expect(await business()).toEqual(protectedBusiness);
     const restored = new TripConversationService(stepAgent(chat) as unknown as TripAgentService);
     services.push(restored);
@@ -256,7 +260,7 @@ describe('checkpoint pruning input boundaries', () => {
     const owner = await pool.connect();
     try {
       await owner.query('BEGIN');
-      await owner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [threadId(id)]);
+      await owner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [checkpointThread(id)]);
       await expect(run()).resolves.toMatchObject({ skipped: false, threads: 0, checkpoints: 0, diagnostics: { candidateThreads: 1, inspectedThreads: 0, inspectedCheckpoints: 0, busyThreads: 1 } });
       expect(await snapshot(id)).toEqual(before);
       await owner.query('SELECT pg_advisory_xact_lock(1050901, 40)');
@@ -267,16 +271,16 @@ describe('checkpoint pruning input boundaries', () => {
   it('keeps latest two per namespace and blob versions referenced by any retained checkpoint', async () => {
     const { id } = await seed();
     await pool.query(`INSERT INTO trip_chat.checkpoints (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, checkpoint, metadata)
-      SELECT thread_id, 'nested', checkpoint_id, parent_checkpoint_id, checkpoint, metadata FROM trip_chat.checkpoints WHERE thread_id = $1`, [threadId(id)]);
-    const oldest = (await pool.query(`SELECT checkpoint_id FROM trip_chat.checkpoints WHERE thread_id = $1 AND checkpoint_ns = '' ORDER BY checkpoint_id LIMIT 1`, [threadId(id)])).rows[0].checkpoint_id;
-    await pool.query(`UPDATE trip_chat.checkpoints SET checkpoint = jsonb_set(checkpoint, '{channel_versions,shared}', '"shared-version"') WHERE thread_id = $1`, [threadId(id)]);
-    await pool.query(`INSERT INTO trip_chat.checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type, blob) VALUES ($1, '', 'shared', 'shared-version', 'json', $2), ($1, 'nested', 'shared', 'orphan', 'json', $2)`, [threadId(id), Buffer.from('null')]);
-    await pool.query(`INSERT INTO trip_chat.checkpoint_writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, blob) VALUES ($1, '', $2, 'fixture-parent', 99, '__pregel_tasks', 'json', $3)`, [threadId(id), oldest, Buffer.from('null')]);
-    await pool.query(`UPDATE trip_chat.checkpoints SET parent_checkpoint_id = $2 WHERE thread_id = $1 AND checkpoint_ns = 'nested'`, [threadId(id), oldest]);
+      SELECT thread_id, 'nested', checkpoint_id, parent_checkpoint_id, checkpoint, metadata FROM trip_chat.checkpoints WHERE thread_id = $1`, [checkpointThread(id)]);
+    const oldest = (await pool.query(`SELECT checkpoint_id FROM trip_chat.checkpoints WHERE thread_id = $1 AND checkpoint_ns = '' ORDER BY checkpoint_id LIMIT 1`, [checkpointThread(id)])).rows[0].checkpoint_id;
+    await pool.query(`UPDATE trip_chat.checkpoints SET checkpoint = jsonb_set(checkpoint, '{channel_versions,shared}', '"shared-version"') WHERE thread_id = $1`, [checkpointThread(id)]);
+    await pool.query(`INSERT INTO trip_chat.checkpoint_blobs (thread_id, checkpoint_ns, channel, version, type, blob) VALUES ($1, '', 'shared', 'shared-version', 'json', $2), ($1, 'nested', 'shared', 'orphan', 'json', $2)`, [checkpointThread(id), Buffer.from('null')]);
+    await pool.query(`INSERT INTO trip_chat.checkpoint_writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, blob) VALUES ($1, '', $2, 'fixture-parent', 99, '__pregel_tasks', 'json', $3)`, [checkpointThread(id), oldest, Buffer.from('null')]);
+    await pool.query(`UPDATE trip_chat.checkpoints SET parent_checkpoint_id = $2 WHERE thread_id = $1 AND checkpoint_ns = 'nested'`, [checkpointThread(id), oldest]);
     await run();
-    expect((await pool.query(`SELECT checkpoint_ns, count(*) FROM trip_chat.checkpoints WHERE thread_id = $1 GROUP BY checkpoint_ns ORDER BY checkpoint_ns`, [threadId(id)])).rows).toEqual([{ checkpoint_ns: '', count: '2' }, { checkpoint_ns: 'nested', count: '2' }]);
-    expect((await pool.query(`SELECT version FROM trip_chat.checkpoint_blobs WHERE thread_id = $1 AND channel = 'shared'`, [threadId(id)])).rows).toEqual([{ version: 'shared-version' }]);
-    expect((await pool.query(`SELECT task_id FROM trip_chat.checkpoint_writes WHERE thread_id = $1 AND task_id = 'fixture-parent'`, [threadId(id)])).rowCount).toBe(1);
+    expect((await pool.query(`SELECT checkpoint_ns, count(*) FROM trip_chat.checkpoints WHERE thread_id = $1 GROUP BY checkpoint_ns ORDER BY checkpoint_ns`, [checkpointThread(id)])).rows).toEqual([{ checkpoint_ns: '', count: '2' }, { checkpoint_ns: 'nested', count: '2' }]);
+    expect((await pool.query(`SELECT version FROM trip_chat.checkpoint_blobs WHERE thread_id = $1 AND channel = 'shared'`, [checkpointThread(id)])).rows).toEqual([{ version: 'shared-version' }]);
+    expect((await pool.query(`SELECT task_id FROM trip_chat.checkpoint_writes WHERE thread_id = $1 AND task_id = 'fixture-parent'`, [checkpointThread(id)])).rowCount).toBe(1);
   });
 
   it.each([
@@ -285,7 +289,7 @@ describe('checkpoint pruning input boundaries', () => {
     `checkpoint - 'ts'`, `jsonb_set(checkpoint, '{ts}', '"2000-02-31T00:00:00.000Z"')`,
   ])('fails closed for missing or corrupt checkpoint metadata: %s', async expression => {
     const { id } = await seed();
-    await pool.query(`UPDATE trip_chat.checkpoints SET checkpoint = ${expression} WHERE thread_id = $1 AND checkpoint_id = (SELECT max(checkpoint_id) FROM trip_chat.checkpoints WHERE thread_id = $1)`, [threadId(id)]);
+    await pool.query(`UPDATE trip_chat.checkpoints SET checkpoint = ${expression} WHERE thread_id = $1 AND checkpoint_id = (SELECT max(checkpoint_id) FROM trip_chat.checkpoints WHERE thread_id = $1)`, [checkpointThread(id)]);
     const before = await snapshot(id);
     await expect(run()).resolves.toMatchObject({ checkpoints: 0, blobs: 0, writes: 0, diagnostics: { candidateThreads: 1, inspectedThreads: 1, malformedThreads: 1 } });
     expect(await snapshot(id)).toEqual(before);
@@ -298,7 +302,7 @@ describe('checkpoint pruning input boundaries', () => {
     '{"source":"loop","step":1,"parents":{},"counters_since_delta_snapshot":{"delta":[1,1]}}'])
   ('fails closed for corrupt saver metadata or unsupported delta ancestors: %s', async metadata => {
     const { id } = await seed();
-    await pool.query(`UPDATE trip_chat.checkpoints SET metadata = $2::jsonb WHERE thread_id = $1`, [threadId(id), metadata]);
+    await pool.query(`UPDATE trip_chat.checkpoints SET metadata = $2::jsonb WHERE thread_id = $1`, [checkpointThread(id), metadata]);
     const before = await snapshot(id);
     await expect(run()).resolves.toMatchObject({ checkpoints: 0 });
     expect(await snapshot(id)).toEqual(before);
@@ -308,13 +312,13 @@ describe('checkpoint pruning input boundaries', () => {
     await seed(); await seed(); await seed();
     await expect(run({ maxThreads: 1, maxCheckpoints: 1 })).resolves.toMatchObject({ threads: 1, checkpoints: 1 });
     await expect(run({ maxCheckpoints: 2 })).resolves.toMatchObject({ checkpoints: 2 });
-    for (const id of accounts) await pool.query(`UPDATE trip_chat.checkpoints SET checkpoint = jsonb_set(checkpoint, '{ts}', '"2009-12-31T12:00:00.000Z"') WHERE thread_id = $1`, [threadId(id)]);
+    for (const id of accounts) await pool.query(`UPDATE trip_chat.checkpoints SET checkpoint = jsonb_set(checkpoint, '{ts}', '"2009-12-31T12:00:00.000Z"') WHERE thread_id = $1`, [checkpointThread(id)]);
     await expect(run()).resolves.toMatchObject({ threads: 0, checkpoints: 0 });
   });
 
   it('caps real checkpoint deletion at 1000 and auxiliary deletion at 10000 rows for the whole pass', async () => {
     const { id } = await seed();
-    const thread = threadId(id);
+    const thread = checkpointThread(id);
     await pool.query(`INSERT INTO trip_chat.checkpoints (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, checkpoint, metadata)
       SELECT c.thread_id, 'bounded', lpad(n::text, 5, '0'), NULL, c.checkpoint, c.metadata
       FROM (SELECT * FROM trip_chat.checkpoints WHERE thread_id = $1 LIMIT 1) c CROSS JOIN generate_series(1, 1002) n`, [thread]);
@@ -334,9 +338,9 @@ describe('checkpoint pruning input boundaries', () => {
     const { id } = await seed();
     await pool.query(`INSERT INTO trip_chat.checkpoints (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, checkpoint, metadata)
       SELECT c.thread_id, 'oversized', lpad(n::text, 5, '0'), NULL, c.checkpoint, c.metadata
-      FROM (SELECT * FROM trip_chat.checkpoints WHERE thread_id = $1 LIMIT 1) c CROSS JOIN generate_series(1, 10001) n`, [threadId(id)]);
+      FROM (SELECT * FROM trip_chat.checkpoints WHERE thread_id = $1 LIMIT 1) c CROSS JOIN generate_series(1, 10001) n`, [checkpointThread(id)]);
     await expect(run()).resolves.toMatchObject({ threads: 0, checkpoints: 0, blobs: 0, writes: 0, diagnostics: { candidateThreads: 1, inspectedThreads: 1, inspectedCheckpoints: 10001, oversizedThreads: 1 } });
-    expect((await pool.query('SELECT count(*) FROM trip_chat.checkpoints WHERE thread_id = $1 AND checkpoint_ns = $2', [threadId(id), 'oversized'])).rows[0].count).toBe('10001');
+    expect((await pool.query('SELECT count(*) FROM trip_chat.checkpoints WHERE thread_id = $1 AND checkpoint_ns = $2', [checkpointThread(id), 'oversized'])).rows[0].count).toBe('10001');
   });
 
   it('revalidates manual authorization under both locks and before every deletion, rolling back on revocation', async () => {
@@ -361,7 +365,7 @@ describe('checkpoint pruning input boundaries', () => {
     const { id } = await seed();
     const before = await snapshot(id);
     const name = `pruning_${randomUUID().replace(/-/g, '')}`;
-    await pool.query(`CREATE FUNCTION trip_chat.${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.thread_id = '${threadId(id)}' THEN RAISE EXCEPTION 'sensitive fixture record'; END IF; RETURN OLD; END $$`);
+    await pool.query(`CREATE FUNCTION trip_chat.${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.thread_id = '${checkpointThread(id)}' THEN RAISE EXCEPTION 'sensitive fixture record'; END IF; RETURN OLD; END $$`);
     try {
       await pool.query(`CREATE TRIGGER ${name} BEFORE DELETE ON trip_chat.checkpoints FOR EACH ROW EXECUTE FUNCTION trip_chat.${name}()`);
       await expect(run()).rejects.toThrow('Checkpoint pruning failed');
@@ -381,7 +385,7 @@ describe('checkpoint pruning input boundaries', () => {
     const noticed = () => controller.abort();
     const clients = new Set<PoolClient>();
     const acquire = (client: PoolClient) => { clients.add(client); client.once('notice', noticed); };
-    await pool.query(`CREATE FUNCTION trip_chat.${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.thread_id = '${threadId(id)}' THEN RAISE NOTICE '${name}'; PERFORM pg_sleep(2); END IF; RETURN OLD; END $$`);
+    await pool.query(`CREATE FUNCTION trip_chat.${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.thread_id = '${checkpointThread(id)}' THEN RAISE NOTICE '${name}'; PERFORM pg_sleep(2); END IF; RETURN OLD; END $$`);
     try {
       await pool.query(`CREATE TRIGGER ${name} BEFORE DELETE ON trip_chat.checkpoints FOR EACH ROW EXECUTE FUNCTION trip_chat.${name}()`);
       pool.on('acquire', acquire);
