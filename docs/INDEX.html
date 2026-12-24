@@ -150,9 +150,9 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
       <thead><tr><th>文档</th><th>回答什么问题</th><th>什么时候读</th><th>主要章节</th></tr></thead>
       <tbody>
         <tr><td><a href="TRIP_DATA_MODEL.html">数据结构与表设计</a></td><td>系统里有哪些表？一条业务链路会写哪些数据？给出每张表的具体内容实例</td><td>想改数据结构、排查「数据写到哪了」、理解业务链路</td><td>存储全景 · 一轮对话 / 航班库 / 登录额度 / 模型账本 · <code>trip_chat</code> 表清单 · 清理与运维 · 约束速查</td></tr>
-        <tr><td><a href="TRIP_FULL_CHAIN.html">全链路</a></td><td>一条消息从浏览器到落库经过什么？<code>thread_id / sessionId / messageId / questionId</code> 怎么来？刷新 / 切换会话 / 断线 / 重发怎么处理？</td><td>改前后端交互、排查超时 / 409 / 429、理解恢复与幂等</td><td>全链路全景 · 标识生成 · 发送 14 步与 SSE 事件 · 会话切换恢复 · 断线回放 · 重试与幂等 · 游客链路 · 状态码 / 超时速查</td></tr>
+        <tr><td><a href="TRIP_FULL_CHAIN.html">全链路</a></td><td>一条消息从浏览器到落库经过什么？<code>accountKey / sessionThread / sessionId / messageId / questionId</code> 怎么来？刷新 / 切换会话 / 断线 / 重发怎么处理？</td><td>改前后端交互、排查超时 / 409 / 429、理解恢复与幂等</td><td>全链路全景 · 标识生成 · 发送 14 步与 SSE 事件 · 会话切换恢复 · 断线回放 · 重试与幂等 · 游客链路 · 状态码 / 超时速查</td></tr>
         <tr><td><a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint 存什么、如何恢复</a></td><td>短期记忆存哪些字段？多节点图怎么每步落库？三张表如何关联？半轮怎么续跑或放弃？</td><td>改模型上下文 / 压缩、排查恢复问题、评估与业内最佳差异</td><td>整体结构（LangGraph 与新旧对比） · 字段映射 · 物理存储（三张表 + 实例） · 恢复三条链 · 一份完整对话 trace · 与业内差异</td></tr>
-        <tr><td><a href="TRIP_SSE_LOCK_MECHANISMS.html">SSE 串行的锁机制</a></td><td>一条 SSE 请求穿过哪五层锁？advisory lock 怎么跨实例串行？owner 认领与去重如何防重复计费？journal 怎么存、另一台机器怎么读？</td><td>改会话并发 / 锁 / 幂等、排查 409 / 503、理解流式回放</td><td>总原则 · 五层总览 · 软锁 · advisory lock（流程图 + 实例） · owner 认领 · 去重 · 传输隔离 · journal 物理存储 · 跨实例协同 · 逻辑锁 vs 硬锁</td></tr>
+        <tr><td><a href="TRIP_SSE_LOCK_MECHANISMS.html">SSE 串行的锁机制</a></td><td>一条 SSE 请求穿过哪五层锁？会话级锁 key 怎么派生、advisory lock 怎么跨实例串行？owner 认领与去重如何防重复计费？journal 怎么存、另一台机器怎么读？</td><td>改会话并发 / 锁 / 幂等、排查 409 / 503、理解流式回放</td><td>总原则 · 五层总览 · 软锁（会话级 + 单账号 ≤3） · advisory lock（流程图 + 实例） · owner 认领 · 去重 · 传输隔离 · journal 物理存储 · 跨实例协同 · 会话线程与检查点 · 逻辑锁 vs 硬锁</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -205,10 +205,11 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
     </table></div>
 
     <h3 style="margin-top:24px">关键标识速查（详见 <a href="TRIP_FULL_CHAIN.html">全链路</a>）</h3>
-    <div class="kv"><span>thread_id</span><code>sha256("suixinfei-trip-conversation-v1:" + accountId)</code> —— 账号级、LangGraph 图线程、锁与历史表的共同键</div>
+    <div class="kv"><span>accountKey</span><code>sha256("suixinfei-trip-conversation-v1:" + accountId)</code> —— 账号级历史 / 偏好 / journal / active 指针的业务键</div>
+    <div class="kv"><span>sessionThread</span><code>sha256("suixinfei-trip-conversation-session-v1:" + accountKey + ":" + sessionId)</code> —— 会话级 LangGraph <code>thread_id</code>、checkpoint 与 advisory lock key（同会话串行、异会话并行）</div>
     <div class="kv"><span>sessionId</span><code>randomUUID()</code>（即 <code>traceSession</code>）—— 一段业务会话，新对话时换新</div>
     <div class="kv"><span>messageId</span><code>crypto.randomUUID()</code>（即 <code>requestId</code>）—— 单次请求的幂等键</div>
-    <div class="kv"><span>questionId</span><code>sha256(['trip-question-v1', [thread_id, sessionId], messageId])</code> —— 金额账本归组</div>
+    <div class="kv"><span>questionId</span><code>sha256(['trip-question-v1', [sessionThread, sessionId], messageId])</code> —— 金额账本归组</div>
   </section>
 
   <!-- ================= 按任务找入口 ================= -->

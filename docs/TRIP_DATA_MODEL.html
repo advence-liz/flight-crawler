@@ -69,10 +69,10 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
   <section class="section" id="overview">
     <div class="section-head"><span class="kicker">一 · 存储全景</span><h2>四个数据域，各管一件事</h2><p>项目不依赖单一数据库：航班快照走本地 SQLite（只读查询 + 爬虫写），账号/额度/账本/统计走 Postgres <code>public</code>，LangGraph 对话状态与业务历史走 Postgres <code>trip_chat</code> schema。</p></div>
 
-    <div class="bl"><b>结论：</b>SQLite 只存航班快照与爬虫日志；Postgres 分成三块——<code>public</code>（登录、MCP 用户、额度、AI 开关、金额账本、访问统计）、<code>trip_chat</code>（LangGraph checkpoint/store、会话历史、流式 journal）；聊天「账号」统一映射成 <code>thread_id = sha256("suixinfei-trip-conversation-v1:" + accountId)</code>。</div>
+    <div class="bl"><b>结论：</b>SQLite 只存航班快照与爬虫日志；Postgres 分成三块——<code>public</code>（登录、MCP 用户、额度、AI 开关、金额账本、访问统计）、<code>trip_chat</code>（LangGraph checkpoint/store、会话历史、流式 journal）；聊天账号先映射成 <code>accountKey = sha256("suixinfei-trip-conversation-v1:" + accountId)</code>（历史 / 偏好 / journal / active 指针），每个会话再用 <code>sessionThread = sha256("suixinfei-trip-conversation-session-v1:" + accountKey + ":" + sessionId)</code> 作为 LangGraph checkpoint 线程与锁 key（2026-12-24 起）。</div>
 
     <figure><div class="fig-scroll">
-      <svg class="diagram" viewBox="0 0 1000 486" role="img" aria-label="存储全景：SQLite 航班快照、Postgres public 账号额度账本统计、Postgres trip_ai 金额账本、Postgres trip_chat 对话状态与历史。">
+      <svg class="diagram" viewBox="0 0 1000 506" role="img" aria-label="存储全景：SQLite 航班快照、Postgres public 账号额度账本统计、Postgres trip_ai 金额账本、Postgres trip_chat 对话状态与历史。">
         <defs><marker id="m-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
 
         <rect class="box" x="40" y="20" width="920" height="58" rx="8"/>
@@ -133,8 +133,9 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <text class="small" x="750" y="366">流式 journal · 个人偏好</text>
 
         <text class="small" x="40" y="426">另：Langfuse Japan 只放脱敏诊断（不属于上述任何表）；模型调用 1 次失败重试最多 1 次。</text>
-        <text class="small" x="40" y="448">thread_id = sha256("suixinfei-trip-conversation-v1:" + accountId)，同一账号跨机器/刷新都落到同一 thread。</text>
-        <text class="small" x="40" y="470">trip_chat 未配置连接串时回落到 trip_ai 账本连接；public 用 FLIGHT_MCP_QUOTA_DATABASE_URL，两者可以是同一 Postgres 实例的不同 schema。</text>
+        <text class="small" x="40" y="448">accountKey = sha256("suixinfei-trip-conversation-v1:" + accountId)（历史/偏好/journal/active）</text>
+        <text class="small" x="40" y="468">sessionThread = sha256("suixinfei-trip-conversation-session-v1:" + accountKey + ":" + sessionId)（checkpoint/锁）</text>
+        <text class="small" x="40" y="490">trip_chat 未配置连接串时回落到 trip_ai 账本连接；public 用 FLIGHT_MCP_QUOTA_DATABASE_URL，两者可以是同一 Postgres 实例的不同 schema。</text>
       </svg>
     </div><figcaption>四个数据域与各自的表；箭头表示「入口 → 落到哪个存储」。详细表结构与示例行见下面各节。</figcaption></figure>
 
@@ -151,67 +152,92 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
   <!-- ================= 表关系图（ER） ================= -->
   <section class="section" id="er">
-    <div class="section-head"><span class="kicker">关联关系</span><h2>表怎么串起来：外键 + ID 链</h2><p>三块 Postgres 之间<strong>没有跨库外键</strong>，靠派生 ID 在逻辑上连接；SQLite 航班库完全独立，不与任何 Postgres 表关联。要「顺着一张表找到另一张表」，记住两条链即可：<code>accountId → thread_id → question_id</code>，以及 <code>message_id / session_id</code> 的扇出。</p></div>
+    <div class="section-head"><span class="kicker">关联关系</span><h2>表怎么串起来：外键 + ID 链</h2><p>三块 Postgres 之间<strong>没有跨库外键</strong>，靠派生 ID 在逻辑上连接；SQLite 航班库完全独立，不与任何 Postgres 表关联。要「顺着一张表找到另一张表」，记住两条链即可：<code>accountId → accountKey → sessionThread → question_id</code>（其中 <code>sessionId</code> 同时参与 <code>sessionThread</code> 与 <code>question_id</code>），以及 <code>message_id / session_id</code> 的扇出。</p></div>
 
-    <div class="bl"><b>结论：</b>库内用外键（实线），跨库/跨 schema 用「同值或派生的 ID」（虚线）。<code>thread_id = sha256('suixinfei-trip-conversation-v1:' + accountId)</code>，<code>question_id = sha256(JSON.stringify(['trip-question-v1', JSON.stringify([thread, sessionId]), messageId]))</code>。这三条 ID 链就是一条消息写进 7 张表的「索引路径」。</div>
+    <div class="bl"><b>结论：</b>库内用外键（实线），跨库/跨 schema 用「同值或派生的 ID」（虚线）。<code>accountKey = sha256('suixinfei-trip-conversation-v1:' + accountId)</code>（历史 / 偏好 / journal / active）；<code>sessionThread = sha256('suixinfei-trip-conversation-session-v1:' + accountKey + ':' + sessionId)</code>（checkpoint / 锁 key）；<code>question_id = sha256(JSON.stringify(['trip-question-v1', JSON.stringify([sessionThread, sessionId]), messageId]))</code>。这几条 ID 链就是一条消息写进 7 张表的「索引路径」。</div>
 
     <figure><div class="fig-scroll">
-      <svg class="diagram" viewBox="0 0 1160 560" role="img" aria-label="ID 派生链：accountId 哈希成 thread_id，再和 sessionId、messageId 一起哈希成 question_id，各自扇出到 public、trip_ai、trip_chat 的对应表。">
+      <svg class="diagram" viewBox="0 0 1160 590" role="img" aria-label="ID 派生链：accountId 哈希成 accountKey；accountKey 与 sessionId 再哈希成 sessionThread；sessionThread、sessionId、messageId 一起哈希成 question_id；各自扇出到 public、trip_ai、trip_chat 的对应表。">
         <defs><marker id="e-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker><marker id="e-arrow-alt" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead alt" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
 
         <!-- 左列：ID 派生链（纵向） -->
-        <rect class="blue-box" x="40" y="40" width="260" height="92" rx="8"/>
-        <text x="60" y="66" font-weight="600">accountId（原始账号）</text>
-        <text class="minor" x="60" y="88">= better-auth user.id</text>
-        <text class="minor" x="60" y="108">= flight_mcp_users.site_user_id</text>
+        <rect class="blue-box" x="40" y="30" width="260" height="80" rx="8"/>
+        <text x="60" y="54" font-weight="600">accountId（原始账号）</text>
+        <text class="minor" x="60" y="74">= better-auth user.id</text>
+        <text class="minor" x="60" y="94">= flight_mcp_users.site_user_id</text>
 
-        <rect class="teal-box" x="40" y="192" width="260" height="92" rx="8"/>
-        <text x="60" y="218" font-weight="600">thread_id（03e8f178…）</text>
-        <text class="minor" x="60" y="240">= sha256('suixinfei-trip-conversation-</text>
-        <text class="minor" x="60" y="260">v1:' + accountId)</text>
+        <rect class="blue-box" x="40" y="138" width="260" height="84" rx="8"/>
+        <text x="60" y="162" font-weight="600">accountKey（03e8f178…）</text>
+        <text class="minor" x="60" y="182">= sha256('suixinfei-trip-conversation-</text>
+        <text class="minor" x="60" y="200">v1:' + accountId)</text>
+        <text class="minor" x="60" y="216">账号级历史键 · 跨设备/刷新不变</text>
 
-        <rect class="amber-box" x="40" y="344" width="260" height="92" rx="8"/>
-        <text x="60" y="370" font-weight="600">question_id</text>
-        <text class="minor" x="60" y="392">= sha256(['trip-question-v1',</text>
-        <text class="minor" x="60" y="412">[threadId,sessionId], messageId])</text>
+        <rect class="teal-box" x="40" y="242" width="260" height="96" rx="8"/>
+        <text x="60" y="266" font-weight="600">sessionThread（0c1ce27c…）</text>
+        <text class="minor" x="60" y="286">= sha256('suixinfei-trip-conversation-</text>
+        <text class="minor" x="60" y="304">session-v1:' + accountKey + ':'</text>
+        <text class="minor" x="60" y="322">+ sessionId) · 会话级线程 / 锁 key</text>
 
-        <path class="edge" d="M170 132 V192" marker-end="url(#e-arrow)"/>
-        <path class="edge" d="M170 284 V344" marker-end="url(#e-arrow)"/>
+        <rect class="amber-box" x="40" y="360" width="260" height="92" rx="8"/>
+        <text x="60" y="386" font-weight="600">question_id</text>
+        <text class="minor" x="60" y="408">= sha256(['trip-question-v1',</text>
+        <text class="minor" x="60" y="428">[sessionThread, sessionId], messageId])</text>
+
+        <rect class="box" x="40" y="480" width="260" height="76" rx="8"/>
+        <text x="60" y="504" font-weight="600">输入：sessionId + messageId</text>
+        <text class="minor" x="60" y="524">sessionId（9f2c4a1e-…）</text>
+        <text class="minor" x="60" y="542">messageId（msg_2）</text>
+
+        <path class="edge" d="M170 110 V138" marker-end="url(#e-arrow)"/>
+        <path class="edge" d="M170 222 V242" marker-end="url(#e-arrow)"/>
+        <text class="minor" x="182" y="236">sessionId 参与</text>
+        <path class="edge" d="M170 338 V360" marker-end="url(#e-arrow)"/>
+        <path class="edge dash" d="M170 480 V452" marker-end="url(#e-arrow-alt)"/>
+        <text class="minor" x="182" y="470">sessionId / messageId 参与</text>
 
         <!-- 右列：扇出目标 -->
-        <rect class="box" x="340" y="40" width="780" height="92" rx="8"/>
-        <text x="362" y="66" font-weight="600">同值落在：user.id · flight_mcp_users.site_user_id · trip_ai_attempts.user_id</text>
-        <text class="minor" x="362" y="88">登录身份 = MCP 身份 = 账本 user_id；三处都是原始账号，未哈希</text>
-        <text class="minor" x="362" y="108">（flight_mcp_users.site_user_id 登录时写入，绑定 better-auth 身份）</text>
-        <path class="edge dash" d="M300 86 H340" marker-end="url(#e-arrow-alt)"/>
+        <rect class="box" x="340" y="30" width="780" height="80" rx="8"/>
+        <text x="362" y="54" font-weight="600">同值落在：user.id · flight_mcp_users.site_user_id · trip_ai_attempts.user_id</text>
+        <text class="minor" x="362" y="74">登录身份 = MCP 身份 = 账本 user_id；三处都是原始账号，未哈希</text>
+        <text class="minor" x="362" y="94">（flight_mcp_users.site_user_id 登录时写入，绑定 better-auth 身份）</text>
+        <path class="edge dash" d="M300 70 H340" marker-end="url(#e-arrow-alt)"/>
 
-        <rect class="box" x="340" y="192" width="780" height="92" rx="8"/>
-        <text x="362" y="218" font-weight="600">哈希落在：conversation_sessions.thread_id · conversation_active.thread_id · checkpoints.thread_id · stream_requests.account · store namespace</text>
-        <text class="minor" x="362" y="240">stream_requests 的列名叫 account，但值 = thread_id</text>
-        <text class="minor" x="362" y="260">store 的 namespace_path 形如 tripusers:&lt;thread_id&gt;（个人偏好）</text>
-        <path class="edge dash" d="M300 238 H340" marker-end="url(#e-arrow-alt)"/>
+        <rect class="box" x="340" y="138" width="780" height="84" rx="8"/>
+        <text x="362" y="160" font-weight="600">哈希落在：conversation_*.thread_id（sessions / turns / plans / active） · stream_requests.account · store namespace</text>
+        <text class="minor" x="362" y="180">stream_requests 的列名叫 account，值 = accountKey；store 的 namespace_path 形如 tripusers:&lt;accountKey&gt;</text>
+        <text class="minor" x="362" y="200">旧版 checkpoints.thread_id 也是 accountKey，访问时由 migrateLegacy 折进 archive 后删除</text>
+        <path class="edge dash" d="M300 180 H340" marker-end="url(#e-arrow-alt)"/>
 
-        <rect class="box" x="340" y="344" width="780" height="92" rx="8"/>
-        <text x="362" y="370" font-weight="600">哈希落在：trip_ai_attempts.question_id</text>
-        <text class="minor" x="362" y="392">多次重试同一 question_id，按 (question_id, user_id, source) 聚合成本</text>
-        <text class="minor" x="362" y="412">每次「提问」= 一次可能多 attempt 的结算单元</text>
-        <path class="edge dash" d="M300 390 H340" marker-end="url(#e-arrow-alt)"/>
+        <rect class="box" x="340" y="242" width="780" height="96" rx="8"/>
+        <text x="362" y="266" font-weight="600">哈希落在：checkpoints.thread_id · checkpoint_blobs.thread_id · checkpoint_writes.thread_id</text>
+        <text class="minor" x="362" y="286">advisory lock key（hashtextextended(sessionThread)）· memory pending 合并 key</text>
+        <text class="minor" x="362" y="304">每个会话一条独立 checkpoint 链：同账号不同会话互不覆盖、可以并行</text>
+        <text class="minor" x="362" y="322">会话内保存最近 5 轮、摘要与在途 exec（多节点图逐步 checkpoint）</text>
+        <path class="edge dash" d="M300 290 H340" marker-end="url(#e-arrow-alt)"/>
+
+        <rect class="box" x="340" y="360" width="780" height="92" rx="8"/>
+        <text x="362" y="386" font-weight="600">哈希落在：trip_ai_attempts.question_id</text>
+        <text class="minor" x="362" y="408">多次重试同一 question_id，按 (question_id, user_id, source) 聚合成本</text>
+        <text class="minor" x="362" y="428">每次「提问」= 一次可能多 attempt 的结算单元</text>
+        <path class="edge dash" d="M300 406 H340" marker-end="url(#e-arrow-alt)"/>
 
         <!-- message_id / session_id 扇出 -->
-        <rect class="box" x="40" y="470" width="1080" height="72" rx="8"/>
-        <text x="62" y="496" font-weight="600">另有两条同值扇出键：message_id 与 session_id</text>
-        <text class="minor" x="62" y="518">message_id → conversation_turns.message_id · trip_ai_attempts.message_id · stream_requests.request（都是 msg_2）</text>
-        <text class="minor" x="62" y="536">session_id → conversation_sessions.session_id · conversation_active.session_id · stream_requests.session（都是 9f2c4a1e-…）</text>
+        <rect class="box" x="340" y="480" width="780" height="76" rx="8"/>
+        <text x="362" y="504" font-weight="600">另有两条同值扇出键：message_id 与 session_id</text>
+        <text class="minor" x="362" y="524">message_id → conversation_turns.message_id · trip_ai_attempts.message_id · stream_requests.request（msg_2）</text>
+        <text class="minor" x="362" y="542">session_id → conversation_sessions/active.session_id · stream_requests.session · sessionThread 输入（9f2c4a1e-…）</text>
+        <path class="edge dash" d="M300 518 H340" marker-end="url(#e-arrow-alt)"/>
       </svg>
     </div>
-    <figcaption>虚线 = 同值或派生的逻辑连接（无数据库外键）；同一账号、同一消息在三块库里的落地位置，靠这三条 ID 链对齐。</figcaption></figure>
+    <figcaption>虚线 = 同值或派生的逻辑连接（无数据库外键）。同一账号、同一会话、同一消息在三块库里的落地位置，靠这几条 ID 链对齐：<code>accountKey</code> 是账号级业务键，<code>sessionThread</code> 是会话级 checkpoint / 锁键，二者在 <code>conversation_*.thread_id</code> 与 <code>checkpoints.thread_id</code> 里分别使用同名但不同值的列。</figcaption></figure>
 
     <h3>关联键速查</h3>
     <div class="table-scroll"><table>
       <tr><th>键</th><th>怎么来</th><th>落到哪些表（列）</th><th>连接类型</th></tr>
       <tr><td><code>accountId</code></td><td>网站登录身份（better-auth <code>user.id</code>）</td><td><code>user.id</code> · <code>flight_mcp_users.site_user_id</code> · <code>trip_ai_attempts.user_id</code></td><td>同值</td></tr>
-      <tr><td><code>thread_id</code></td><td><code>sha256('suixinfei-trip-conversation-v1:' + accountId)</code></td><td><code>conversation_sessions/active.thread_id</code> · <code>checkpoints.thread_id</code> · <code>stream_requests.account</code> · <code>store</code> namespace</td><td>派生（哈希）</td></tr>
-      <tr><td><code>question_id</code></td><td><code>sha256(JSON.stringify(['trip-question-v1', JSON.stringify([thread, sessionId]), messageId]))</code></td><td><code>trip_ai_attempts.question_id</code></td><td>派生（哈希）</td></tr>
+      <tr><td><code>accountKey</code>（<code>historyThread</code>）</td><td><code>sha256('suixinfei-trip-conversation-v1:' + accountId)</code></td><td><code>conversation_sessions/turns/plans/active.thread_id</code> · <code>stream_requests.account</code> · <code>store</code> namespace（<code>tripusers:&lt;accountKey&gt;</code>）</td><td>派生（哈希）</td></tr>
+      <tr><td><code>sessionThread</code></td><td><code>sha256('suixinfei-trip-conversation-session-v1:' + accountKey + ':' + sessionId)</code></td><td><code>checkpoints/checkpoint_blobs/checkpoint_writes.thread_id</code> · advisory lock key · <code>pending</code> key</td><td>派生（哈希）</td></tr>
+      <tr><td><code>question_id</code></td><td><code>sha256(JSON.stringify(['trip-question-v1', JSON.stringify([sessionThread, sessionId]), messageId]))</code></td><td><code>trip_ai_attempts.question_id</code></td><td>派生（哈希）</td></tr>
       <tr><td><code>message_id</code></td><td>客户端消息 id（<code>input.id</code>）</td><td><code>conversation_turns.message_id</code> · <code>trip_ai_attempts.message_id</code> · <code>stream_requests.request</code></td><td>同值</td></tr>
       <tr><td><code>session_id</code></td><td>会话 UUID（<code>traceSession</code>）</td><td><code>conversation_sessions.session_id</code> · <code>conversation_active.session_id</code> · <code>stream_requests.session</code></td><td>同值</td></tr>
     </table></div>
@@ -236,13 +262,13 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
     <div class="bl"><b>结论：</b>一轮对话的权威写入顺序是——① 扣每日次数（<code>flight_site_daily_chat</code>）；② 预留模型预算（<code>trip_ai_attempts</code> + <code>trip_ai_days</code>）；③ LangGraph 图每步写 <code>checkpoints/blobs/writes</code>；④ 流式走 <code>stream_requests</code>；⑤ 收尾写 <code>conversation_sessions/turns/active</code> 与 <code>trip_chat.store</code> 偏好；⑥ 模型结算回写 <code>trip_ai_attempts/days</code>。</div>
 
     <ol class="flow">
-      <li><b>账号与 thread_id。</b>站点账号（Better Auth <code>user.id</code>）通过 <code>flight_mcp_users.site_user_id</code> 绑定到 MCP 用户；对话层把业务账号 <code>accountId</code> 哈希成 <code>thread_id</code>。<code>thread_id = 03e8f1789af9021fedd9e7083927ae5a193b8e8d7076c30077ba131f7a9aeb95</code>（示例 <code>accountId = "demo-account"</code>）。</li>
+      <li><b>账号键与会话线程。</b>站点账号（Better Auth <code>user.id</code>）通过 <code>flight_mcp_users.site_user_id</code> 绑定到 MCP 用户；对话层先把业务账号 <code>accountId</code> 哈希成 <code>accountKey = 03e8f1789af9021fedd9e7083927ae5a193b8e8d7076c30077ba131f7a9aeb95</code>（示例 <code>accountId = "demo-account"</code>），再用 <code>accountKey + sessionId</code> 派生会话线程 <code>sessionThread = 0c1ce27cc54cdb755e60590ac7619a6facf008a7e98103ecb7d3dc26ce9d3d75</code>（示例 <code>sessionId = "9f2c4a1e-5b7d-4c3a-8e21-6d0c9b7a4e11"</code>）。前者是历史 / 偏好 / journal / active 的业务键，后者是 checkpoint 线程与 advisory lock key。</li>
       <li><b>每日对话次数。</b>登录用户走 <code>flight_site_daily_chat (user_id, day) calls +1</code>，受 <code>flight_trip_settings.daily_messages</code>（默认 100，0 = 关闭）限制；游客走 <code>flight_site_guest_daily_chat</code>（20 次/设备/天）与 <code>flight_site_guest_ip_daily_chat</code>（60 次/IP/天）。</li>
-      <li><b>模型预算预留。</b>以 <code>(thread, sessionId, messageId)</code> 生成 <code>question_id</code>，在 <code>trip_ai_days</code> 上按行锁检查当日上限，插入 <code>trip_ai_attempts(state='pending', reserved_nano_cny=MAX_ATTEMPT_NANO_CNY)</code>。</li>
-      <li><b>图执行（写 checkpoint）。</b><code>prepare → model ⇄ tool → finalize</code> 每完成一个 superstep 写一行 <code>checkpoints</code>；channel 值（turns / previous / summary / exec…）按版本存 <code>checkpoint_blobs</code>；task 输出写 <code>checkpoint_writes</code>。具体字段与恢复机制见 <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">checkpoint 文档</a>。</li>
-      <li><b>流式事件。</b>SSE 每个事件追加到 <code>stream_requests.events</code>（jsonb），<code>owner</code> 防重复、<code>terminal</code> 标记结束、<code>expires</code> 7 天后过期。</li>
-      <li><b>收尾落业务历史。</b><code>conversation_sessions</code> 存会话头（<code>value</code> jsonb），<code>conversation_turns</code> 存每轮 <code>sequence/message_id/value</code>，<code>conversation_active</code> 指向当前会话。</li>
-      <li><b>个人偏好。</b>若模型调用 <code>update_travel_memory</code>，<code>finalize</code> 先把 <code>pendingMemory</code> 写进 checkpoint，图返回后 <code>finishMemory</code> 写入 <code>trip_chat.store</code>（<code>tripusers:&lt;thread&gt;</code> / <code>preferences</code>）并把 <code>pendingMemory</code> 清空。</li>
+      <li><b>模型预算预留。</b>以 <code>withQuestion(JSON.stringify([sessionThread, sessionId]), messageId, …)</code> 生成 <code>question_id</code>，在 <code>trip_ai_days</code> 上按行锁检查当日上限，插入 <code>trip_ai_attempts(state='pending', reserved_nano_cny=MAX_ATTEMPT_NANO_CNY)</code>。</li>
+      <li><b>图执行（写 checkpoint）。</b><code>prepare → model ⇄ tool → finalize</code> 每完成一个 superstep 写一行 <code>checkpoints</code>（<code>thread_id = sessionThread</code>）；channel 值（turns / previous / summary / exec…）按版本存 <code>checkpoint_blobs</code>；task 输出写 <code>checkpoint_writes</code>。具体字段与恢复机制见 <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">checkpoint 文档</a>。</li>
+      <li><b>流式事件。</b>SSE 每个事件追加到 <code>stream_requests.events</code>（jsonb），主键 <code>(account=accountKey, session=sessionId, request=messageId)</code>；<code>owner</code> 防重复、<code>terminal</code> 标记结束、<code>expires</code> 7 天后过期。</li>
+      <li><b>收尾落业务历史。</b><code>conversation_sessions</code> 存会话头（<code>value</code> jsonb），<code>conversation_turns</code> 存每轮 <code>sequence/message_id/value</code>，<code>conversation_active</code> 指向当前会话（三者 <code>thread_id</code> 列均为 <code>accountKey</code>）。</li>
+      <li><b>个人偏好。</b>若模型调用 <code>update_travel_memory</code>，<code>finalize</code> 先把 <code>pendingMemory</code> 写进 checkpoint，图返回后 <code>finishMemory</code> 写入 <code>trip_chat.store</code>（<code>tripusers:&lt;accountKey&gt;</code> / <code>preferences</code>）并把 <code>pendingMemory</code> 清空。</li>
       <li><b>结算。</b>模型返回后按实际 token 计算 <code>upper/estimated</code>，<code>trip_ai_attempts</code> 置 <code>settled</code> 并写入 <code>trip_ai_days</code> 差额（<code>-reserved + upper</code>）；失败则 <code>unknown</code> 保留预留。</li>
     </ol>
 
@@ -280,7 +306,7 @@ CREATE TABLE trip_ai_attempts (
 { "id": "7e5a0f1c-2b4d-4c8e-9a31-0d6b7c2f4a10", "budget_day": "2026-12-22",
   "channel": "chat", "model": "deepseek-flash", "tariff_version": "deepseek-flash-cny-2026-11-25",
   "state": "pending", "reserved_nano_cny": 2129920000,
-  "question_id": "&lt;sha256(JSON.stringify(['trip-question-v1', JSON.stringify([thread, sessionId]), messageId]))&gt;",
+  "question_id": "&lt;sha256(JSON.stringify(['trip-question-v1', JSON.stringify([sessionThread, sessionId]), messageId]))&gt;",
   "source": "user", "user_id": "demo-account", "message_id": "msg_2" }</pre>
 
     <h3 style="margin-top:26px">3) 图执行 · <code>trip_chat.checkpoints</code> + <code>checkpoint_blobs</code></h3>
@@ -290,7 +316,7 @@ CREATE TABLE trip_ai_attempts (
   PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
 );</pre>
     <pre class="json">// 每个 superstep 一行；checkpoint JSONB 存版本指针与时间戳，不存全文
-{ "thread_id": "03e8f1789af9021fedd9e7083927ae5a193b8e8d7076c30077ba131f7a9aeb95",
+{ "thread_id": "0c1ce27cc54cdb755e60590ac7619a6facf008a7e98103ecb7d3dc26ce9d3d75",
   "checkpoint_ns": "",
   "checkpoint_id": "1ef0a2b4-7c3d-6e8f-9a01-23456789abcd",
   "parent_checkpoint_id": "1ef0a2b4-7c3d-6e8f-9a00-23456789abcd",
@@ -299,9 +325,10 @@ CREATE TABLE trip_ai_attempts (
       "traceSession": 2, "traceTurn": 2, "historyCount": 2, "incoming": 2, "exec": 6, "guest": 1 } },
   "metadata": { "source": "loop", "step": 4, "parents": {} } }
 
+// thread_id 列 = sessionThread（账号内某会话自己的线程）；每个会话一条独立 checkpoint 链
 // channel_versions 存数字（生产 PostgresSaver 为浮点如 17.48…，MemorySaver 为整数）；blobs.version 列是 text（数字转字符串）
 // channel 值另存 blob（bytea）；同一 version 只存一份
-{ "thread_id": "03e8…", "checkpoint_ns": "", "channel": "turns", "version": "17", "type": "json",
+{ "thread_id": "0c1ce27c…", "checkpoint_ns": "", "channel": "turns", "version": "17", "type": "json",
   "blob": "&lt;序列化的 Turn[]，含 message / reply（criteria / results）&gt;" }
 { "channel": "exec", "version": "6", "blob": "&lt;本步进行态 AgentExecState：round / pendingTools / searchState / conversation…&gt;" }</pre>
 
@@ -312,7 +339,7 @@ CREATE TABLE trip_ai_attempts (
   bytes integer NOT NULL DEFAULT 0, terminal boolean NOT NULL DEFAULT false,
   expires bigint NOT NULL, PRIMARY KEY (account, session, request)
 );</pre>
-    <pre class="json">// account = thread_id（不是原始账号），request = 消息 id，expires = epoch 毫秒（7 天）
+    <pre class="json">// account = accountKey（不是原始账号），session = sessionId，request = 消息 id，expires = epoch 毫秒（7 天）
 { "account": "03e8f178…", "session": "9f2c4a1e-5b7d-4c3a-8e21-6d0c9b7a4e11", "request": "msg_2",
   "owner": "a1b2c3d4-…", "terminal": true, "bytes": 1480, "expires": 1798647852345,
   "events": [
@@ -342,7 +369,7 @@ CREATE TABLE trip_chat.conversation_active (thread_id text PRIMARY KEY, session_
   "previous": { "origin": "上海", "destination": null, "startDate": "2026-12-26", "endDate": "2026-12-27", "maxTransfers": 0, "unresolved": [] },
   "unverifiedConstraints": ["不下雨"] }
 
-// conversation_turns（一行一轮）：message_id = value->'message'->>'id'
+// conversation_turns（一行一轮）：message_id = value->'message'->>'id'；thread_id 列 = accountKey（历史按账号聚合）
 { "thread_id": "03e8…", "session_id": "9f2c4a1e-…", "sequence": 2, "message_id": "msg_2",
   "value": { "message": { "id": "msg_2", "text": "改成下周末，其他照旧。" },
     "reply": { "text": "…", "criteria": { … }, "unverifiedConstraints": ["不下雨"], "results": { … } } },
@@ -558,15 +585,15 @@ UPDATE trip_ai_days d SET accounted_nano_cny = d.accounted_nano_cny - r.reserved
     <div class="table-scroll"><table>
       <thead><tr><th>表</th><th>主键 / 外键</th><th>一行是什么</th><th>关键列</th></tr></thead>
       <tbody>
-        <tr><td><code>checkpoints</code></td><td>PK <code>(thread_id, checkpoint_ns, checkpoint_id)</code></td><td>图的一个 superstep 快照（版本指针 + ts + metadata）</td><td><code>parent_checkpoint_id</code>、<code>checkpoint</code> JSONB、<code>metadata</code></td></tr>
-        <tr><td><code>checkpoint_blobs</code></td><td>PK <code>(thread_id, checkpoint_ns, channel, version)</code></td><td>某个 channel 某个版本的序列化值（bytea）</td><td><code>type</code>、<code>blob</code></td></tr>
-        <tr><td><code>checkpoint_writes</code></td><td>PK 含 <code>checkpoint_id, task_id, idx</code></td><td>每个 task 的输出 / pending writes</td><td><code>task_id</code>、<code>task_path</code>、<code>channel</code>、<code>blob</code></td></tr>
-        <tr><td><code>store</code></td><td>PK <code>(namespace_path, key)</code></td><td>LangGraph Store 的键值：个人偏好（<code>tripusers:&lt;thread&gt;/preferences</code>）及历史遗留命名空间</td><td><code>namespace_path</code>、<code>key</code>、<code>value</code> JSONB</td></tr>
-        <tr><td><code>conversation_sessions</code></td><td>PK <code>(thread_id, session_id)</code></td><td>一次业务会话的头：标题、首轮序号、当前摘要/条件/计数</td><td><code>value</code> JSONB（Header）</td></tr>
-        <tr><td><code>conversation_turns</code></td><td>PK <code>(thread_id, session_id, sequence)</code>；UNIQUE <code>(thread, session, message_id)</code>；FK → sessions ON DELETE CASCADE</td><td>一轮对话的完整 Turn（message + reply）</td><td><code>sequence</code>、<code>message_id</code>、<code>value</code> JSONB、<code>recorded_at</code></td></tr>
-        <tr><td><code>conversation_plans</code></td><td>PK <code>(thread_id, session_id, plan_id)</code>；FK → sessions ON DELETE CASCADE</td><td>用户保存的行程方案</td><td><code>value</code> JSONB（ConversationPlan）</td></tr>
-        <tr><td><code>conversation_active</code></td><td>PK <code>thread_id</code></td><td>该账号当前活跃会话指针</td><td><code>session_id</code></td></tr>
-        <tr><td><code>stream_requests</code></td><td>PK <code>(account, session, request)</code></td><td>一次流式回答的事件流与所有权</td><td><code>owner</code>、<code>events</code> JSONB、<code>terminal</code>、<code>expires</code></td></tr>
+        <tr><td><code>checkpoints</code></td><td>PK <code>(thread_id, checkpoint_ns, checkpoint_id)</code></td><td>图的一个 superstep 快照（版本指针 + ts + metadata）；<code>thread_id = sessionThread</code></td><td><code>parent_checkpoint_id</code>、<code>checkpoint</code> JSONB、<code>metadata</code></td></tr>
+        <tr><td><code>checkpoint_blobs</code></td><td>PK <code>(thread_id, checkpoint_ns, channel, version)</code></td><td>某个 channel 某个版本的序列化值（bytea）；<code>thread_id = sessionThread</code></td><td><code>type</code>、<code>blob</code></td></tr>
+        <tr><td><code>checkpoint_writes</code></td><td>PK 含 <code>checkpoint_id, task_id, idx</code></td><td>每个 task 的输出 / pending writes；<code>thread_id = sessionThread</code></td><td><code>task_id</code>、<code>task_path</code>、<code>channel</code>、<code>blob</code></td></tr>
+        <tr><td><code>store</code></td><td>PK <code>(namespace_path, key)</code></td><td>LangGraph Store 的键值：个人偏好（<code>tripusers:&lt;accountKey&gt;/preferences</code>）及历史遗留命名空间</td><td><code>namespace_path</code>、<code>key</code>、<code>value</code> JSONB</td></tr>
+        <tr><td><code>conversation_sessions</code></td><td>PK <code>(thread_id, session_id)</code>；<code>thread_id = accountKey</code></td><td>一次业务会话的头：标题、首轮序号、当前摘要/条件/计数</td><td><code>value</code> JSONB（Header）</td></tr>
+        <tr><td><code>conversation_turns</code></td><td>PK <code>(thread_id, session_id, sequence)</code>；UNIQUE <code>(thread, session, message_id)</code>；FK → sessions ON DELETE CASCADE；<code>thread_id = accountKey</code></td><td>一轮对话的完整 Turn（message + reply）</td><td><code>sequence</code>、<code>message_id</code>、<code>value</code> JSONB、<code>recorded_at</code></td></tr>
+        <tr><td><code>conversation_plans</code></td><td>PK <code>(thread_id, session_id, plan_id)</code>；FK → sessions ON DELETE CASCADE；<code>thread_id = accountKey</code></td><td>用户保存的行程方案</td><td><code>value</code> JSONB（ConversationPlan）</td></tr>
+        <tr><td><code>conversation_active</code></td><td>PK <code>thread_id</code>（<code>accountKey</code>）</td><td>该账号当前活跃会话指针</td><td><code>session_id</code></td></tr>
+        <tr><td><code>stream_requests</code></td><td>PK <code>(account, session, request)</code>；<code>account = accountKey</code></td><td>一次流式回答的事件流与所有权</td><td><code>owner</code>、<code>events</code> JSONB、<code>terminal</code>、<code>expires</code></td></tr>
         <tr><td><code>history_retention_inspections</code></td><td>PK <code>thread_id</code></td><td>历史保留巡检的时间戳</td><td><code>inspected_at</code></td></tr>
       </tbody>
     </table></div>
@@ -585,7 +612,7 @@ UPDATE trip_ai_days d SET accounted_nano_cny = d.accounted_nano_cny - r.reserved
       <tbody>
         <tr><td>retention sweep（<code>retention.postgres.ts</code> / <code>retention.sqlite.ts</code>）</td><td><code>DATA_RETENTION_ENABLED</code> 默认 false；<code>DATA_RETENTION_DRY_RUN</code> 默认 true；<code>DATA_RETENTION_CONVERSATION_DAYS</code> 30 天</td><td><code>trip_chat.checkpoints/blobs/writes</code>、5 张 usage 表、SQLite <code>flights/query_cache/crawler_logs</code></td><td>过期 checkpoint 与孤儿 blob/writes；usage 表按 90 天；SQLite 过期航班/缓存/日志</td></tr>
         <tr><td>checkpoint pruning（<code>checkpoint-pruning.ts</code>）</td><td><code>CHECKPOINT_PRUNING_ENABLED</code> 生产默认 true；<code>CHECKPOINT_KEEP_LATEST</code> 2；<code>CHECKPOINT_MIN_AGE_HOURS</code> 24</td><td><code>trip_chat.checkpoints/blobs/writes</code></td><td>每个 <code>(thread, checkpoint_ns)</code> 保留最新 2 个、仅删 24h 前且孤儿引用；按 <code>MAX_THREAD_CHECKPOINTS</code> / 每次上限分页</td></tr>
-        <tr><td>history retention（<code>history-retention.ts</code>）</td><td><code>HISTORY_RETENTION_ENABLED</code> 生产默认 true；固定 90 天</td><td><code>conversation_turns</code>、<code>stream_requests</code>、旧 <code>store</code> 副本、必要时 checkpoint 三表</td><td>把过期 turn 改写成 tombstone（<code>kind='expired-trip-history-v1'</code>，保留 message_id 唯一性），清空过期流式 payload，必要时删该 thread 的 checkpoint</td></tr>
+        <tr><td>history retention（<code>history-retention.ts</code>）</td><td><code>HISTORY_RETENTION_ENABLED</code> 生产默认 true；固定 90 天</td><td><code>conversation_turns</code>、<code>stream_requests</code>、旧 <code>store</code> 副本、必要时 checkpoint 三表</td><td>把过期 turn 改写成 tombstone（<code>kind='expired-trip-history-v1'</code>，保留 message_id 唯一性），清空过期流式 payload；需要删 checkpoint 时从 <code>conversation_active.session_id</code> 用 <code>sessionThread</code> 公式推导线程并删除（无 active 时回退旧账号线程）</td></tr>
         <tr><td><code>stream_requests</code></td><td>写入时设置 <code>expires = now + 7 天</code></td><td>同表</td><td>过期后只保留小 tombstone，不再重放</td></tr>
         <tr><td><code>history_retention_inspections</code></td><td>history retention 巡检时写</td><td>thread</td><td>记录最近巡检时间，避免重复扫描</td></tr>
         <tr><td><code>maintenance_database_samples</code></td><td>数据库预算任务每日采样</td><td>本表</td><td><code>day</code>、<code>sampled_at</code>、<code>bytes</code>（库大小）</td></tr>
@@ -602,8 +629,9 @@ UPDATE trip_ai_days d SET accounted_nano_cny = d.accounted_nano_cny - r.reserved
       <div>
         <h3>ID 与时间</h3>
         <ul class="flow">
-          <li><b>thread_id</b> = <code>sha256("suixinfei-trip-conversation-v1:" + accountId)</code>；对话相关的 <code>checkpoints / store / conversation_* / stream_requests</code> 都用它隔离（<code>stream_requests.account</code> 也存 thread_id）。</li>
-          <li><b>session_id</b> 是业务会话 uuid；<b>message_id</b> 是消息 id（<code>/^[\w-]{1,64}$/</code>），在 <code>(thread, session)</code> 内唯一。</li>
+          <li><b>accountKey</b> = <code>sha256("suixinfei-trip-conversation-v1:" + accountId)</code>；<code>conversation_*.thread_id</code>、<code>store</code> namespace、<code>stream_requests.account</code>、<code>conversation_active</code> 用 <code>accountKey</code>。</li>
+          <li><b>sessionThread</b> = <code>sha256("suixinfei-trip-conversation-session-v1:" + accountKey + ":" + sessionId)</code>；<code>checkpoints/blobs/writes.thread_id</code>、advisory lock key、<code>pending</code> key 用 <code>sessionThread</code>（每会话独立，旧版账号线程由 <code>migrateLegacy</code> 一次性折进 archive）。</li>
+          <li><b>session_id</b> 是业务会话 uuid；<b>message_id</b> 是消息 id（<code>/^[\w-]{1,64}$/</code>），在 <code>(accountKey, session)</code> 内唯一。</li>
           <li><b>MCP token</b> = <code>sxf_</code> + 64 hex；数据库只存 <code>sha256</code> 的 <code>token_hash</code>；<code>flight_mcp_users.id</code> 是 uuid。</li>
           <li><b>日期</b>：额度/账本/航班过期按<strong>北京时间</strong>自然日；<code>day</code> 是 <code>date</code>；<code>stream_requests.expires</code> 是 epoch 毫秒。</li>
           <li><b>金额</b>：nano 元（1 元 = 1e9 nano）；<code>limit_nano_cny</code> 必须是 10,000,000（0.01 元）的整数倍；<code>accounted_nano_cny</code> 含预留。</li>
@@ -612,7 +640,7 @@ UPDATE trip_ai_days d SET accounted_nano_cny = d.accounted_nano_cny - r.reserved
       <div>
         <h3>一致性与并发</h3>
         <ul class="flow">
-          <li><b>advisory lock</b>：初始化 schema 用 <code>pg_advisory_xact_lock(1050901, 1..3)</code>（账本/额度/登录）；对话写入按 thread 哈希加锁；清理/巡检用全局或 thread 锁。</li>
+          <li><b>advisory lock</b>：初始化 schema 用 <code>pg_advisory_xact_lock(1050901, 1..3)</code>（账本/额度/登录）；对话写入按会话锁 key（<code>sessionThread</code> 或新会话键 <code>${accountKey}:new-session</code>）哈希加锁，同一会话串行、不同会话可并行（单账号 ≤3、单进程 ≤6）；清理/巡检用全局或 thread 锁。</li>
           <li><b>原子计数</b>：额度扣减用单条 CTE <code>INSERT … ON CONFLICT DO UPDATE … WHERE calls &lt; limit</code>；预算 <code>reserve</code> 在行锁下检查 <code>trip_ai_settings</code> 上限。</li>
           <li><b>唯一性</b>：<code>flights</code> 唯一键 <code>(flightNo, origin, destination, departureTime, cardType)</code>；<code>conversation_turns</code> 唯一 <code>(thread, session, message_id)</code>；<code>flight_mcp_users.token_hash / login_email / site_user_id</code> 各自唯一。</li>
           <li><b>级联</b>：<code>conversation_turns</code> / <code>conversation_plans</code> 随 <code>conversation_sessions</code> 级联删除（<code>ON DELETE CASCADE</code>）。</li>
@@ -627,7 +655,7 @@ UPDATE trip_ai_days d SET accounted_nano_cny = d.accounted_nano_cny - r.reserved
     <p>SQLite 实体：<code>backend/src/modules/flight/entities/flight.entity.ts</code>（<code>flights</code>）、<code>airport.entity.ts</code>（<code>airports</code>）、<code>backend/src/modules/route/entities/query-cache.entity.ts</code>、<code>backend/src/modules/crawler/entities/crawler-log.entity.ts</code>。<br>
     public schema：<code>backend/src/modules/route/flight-mcp-quota.ts</code>（账号/额度/开关 DDL 与原子计数）、<code>backend/auth/site-auth.cjs</code>（Better Auth 配置与插件）、<code>backend/src/modules/analytics/analytics.service.ts</code>、<code>backend/src/modules/maintenance/database-budget.service.ts</code>。<br>
     trip_ai：<code>backend/src/modules/route/trip-ai-ledger.ts</code>（DDL / reserve / settle / markUnknown）、<code>trip-ai-budget.ts</code>（question_id 作用域）、<code>trip-ai-pricing.ts</code>（单价与上限）。<br>
-    trip_chat：<code>backend/src/modules/route/trip-conversation-history.ts</code>、<code>trip-stream-journal.ts</code>、<code>trip-personal-memory.ts</code>、<code>trip-conversation.service.ts</code>（LangGraph checkpointer / <code>state</code> channels）、<code>maintenance/history-retention.ts</code>。<br>
+    trip_chat：<code>backend/src/modules/route/trip-conversation-history.ts</code>、<code>trip-stream-journal.ts</code>、<code>trip-personal-memory.ts</code>、<code>trip-conversation.service.ts</code>（<code>historyThread / sessionThread / sessionConfig</code>、LangGraph checkpointer / <code>state</code> channels）、<code>maintenance/history-retention.ts</code>。<br>
     文档中所有示例行均为合成示意（ID、邮箱、数字为演示值），不代表真实用户数据或生产记录。</p>
   </details>
 

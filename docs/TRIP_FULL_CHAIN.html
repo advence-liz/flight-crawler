@@ -66,12 +66,12 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 </head>
 <body>
 <main class="wrap">
-  <div class="mast"><strong>行程助手 · 全链路视角</strong><span class="status">源码核对 · 2026-12-23</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
+  <div class="mast"><strong>行程助手 · 全链路视角</strong><span class="status">源码核对 · 2026-12-24（会话级线程 / 多节点图）</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
 
   <header class="hero">
-    <div class="thesis">一条消息的全链路 = 浏览器生成 messageId → 同源 SSE → 控制器鉴权/配额 → 会话服务（锁 / 幂等 / journal）→ LangGraph 多节点图 → trip_chat 落库；任何中断都靠 thread_id + messageId + journal 恢复，不重复调用付费模型。</div>
+    <div class="thesis">一条消息的全链路 = 浏览器生成 messageId → 同源 SSE → 控制器鉴权/配额 → 会话服务（会话级锁 / 幂等 / journal）→ LangGraph 多节点图 → trip_chat 落库；任何中断都靠 <strong>sessionThread + messageId + journal</strong> 恢复，不重复调用付费模型。</div>
     <h1>从前端点击发送，到回答落库，<br>中间经过了什么？</h1>
-    <p>这一篇讲<strong>工程全链路</strong>：浏览器怎么连后端、<code>thread_id</code> / <code>sessionId</code> / <code>messageId</code> / <code>questionId</code> 各自怎么生成、刷新或换会话怎么恢复、流断了怎么回放、重发怎么保证不重复扣费。存储字段细节见配套文档。</p>
+    <p>这一篇讲<strong>工程全链路</strong>：浏览器怎么连后端、<code>accountKey</code> / <code>sessionThread</code> / <code>sessionId</code> / <code>messageId</code> / <code>questionId</code> 各自怎么生成、刷新或换会话怎么恢复、流断了怎么回放、重发怎么保证不重复扣费。2026-12-24 起 checkpoint 与锁按<strong>会话</strong>隔离（每个会话一条独立线程），同一账号的多个会话可以并行。存储字段细节见配套文档。</p>
   </header>
 
   <div class="callout"><strong>配套阅读：</strong><a href="INDEX.html">技术方案说明（文档索引）</a> · <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">行程助手 · Checkpoint 存什么、如何恢复</a>（状态快照、断点续跑、三张表） · <a href="TRIP_DATA_MODEL.html">行程助手 · 数据结构与表设计</a>（全部表与具体数据实例）。本文只讲「一条请求怎么穿过这些组件」，不重复字段清单。</div>
@@ -82,7 +82,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
   <section class="section" id="overview">
     <div class="section-head"><span class="kicker">一 · 全链路全景</span><h2>五层一条线 + 三个旁路入口</h2><p>浏览器只与 <code>/api</code> 同源通信（携带 HttpOnly 登录 Cookie）；写入口只有「发消息」一个（SSE 主链路 + JSON 回退），其余三个入口都是只读或重建，不触发付费模型调用。</p></div>
 
-    <div class="bl"><b>结论：</b>主链路是 <code>浏览器 → 同源代理 → AiTripController → TripConversationService → LangGraph 图 → trip_chat</code> 五层；<code>thread_id</code> 决定「哪个账号的哪条图线程」，<code>messageId</code> 决定「这一次请求是否已受理」，<code>sessionId</code> 决定「哪段业务会话」，三者合起来算出金额账本的 <code>questionId</code>。</div>
+    <div class="bl"><b>结论：</b>主链路是 <code>浏览器 → 同源代理 → AiTripController → TripConversationService → LangGraph 图 → trip_chat</code> 五层；<code>accountKey</code> 决定「哪个账号的历史 / 偏好 / journal / active 指针」，<code>sessionThread</code> 决定「哪个会话的图线程与锁」，<code>messageId</code> 决定「这一次请求是否已受理」，<code>sessionId</code> 决定「哪段业务会话」，它们合起来算出金额账本的 <code>questionId</code>。</div>
 
     <figure><div class="fig-scroll">
       <svg class="diagram" viewBox="0 0 1000 680" role="img" aria-label="全链路五层图：浏览器 TripAgent 与 trip-chat-transport，经同源 /api 到 Nest 控制器 AiTripController，再经 TripConversationService（锁、load、journal、budget）调用 LangGraph 多节点图，最后写 trip_chat 的 checkpoint、会话历史、stream_requests 与 trip_ai 账本；底部列出三个只读/重建旁路入口。">
@@ -104,11 +104,11 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
         <rect class="blue-box" x="20" y="240" width="960" height="96" rx="8"/>
         <text x="42" y="266" font-weight="600">③ TripConversationService · 锁 / 读状态 / 幂等 / journal / 预算作用域</text>
-        <text class="minor" x="42" y="288">pending Map（同输入合并，最多 8 个等待者） · writing Set（并发 3） · Postgres advisory xact lock（同一 thread 串行，等待 65s）</text>
+        <text class="minor" x="42" y="288">pending Map（同会话同输入合并，最多 8 个等待者） · writing Set（并发 6） · accountRuns（单账号并发 3） · advisory xact lock（同一会话串行，等待 65s）</text>
         <text class="minor" x="42" y="308">load()：getState → finishMemory → 摘要校验，缺失则从 archive 兜底重建 · archive.save() · 「已保存 / 已受理」短路 · journal claim-once</text>
-        <text class="small" x="42" y="326">budget.withQuestion(questionId 作用域) → run(): graph.getState 判断续跑 / 放弃半轮 / 新轮 → invoke</text>
+        <text class="small" x="42" y="326">budget.withQuestion([sessionThread, sessionId], messageId) → run(): graph.getState 判断续跑 / 放弃半轮 / 新轮 → invoke</text>
         <path class="edge" d="M500 336 V366" marker-end="url(#fc-arrow)"/>
-        <text class="label" x="514" y="358">invoke(config: thread_id, durability:'sync', recursionLimit:112, deadlineAt)</text>
+        <text class="label" x="514" y="358">invoke(sessionThread, sync, recursionLimit:112, deadlineAt)</text>
 
         <rect class="teal-box" x="20" y="366" width="960" height="86" rx="8"/>
         <text x="42" y="392" font-weight="600">④ LangGraph 多节点图 · prepare → model ⇄ tool → finalize（每步一个 superstep）</text>
@@ -134,10 +134,10 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
         <rect class="box" x="670" y="590" width="310" height="76" rx="8"/>
         <text x="686" y="614" font-weight="600">旁路 3 · POST /conversations/:id/resume</text>
-        <text class="small" x="686" y="634">切换/重新加载会话：deleteThread</text>
-        <text class="small" x="686" y="652">再把该会话近 5 轮写回 thread</text>
+        <text class="small" x="686" y="634">切换/重新加载会话：load 该会话</text>
+        <text class="small" x="686" y="652">并 setActive 指向它（checkpoint 保留）</text>
       </svg>
-    </div><figcaption>主链路五层：浏览器 → 控制器 → 会话服务 → 多节点图 → 存储。底部三个旁路入口都<strong>不会调用付费模型</strong>：页面恢复读 checkpoint / 历史；断线回放只读 journal；切换会话是用业务历史重建当前 thread。</figcaption></figure>
+    </div><figcaption>主链路五层：浏览器 → 控制器 → 会话服务 → 多节点图 → 存储。底部三个旁路入口都<strong>不会调用付费模型</strong>：页面恢复读 checkpoint / 历史；断线回放只读 journal；切换会话是把 active 指针切到该会话自己的线程（<code>load</code> + <code>setActive</code>），不再删除并重建线程。</figcaption></figure>
 
     <div class="section-head" style="margin-top:26px"><span class="kicker">把入口收拢成一张表</span></div>
     <div class="table-scroll"><table>
@@ -146,8 +146,8 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <tr><td>发消息（流式）</td><td><code>POST /routes/ai-trip/conversation/stream</code>（游客 <code>/guest/conversation/stream</code>）</td><td>执行一轮，或同 id 断点续跑；SSE 推送事件</td><td>可能（视是否已受理 / 已保存）</td></tr>
         <tr><td>发消息（JSON 回退）</td><td><code>POST /routes/ai-trip/conversation</code>（游客 <code>/guest/conversation</code>）</td><td>流式不可用（404/405/501）时同 id 回退，一次性返回</td><td>可能</td></tr>
         <tr><td>打开 / 刷新页面</td><td><code>GET /routes/ai-trip/conversation?sessionId=&amp;before=</code></td><td>读当前或指定会话的最近一页（20 轮）</td><td>否</td></tr>
-        <tr><td>切换 / 重新加载会话</td><td><code>POST /routes/ai-trip/conversations/:sessionId/resume</code></td><td>删除当前 thread checkpoint，用该会话历史重建</td><td>否</td></tr>
-        <tr><td>开始新对话</td><td><code>DELETE /routes/ai-trip/conversation</code></td><td>删除 thread + 清空 active 会话，旧会话保留</td><td>否</td></tr>
+        <tr><td>切换 / 重新加载会话</td><td><code>POST /routes/ai-trip/conversations/:sessionId/resume</code></td><td>加载该会话自己的线程 checkpoint，并把 active 指针指向它</td><td>否</td></tr>
+        <tr><td>开始新对话</td><td><code>DELETE /routes/ai-trip/conversation</code></td><td>仅把 active 指针置空（<code>archive.detach</code>）；所有旧会话及其 checkpoint 保留</td><td>否</td></tr>
         <tr><td>断线回放</td><td><code>GET /routes/ai-trip/conversation/requests/:requestId/stream?after=&amp;sessionId=</code></td><td>按事件序号补发 journal 中的未收事件</td><td>否</td></tr>
         <tr><td>会话列表 / 行程</td><td><code>/routes/ai-trip/conversations</code>、<code>.../:sessionId/plans</code></td><td>会话头分页与行程草稿 CRUD</td><td>否</td></tr>
       </tbody>
@@ -156,120 +156,123 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
   <!-- ================= 二、标识 ================= -->
   <section class="section" id="identifiers">
-    <div class="section-head"><span class="kicker">二 · 标识怎么生成</span><h2>四个 ID 各管一段：thread_id / sessionId / messageId / questionId</h2><p>最容易混淆的是 <code>thread_id</code>（账号级，LangGraph 图线程）与 <code>sessionId</code>（会话级，业务会话）。前者跨设备不变，后者每次「新对话」才换。</p></div>
+    <div class="section-head"><span class="kicker">二 · 标识怎么生成</span><h2>五个 ID 各管一段：accountKey / sessionThread / sessionId / messageId / questionId</h2><p>2026-12-24 起，LangGraph 的 <code>thread_id</code> 不再是账号级，而是按会话派生的 <code>sessionThread</code>；账号级键改称 <code>accountKey</code>，继续管历史、偏好、journal 与 active 指针。最容易混淆的是「账号键」「会话线程」「业务会话 ID」三者的分工。</p></div>
 
-    <div class="bl"><b>结论：</b><code>thread_id = sha256("suixinfei-trip-conversation-v1:" + accountId)</code>，账号或游客身份派生、永不变；<code>sessionId = randomUUID()</code>，新对话首条消息时生成、写进 checkpoint 的 <code>traceSession</code>；<code>messageId = crypto.randomUUID()</code>，浏览器每条消息生成，同时充当 <code>requestId</code> 和幂等键；<code>questionId</code> 由后三者再哈希，用于金额账本把同一次提问的多步模型尝试归组。</div>
+    <div class="bl"><b>结论：</b><code>accountKey = sha256("suixinfei-trip-conversation-v1:" + accountId)</code>（账号或游客身份派生、永不变）；<code>sessionThread = sha256("suixinfei-trip-conversation-session-v1:" + accountKey + ":" + sessionId)</code>（每会话一条 LangGraph 线程，也是锁 key）；<code>sessionId = randomUUID()</code>（新对话首条消息生成）；<code>messageId = crypto.randomUUID()</code>（浏览器生成，即 <code>requestId</code> 与幂等键）；<code>questionId</code> 由 <code>sessionThread + sessionId + messageId</code> 再哈希，用于金额账本归组。</div>
 
     <figure><div class="fig-scroll">
-      <svg class="diagram" viewBox="0 0 1000 500" role="img" aria-label="标识关系：账号 identity 或游客身份经 sha256 派生 thread_id；新对话首条消息生成 sessionId；浏览器生成 messageId 即 requestId；三者再哈希得到 questionId 写入金额账本。">
+      <svg class="diagram" viewBox="0 0 1000 545" role="img" aria-label="标识关系：accountId 经 sha256 派生 accountKey（历史、偏好、journal、active 指针）；accountKey 与 sessionId 再派生 sessionThread（checkpoint 线程、advisory lock key）；浏览器生成 messageId 即 requestId；sessionThread、sessionId、messageId 再哈希得到 questionId 写入金额账本。">
         <defs><marker id="id-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="arrowhead" d="M0 0 L8 4 L0 8 Z"/></marker></defs>
 
-        <rect class="box" x="20" y="20" width="270" height="96" rx="8"/>
+        <rect class="box" x="20" y="20" width="250" height="96" rx="8"/>
         <text x="36" y="46" font-weight="600">账号身份 accountId</text>
         <text class="small" x="36" y="68">登录：Better Auth user.id</text>
         <text class="small" x="36" y="88">游客：guest:{guestUuid}</text>
         <text class="small" x="36" y="106">（服务端签名 Cookie）</text>
-        <path class="edge" d="M290 68 H350" marker-end="url(#id-arrow)"/>
+        <path class="edge" d="M270 68 H330" marker-end="url(#id-arrow)"/>
 
-        <rect class="blue-box" x="350" y="20" width="320" height="96" rx="8"/>
-        <text x="366" y="46" font-weight="600">thread_id（账号级 · 稳定）</text>
-        <text class="small" x="366" y="68">sha256("suixinfei-trip-conversation-v1:"</text>
-        <text class="small" x="366" y="86">       + accountId)</text>
-        <text class="small" x="366" y="106">跨设备 / 刷新 / 新对话都不变</text>
-        <path class="edge" d="M670 68 H710" marker-end="url(#id-arrow)"/>
+        <rect class="blue-box" x="330" y="20" width="330" height="96" rx="8"/>
+        <text x="346" y="46" font-weight="600">accountKey（历史键 · 稳定）</text>
+        <text class="small" x="346" y="68">sha256("suixinfei-trip-conversation-v1:"</text>
+        <text class="small" x="346" y="86">       + accountId)</text>
+        <text class="small" x="346" y="106">跨设备 / 刷新 / 新对话都不变</text>
+        <path class="edge" d="M660 68 H700" marker-end="url(#id-arrow)"/>
 
-        <rect class="teal-box" x="710" y="20" width="270" height="96" rx="8"/>
-        <text x="726" y="44" font-weight="600">用作哪些键</text>
-        <text class="small" x="726" y="64">checkpoints.thread_id（ns=''）</text>
-        <text class="small" x="726" y="82">conversation_*.thread_id</text>
-        <text class="small" x="726" y="100">stream_requests.account · 锁 key</text>
+        <rect class="teal-box" x="700" y="20" width="280" height="96" rx="8"/>
+        <text x="716" y="44" font-weight="600">用作哪些键</text>
+        <text class="small" x="716" y="64">conversation_*.thread_id</text>
+        <text class="small" x="716" y="82">个人偏好 store · stream_requests.account</text>
+        <text class="small" x="716" y="100">conversation_active · 预算/观测归属</text>
 
-        <rect class="box" x="20" y="140" width="270" height="96" rx="8"/>
+        <rect class="box" x="20" y="140" width="250" height="116" rx="8"/>
         <text x="36" y="166" font-weight="600">业务会话 sessionId</text>
         <text class="small" x="36" y="188">新对话首条消息时生成</text>
         <text class="small" x="36" y="208">「新对话」= 新 session</text>
         <text class="small" x="36" y="226">续聊沿用同一个</text>
-        <path class="edge" d="M290 188 H350" marker-end="url(#id-arrow)"/>
+        <path class="edge" d="M270 198 H330" marker-end="url(#id-arrow)"/>
+        <path class="edge" d="M495 116 V140" marker-end="url(#id-arrow)"/>
+        <text class="small" x="505" y="132">accountKey 参与派生</text>
 
-        <rect class="blue-box" x="350" y="140" width="320" height="96" rx="8"/>
-        <text x="366" y="166" font-weight="600">sessionId = traceSession</text>
-        <text class="small" x="366" y="188">randomUUID()（v4）</text>
-        <text class="small" x="366" y="208">流式下先 updateState(traceSession)</text>
-        <text class="small" x="366" y="226">再 begin journal，客户端从 start 得知</text>
-        <path class="edge" d="M670 188 H710" marker-end="url(#id-arrow)"/>
+        <rect class="blue-box" x="330" y="140" width="330" height="116" rx="8"/>
+        <text x="346" y="166" font-weight="600">sessionThread（会话级 · checkpoint 线程）</text>
+        <text class="small" x="346" y="188">sha256("suixinfei-trip-conversation-session-v1:"</text>
+        <text class="small" x="346" y="206">       + accountKey + ":" + sessionId)</text>
+        <text class="small" x="346" y="226">每会话一条独立线程 · 跨设备稳定</text>
+        <path class="edge" d="M660 198 H700" marker-end="url(#id-arrow)"/>
 
-        <rect class="teal-box" x="710" y="140" width="270" height="96" rx="8"/>
-        <text x="726" y="164" font-weight="600">用作哪些键</text>
-        <text class="small" x="726" y="184">conversation_sessions.session_id</text>
-        <text class="small" x="726" y="202">stream_requests.session</text>
-        <text class="small" x="726" y="220">回放 ?sessionId= · questionId 输入</text>
+        <rect class="teal-box" x="700" y="140" width="280" height="116" rx="8"/>
+        <text x="716" y="164" font-weight="600">用作哪些键</text>
+        <text class="small" x="716" y="184">checkpoints.thread_id（ns=''）</text>
+        <text class="small" x="716" y="202">advisory lock key · pending key</text>
+        <text class="small" x="716" y="220">questionId 输入 · 保留期清理</text>
 
-        <rect class="box" x="20" y="260" width="270" height="96" rx="8"/>
-        <text x="36" y="286" font-weight="600">消息 messageId</text>
-        <text class="small" x="36" y="308">浏览器每次发送时生成</text>
-        <text class="small" x="36" y="328">= requestId（回放路径用它）</text>
-        <text class="small" x="36" y="346">同 id 重发 = 幂等键</text>
-        <path class="edge" d="M290 308 H350" marker-end="url(#id-arrow)"/>
+        <rect class="box" x="20" y="290" width="250" height="96" rx="8"/>
+        <text x="36" y="316" font-weight="600">消息 messageId</text>
+        <text class="small" x="36" y="338">浏览器每次发送时生成</text>
+        <text class="small" x="36" y="358">= requestId（回放路径用它）</text>
+        <text class="small" x="36" y="376">同 id 重发 = 幂等键</text>
+        <path class="edge" d="M270 338 H330" marker-end="url(#id-arrow)"/>
 
-        <rect class="blue-box" x="350" y="260" width="320" height="96" rx="8"/>
-        <text x="366" y="286" font-weight="600">messageId（每次发送 · 幂等键）</text>
-        <text class="small" x="366" y="308">crypto.randomUUID()（浏览器）</text>
-        <text class="small" x="366" y="328">格式 /^[\w-]{1,64}$/，文本 ≤ 500 字</text>
-        <text class="small" x="366" y="346">失败重发会复用同一个 id</text>
-        <path class="edge" d="M670 308 H710" marker-end="url(#id-arrow)"/>
+        <rect class="blue-box" x="330" y="290" width="330" height="96" rx="8"/>
+        <text x="346" y="316" font-weight="600">messageId（每次发送 · 幂等键）</text>
+        <text class="small" x="346" y="338">crypto.randomUUID()（浏览器）</text>
+        <text class="small" x="346" y="358">格式 /^[\w-]{1,64}$/，文本 ≤ 500 字</text>
+        <text class="small" x="346" y="376">失败重发会复用同一个 id</text>
+        <path class="edge" d="M660 338 H700" marker-end="url(#id-arrow)"/>
 
-        <rect class="teal-box" x="710" y="260" width="270" height="96" rx="8"/>
-        <text x="726" y="284" font-weight="600">用作哪些键</text>
-        <text class="small" x="726" y="304">incoming.id · turns.message_id</text>
-        <text class="small" x="726" y="322">stream_requests.request</text>
-        <text class="small" x="726" y="340">trip_ai_attempts.message_id</text>
+        <rect class="teal-box" x="700" y="290" width="280" height="96" rx="8"/>
+        <text x="716" y="314" font-weight="600">用作哪些键</text>
+        <text class="small" x="716" y="334">incoming.id · turns.message_id</text>
+        <text class="small" x="716" y="352">stream_requests.request</text>
+        <text class="small" x="716" y="370">trip_ai_attempts.message_id</text>
 
-        <rect class="amber-box" x="20" y="386" width="960" height="92" rx="8"/>
-        <text x="42" y="412" font-weight="600">再组合成一次提问 ID（金额账本归组用）</text>
-        <text class="small" x="42" y="436">questionId = sha256( JSON.stringify(['trip-question-v1', JSON.stringify([thread_id, sessionId]), messageId]) )</text>
-        <text class="minor" x="42" y="458">写进 trip_ai_attempts.question_id：同一提问的多步模型调用（model / 工具轮次）归到同一组；断点续跑/重放不会产生新 questionId。</text>
+        <rect class="amber-box" x="20" y="426" width="960" height="96" rx="8"/>
+        <text x="42" y="452" font-weight="600">再组合成一次提问 ID（金额账本归组用）</text>
+        <text class="small" x="42" y="476">questionId = sha256( JSON.stringify(['trip-question-v1', JSON.stringify([sessionThread, sessionId]), messageId]) )</text>
+        <text class="minor" x="42" y="498">写进 trip_ai_attempts.question_id：同一提问的多步模型调用（model / 工具轮次）归到同一组；断点续跑/重放不会产生新 questionId。</text>
       </svg>
-    </div><figcaption>四个标识的生成点与使用范围。<code>thread_id</code> 是账号级（一个账号一条 LangGraph 线程，同时只装当前会话的 checkpoint）；<code>sessionId</code> 是会话级；<code>messageId</code> 是请求级，也是各层幂等的共同锚点。</figcaption></figure>
+    </div><figcaption>五个标识的生成点与使用范围。<code>accountKey</code> 是账号级业务键（历史 / 偏好 / journal / active 指针）；<code>sessionThread</code> 是会话级 LangGraph 线程与锁 key（每个会话独立 checkpoint 链）；<code>sessionId</code> 是业务会话 ID，同时是 <code>sessionThread</code> 的派生输入；<code>messageId</code> 是请求级幂等锚点。</figcaption></figure>
 
     <div class="table-scroll"><table>
       <thead><tr><th>标识</th><th>生成处 / 公式</th><th>范围与生命周期</th><th>出现位置</th></tr></thead>
       <tbody>
         <tr><td><code>accountId</code></td><td>登录：Better Auth 会话里的用户 id；游客：<code>guest:{guestUuid}</code></td><td>账号/浏览器级，长期</td><td>所有接口的服务层参数 <code>owner</code></td></tr>
         <tr><td><code>guestId</code></td><td>服务端 <code>randomUUID()</code>，写入 HMAC 签名 Cookie <code>sx_trip_guest</code></td><td>7 天（Max-Age）；仅 <code>/api/routes/ai-trip/guest</code> 路径</td><td>游客请求的 <code>cookies</code></td></tr>
-        <tr><td><code>thread_id</code></td><td><code>sha256("suixinfei-trip-conversation-v1:" + accountId)</code></td><td>账号级，永不变；即 LangGraph <code>configurable.thread_id</code>，<code>checkpoint_ns = ''</code></td><td><code>checkpoints/checkpoint_blobs/checkpoint_writes.thread_id</code>、<code>conversation_*.thread_id</code>、<code>stream_requests.account</code>、advisory lock key</td></tr>
-        <tr><td><code>sessionId</code>（= <code>traceSession</code>）</td><td>首条消息时服务端 <code>randomUUID()</code>；更新对话里沿用</td><td>业务会话级；「新对话」后换新；90 天后过期</td><td>checkpoint 的 <code>traceSession</code>、<code>conversation_sessions.session_id</code>、<code>stream_requests.session</code>、回放参数</td></tr>
+        <tr><td><code>accountKey</code>（<code>historyThread</code>）</td><td><code>sha256("suixinfei-trip-conversation-v1:" + accountId)</code></td><td>账号级，永不变；历史 / 偏好 / journal / active 的业务键</td><td><code>conversation_*.thread_id</code>、个人偏好 store 命名空间、<code>stream_requests.account</code>、<code>conversation_active</code>、预算/观测归属</td></tr>
+        <tr><td><code>sessionThread</code></td><td><code>sha256("suixinfei-trip-conversation-session-v1:" + accountKey + ":" + sessionId)</code></td><td>会话级，每会话一条，永不变；即 LangGraph <code>configurable.thread_id</code>，<code>checkpoint_ns = ''</code></td><td><code>checkpoints/checkpoint_blobs/checkpoint_writes.thread_id</code>、advisory lock key、<code>pending</code> key、<code>questionId</code> 输入</td></tr>
+        <tr><td><code>sessionId</code>（= <code>traceSession</code>）</td><td>首条消息时服务端 <code>randomUUID()</code>；更新对话里沿用</td><td>业务会话级；「新对话」后换新；90 天后过期</td><td>checkpoint 的 <code>traceSession</code>、<code>conversation_sessions.session_id</code>、<code>stream_requests.session</code>、回放参数、<code>sessionThread</code> 输入</td></tr>
         <tr><td><code>messageId</code>（= <code>requestId</code>）</td><td>浏览器 <code>crypto.randomUUID()</code>（重发同文本复用旧 id）</td><td>请求级；在一次会话内唯一</td><td><code>incoming.id</code>、<code>conversation_turns.message_id</code>、<code>stream_requests.request</code>、回放 URL、账本 <code>message_id</code></td></tr>
-        <tr><td><code>questionId</code></td><td><code>sha256(JSON.stringify(['trip-question-v1', JSON.stringify([thread_id, sessionId]), messageId]))</code></td><td>一次提问；同一 messageId 重试保持同一值</td><td><code>trip_ai_attempts.question_id</code></td></tr>
+        <tr><td><code>questionId</code></td><td><code>sha256(JSON.stringify(['trip-question-v1', JSON.stringify([sessionThread, sessionId]), messageId]))</code></td><td>一次提问；同一 messageId 重试保持同一值</td><td><code>trip_ai_attempts.question_id</code></td></tr>
         <tr><td><code>traceTurn</code> / <code>historyCount</code> / <code>sequence</code></td><td><code>traceTurn</code> 每完成一轮 +1；<code>historyCount</code> 已结束轮数；<code>sequence</code> 历史表每会话从 1 递增</td><td>会话内计数</td><td>checkpoint state、<code>conversation_sessions.value</code>、<code>conversation_turns.sequence</code></td></tr>
         <tr><td><code>planId</code></td><td><code>sha256(JSON.stringify([sourceMessageId, city]))</code></td><td>会话内唯一行程草稿</td><td><code>conversation_plans.plan_id</code></td></tr>
         <tr><td>journal <code>owner</code></td><td>每次流式受理 <code>randomUUID()</code></td><td>单次受理（claim-once）</td><td><code>stream_requests.owner</code></td></tr>
       </tbody>
     </table></div>
 
-    <div class="callout"><strong>为什么要区分 thread_id 和 sessionId：</strong>LangGraph 的一条 <code>thread_id</code> 同时只保存<strong>一段</strong>对话的 checkpoint 链；而一个账号可以有多个会话。<code>thread_id</code> 固定按账号派生，切换会话时用 <code>resume</code> 把选中会话最近 5 轮写回这条 thread（<code>deleteThread</code> + <code>updateState</code>），因此「切会话」不需要多条 LangGraph 线程，也不会丢历史——历史在 <code>conversation_*</code> 表里。</div>
+    <div class="callout"><strong>为什么把 sessionThread 和 sessionId 分开：</strong>LangGraph 的 checkpoint 序列挂在 <code>(thread_id, checkpoint_ns)</code> 上，一个 <code>thread_id</code> 同时只保存一条对话的时间链。现在每个会话用自己的 <code>sessionThread</code> 当 <code>thread_id</code>：<strong>每个会话一条独立 checkpoint 链</strong>，同一账号可以同时跑多个会话（单账号 ≤3、单进程 ≤6），互不覆盖；显式 <code>sessionId</code> 直接路由到该会话线程并锁同一个 <code>sessionThread</code>。业务历史与偏好仍按 <code>accountKey</code> 聚合在 <code>conversation_*</code> / store 里。<code>sessionId</code> 本身是随机 UUID，不暴露账号；把 <code>accountKey</code> 混进 <code>sessionThread</code> 哈希，保证不同账号即使意外共用 sessionId 也不会撞到同一条线程或同一把锁。</div>
   </section>
 
   <!-- ================= 三、发送 ================= -->
   <section class="section" id="send">
     <div class="section-head"><span class="kicker">三 · 发送一条消息</span><h2>从点击发送，到回答落库：14 步</h2><p>正常新轮（无半轮、无既有 journal）的完整路径。括号内是出错/幂等分支，详见六。</p></div>
 
-    <div class="bl"><b>结论：</b>浏览器生成 <code>id</code> 后走同源 SSE；服务端先<strong>串行化</strong>（进程内 <code>pending</code>/<code>writing</code> + Postgres advisory lock），再<strong>判断是不是重复请求</strong>（已保存 → 原样回放；已受理 → 不重算），然后<strong>占位 journal</strong>（claim-once），最后才在 45s 整轮 deadline 下 <code>invoke</code> 多节点图，每步落 checkpoint，结束写 <code>result</code>。</div>
+    <div class="bl"><b>结论：</b>浏览器生成 <code>id</code> 后走同源 SSE；服务端先解析<strong>会话级锁 key</strong>并<strong>串行化</strong>（进程内 <code>pending</code>/<code>writing</code>/<code>accountRuns</code> + Postgres advisory lock），再<strong>判断是不是重复请求</strong>（已保存 → 原样回放；已受理 → 不重算），然后<strong>占位 journal</strong>（claim-once），最后才在 45s 整轮 deadline 下 <code>invoke</code> 多节点图，每步落 checkpoint，结束写 <code>result</code>。</div>
 
     <ol class="flow">
-      <li><b>前端参数校验与生成 id。</b><code>TripAgent.send()</code>：去掉首尾空白、≤500 字；正在发送/加载/归档/暂停时不发；若「这次文本与上次失败相同且 sessionId 一致」复用上次的 <code>id</code>，否则 <code>id = crypto.randomUUID()</code>。记进 <code>retry.current</code>。</li>
-      <li><b>进入 transport。</b><code>useChat</code> 调 <code>tripChatTransport.sendMessages</code>：中止上一条活动连接，建一个 65s 总超时（<code>AbortSignal.timeout(65_000)</code>）与组件取消信号合流；body = <code>{ id, text, sessionId: metadata.sessionId ?? null }</code>。</li>
+      <li><b>前端参数校验与生成 id。</b><code>TripAgent.send()</code>：去掉首尾空白、≤500 字；正在发送/加载/归档/暂停时不发；若「这次文本与上次失败相同且 sessionId 一致」复用上次的 <code>id</code>，否则 <code>id = crypto.randomUUID()</code>。记进 <code>retry.current</code>。每个会话有独立的 <code>Chat</code> 实例（<code>sessionChats</code> Map），切换会话不会中止后台流。</li>
+      <li><b>进入 transport。</b><code>useChat</code> 调 <code>tripChatTransport.sendMessages</code>：中止本会话上一条活动连接，建一个 65s 总超时（<code>AbortSignal.timeout(65_000)</code>）与组件取消信号合流；body = <code>{ id, text, sessionId: metadata.sessionId ?? null }</code>。</li>
       <li><b>同源 POST SSE。</b><code>POST /api/routes/ai-trip/conversation/stream</code>（游客 <code>/api/routes/ai-trip/guest/conversation/stream</code>），<code>credentials: same-origin</code>、<code>Accept: text/event-stream</code>。同源代理把 <code>/api/*</code> 转发到后端（Render 前端 Rewrite / 开发 Vite 代理），HttpOnly 登录 Cookie 自动携带。响应若为 404/405/501（流式未启用），改为同 id 调 JSON <code>POST /conversation</code> 回退。</li>
       <li><b>控制器鉴权。</b><code>auth.user(req, true)</code>：没登录 401、账号停用或 Origin 不符 403、登录服务忙 503；游客走 <code>resolveGuest</code>（读/签发签名 Cookie）+ <code>assertGuestOrigin</code>。</li>
       <li><b>开关与配额。</b><code>requireChatEnabled</code>（开关关或模型未配置 503）；游客先过 <code>guestSlot</code>（本进程内同时只允许 1 个游客请求在进行，否则 429）。配额 <code>reserve()</code> 回调在会话服务真正执行前调用（流式路径排在 journal 占位之后）：账号走 <code>reserveChat</code>（管理员跳过；0 次额度或超额 429），游客走 <code>reserveGuest</code>（设备 20/天、IP 60/天，超额 429）。因此流式路径上的配额错误会以 SSE <code>error</code> 事件（journal 终态）发出，JSON 路径则是 HTTP 429。</li>
-      <li><b>输入解析与进程内合并。</b><code>sendMessage</code> 用 zod 校验 <code>{ id: /^[\w-]{1,64}$/, text: 1..500, sessionId: uuid|null, 可选 }</code>。同 <code>thread</code> 已有进行中的请求：输入完全一致则挂为等待者（≤8 个，否则 503），等原请求完成后本连接再走一遍 <code>performMessage</code>（命中「已保存」回放 journal）；输入不一致直接 409。全局 <code>pending.size ≥ 3</code> → 503。</li>
-      <li><b>跨实例串行锁。</b><code>write(thread, …, wait=true)</code>：进程内 <code>writing</code> 集合防同实例重入（同 thread 409、全局 ≥3 503）；数据库用 <code>pg_advisory_xact_lock(hashtextextended(thread, 0))</code>（等待最多 65s 的 statement/lock timeout）把多台实例串成一条线。刷新恢复等读路径也用同一把锁（等待）；会话列表等非关键读用 <code>try</code> 锁，拿不到 409。</li>
-      <li><b>读状态并兜底修复。</b><code>load()</code>：<code>archive.migrate</code>（旧数据迁移）→ <code>graph.getState</code> → <code>finishMemory</code>（把上一轮 <code>pendingMemory</code> 应用到个人偏好 Store 并清标记）→ 校验 <code>turns</code> 非空且摘要锚点 <code>summaryMatches</code>；不满足则从 <code>archive.current</code> 取当前会话头 + 最近 5 轮重建，<code>updateState(…, 'finalize')</code> 写回；摘要与历史对不上 503。随后 <code>archive.save(thread, snapshot)</code> 同步业务历史。</li>
-      <li><b>会话切换校验与「已保存」短路。</b>若客户端带了 <code>sessionId</code> 且与当前会话不一致（例外：刚拿到第一条回复前客户端还不知新 id，会带 <code>null</code>，此时若该消息已保存则放行）→ 409「会话已在其他页面切换」。用当前会话的 <code>traceSession</code> 和 <code>messageId</code> 查 <code>archive.find</code>：<strong>已保存</strong>就立刻返回旧 turn（流式则走 journal 回放），不再调用模型。当前会话已归档 → 409。</li>
-      <li><b>确定 sessionId 与 journal 占位。</b>无 <code>traceSession</code> 时 <code>sessionId = randomUUID()</code>。流式路径<strong>先把 <code>traceSession</code> 写进 checkpoint</strong>（<code>updateState({traceSession, turns:[], traceTurn:0, incoming:null}, 'finalize')</code>），再 <code>journal.begin({account: thread, session, request: messageId})</code>：<code>INSERT … ON CONFLICT DO NOTHING RETURNING owner</code>，只有第一个受理者拿到 owner，否则 409「回复已接受，请恢复已有回复」。随后追加第 1 条事件 <code>start</code> 并推给 SSE。若此前已有该 request 的 journal（受理过）→ 流式先回放旧事件再拒绝，JSON 直接 409，绝不重算。</li>
-      <li><b>进入预算作用域与执行。</b><code>createQuestionId</code> 作用域包住 run：<code>budget.withQuestion(JSON.stringify([thread, sessionId]), messageId, accountId, run)</code>；每次模型 HTTP 调用再由 <code>budget.run</code> 在 <code>trip_ai_attempts</code> 预留一笔（不足 429 <code>TRIP_AI_DAILY_BUDGET</code>），成功按用量结算、异常标 unknown。</li>
-      <li><b>判断半轮：续跑 / 放弃 / 新轮。</b><code>graph.getState</code> 看 <code>next</code> 是否非空、<code>incoming</code> 是否与本消息同 id 同文本：<br>· 有半轮且匹配 → <code>graph.invoke(null, config)</code> 从最后完成的 step 续跑（已完成的节点不再执行、不再计费）；<br>· 有半轮但不匹配 → <code>updateState({exec:null, incoming:null}, 'finalize')</code> 丢弃陈旧半轮，再按新轮跑；<br>· 无半轮 → <code>graph.invoke({incoming, traceSession, guest, historyCount, traceTurn}, config)</code>。<br>config 统一带 <code>durability:'sync'</code>、<code>recursionLimit = 112</code>、<code>configurable.deadlineAt = now + 45s</code>（整轮共享）。超过递归上限 → 502「行程助手处理步骤超过上限」。</li>
-      <li><b>多节点图执行与事件流。</b><code>prepare → model ⇄ tool → finalize</code> 每步一个 superstep，每个 superstep 同步写 checkpoint（三张表）。模型/工具过程中产生的 <code>progress</code> / <code>tool</code> / <code>text-delta</code> 事件，被 observer 压入一个串行队列（待写数 ≤ 64、字节 ≤ 256KB，超限置失败），逐条 <code>journal.append</code> 拿到递增 <code>id</code>，再以 SSE 帧 <code>data: {"id":n,"requestId":"…","event":{…}}</code> 推给浏览器。执行结束 <code>finalize</code> 写回 <code>turns / previous / summary / historyCount / exec:null</code>。</li>
-      <li><b>收尾与终态。</b>invoke 返回后 <code>finishMemory</code>（应用个人偏好变更）→ <code>archive.save</code>（先 checkpoint 后历史；历史写失败可由重试修复而不重调模型）→ 追加终态事件 <code>result</code>（含完整 <code>reply</code> 与 <code>sessionId</code>）→ 推给 SSE。失败时追加 <code>error</code> 事件（脱敏后的 HTTP 文案），再抛出。若 SSE 传输已断开或写失败但 journal 已经受理，连接收尾只发 <code>{code:'STREAM_UNAVAILABLE'}</code>（不是 journal 事件）。</li>
+      <li><b>输入解析、锁 key 解析与进程内合并。</b><code>sendMessage</code> 用 zod 校验 <code>{ id: /^[\w-]{1,64}$/, text: 1..500, sessionId: uuid|null, 可选 }</code>，并先解析锁 key：显式 <code>sessionId</code> → <code>sessionThread(accountKey, sessionId)</code>；<code>sessionId: null</code> → <code>${accountKey}:new-session</code>；缺省 → 读 <code>archive.current(accountKey)</code> 跟随 active 会话（无 active 则用新会话键）。同锁 key 已有进行中的请求：输入完全一致则挂为等待者（≤8 个，否则 503），原请求完成后本连接再走一遍 <code>performMessage</code>（命中「已保存」回放 journal，并带上已解析的会话）；输入不一致直接 409。全局 <code>pending.size ≥ 6</code> → 503。</li>
+      <li><b>跨实例串行锁。</b><code>write(lockKey, …, wait=true)</code>：进程内 <code>writing</code> 集合防同会话重入（同会话 409、全局 ≥6 503），<code>accountRuns</code> 限单账号同时最多 3 个在飞（503）；数据库用 <code>pg_advisory_xact_lock(hashtextextended(lockKey, 0))</code>（等待最多 65s 的 statement/lock timeout）把多台实例串成一条线。同一会话串行，不同会话的 lock key 不同、可以并行。<code>page()</code> 刷新恢复用等待模式；<code>resume</code> / 会话修改 / 行程草稿等 <code>withSession</code> 路径用 <code>try</code> 锁（拿不到 409）；回归清理锁 <code>${accountKey}:reset</code>（等待模式）。</li>
+      <li><b>读状态并兜底修复。</b>显式会话分支：<code>load(context, sessionThread, accountKey, sessionId)</code> → <code>archive.save(accountKey, snapshot, true)</code>。「<code>load()</code>」内部：<code>archive.migrate</code> → <code>graph.getState</code> → <code>finishMemory</code>（把上一轮 <code>pendingMemory</code> 应用到个人偏好 Store 并清标记）→ 校验 <code>turns</code> 非空且摘要锚点 <code>summaryMatches</code>；不满足则从 <code>archive.header/page</code> 取该会话头 + 最近 5 轮重建，<code>updateState(…, 'finalize')</code> 写回；摘要与历史对不上 503。新会话分支跳过 load；首次访问还会跑 <code>migrateLegacy</code>，把旧账号线程上的 turns 折进 archive 并删除旧线程。</li>
+      <li><b>「已保存」短路与归档校验。</b><code>archive.find(accountKey, sessionId, messageId)</code> 命中：文本一致 → <code>replaySaved</code>（journal 认领/回放 + <code>start</code>/<code>result</code> 补齐）并返回旧 turn，不调用模型；文本不同 → 409「消息标识已使用」。当前会话已归档 → 409「请先恢复已归档的会话」。显式 <code>sessionId</code> 直接路由到自己的会话，<strong>不再</strong>与 active 比对，因此没有「会话已在其他页面切换」的 409。新会话分支：若 active 会话下已有同 messageId 的 saved turn → 直接回放并返回该会话（首条消息重试不新建会话）；否则生成新会话。</li>
+      <li><b>确定 sessionId 与 journal 占位。</b>新会话：<code>sessionId = randomUUID()</code>，先 <code>archive.setActive(accountKey, sessionId)</code> 落 active 指针。随后查 <code>journal.read(accountKey, messageId, sessionId, 0)</code>：已受理过 → 流式先回放旧事件再 409「回复处理未完成，请查看会话历史；不要重复发送问题」，JSON 直接 409，绝不重算。流式新受理：先把会话状态 materialize 到 checkpoint（<code>updateState(sessionConfig, {traceSession, turns:[], traceTurn:0, incoming:null}, 'finalize')</code>），再 <code>journal.begin({account: accountKey, session: sessionId, request: messageId})</code>：<code>INSERT … ON CONFLICT DO NOTHING RETURNING owner</code>，只有第一个受理者拿到 owner，否则 409「回复已接受，请恢复已有回复」。随后追加第 1 条事件 <code>start</code> 并推给 SSE。</li>
+      <li><b>进入预算作用域与执行。</b>预算作用域包住 run：<code>budget.withQuestion(JSON.stringify([sessionThread, sessionId]), messageId, accountId, run)</code>；每次模型 HTTP 调用再由 <code>budget.run</code> 在 <code>trip_ai_attempts</code> 预留一笔（不足 429 <code>TRIP_AI_DAILY_BUDGET</code>），成功按用量结算、异常标 unknown。</li>
+      <li><b>判断半轮：续跑 / 放弃 / 新轮。</b><code>graph.getState(sessionConfig)</code> 看 <code>next</code> 是否非空、<code>incoming</code> 是否与本消息同 id 同文本：<br>· 有半轮且匹配 → <code>graph.invoke(null, invokeConfig)</code> 从最后完成的节点续跑（已完成的 model / tool 步不再执行、不再计费）；<br>· 有半轮但不匹配 → <code>updateState(base, {exec:null, incoming:null}, 'finalize')</code> 丢弃陈旧半轮，再按新轮跑；<br>· 无半轮 → <code>graph.invoke({incoming, traceSession, guest, historyCount, traceTurn}, invokeConfig)</code>。<br><code>sessionConfig</code> 统一带 <code>thread_id = sessionThread</code>、<code>history_thread_id = accountKey</code>、<code>durability:'sync'</code>；<code>invokeConfig</code> 另加 <code>recursionLimit = 112</code> 与 <code>configurable.deadlineAt = now + 45s</code>（整轮共享）。超过递归上限 → 502「行程助手处理步骤超过上限」。</li>
+      <li><b>多节点图执行与事件流。</b><code>prepare → model ⇄ tool → finalize</code> 每步一个 superstep，每个 superstep 同步写 checkpoint（三张表）。模型/工具过程中产生的 <code>progress</code> / <code>tool</code> 事件与最终重放的 <code>text-delta</code>，被 observer 压入一个串行队列（待写数 ≤ 64、字节 ≤ 256KB，超限置失败），逐条 <code>journal.append</code> 拿到递增 <code>id</code>，再以 SSE 帧 <code>data: {"id":n,"requestId":"…","event":{…}}</code> 推给浏览器。执行结束 <code>finalize</code> 写回 <code>turns / previous / summary / historyCount / exec:null</code>。</li>
+      <li><b>收尾与终态。</b>invoke 返回后：<code>archive.setActive</code> → <code>archive.save(accountKey, result, true)</code>（先 checkpoint 后历史；先落 active 保证历史写失败时重试能沿 active 找回会话、只修复 archive 而不重调模型）→ <code>finishMemory(sessionThread, accountKey, result)</code>（应用个人偏好变更）→ 追加终态事件 <code>result</code>（含完整 <code>reply</code> 与 <code>sessionId</code>）→ 推给 SSE。失败时追加 <code>error</code> 事件（脱敏后的 HTTP 文案），再抛出。若 SSE 传输已断开或写失败但 journal 已经受理，连接收尾只发 <code>{code:'STREAM_UNAVAILABLE'}</code>（不是 journal 事件）。</li>
     </ol>
 
     <div class="section-head" style="margin-top:26px"><span class="kicker">SSE 事件类型</span></div>
@@ -289,33 +292,33 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
   <!-- ================= 四、会话 ================= -->
   <section class="section" id="session">
-    <div class="section-head"><span class="kicker">四 · 会话的生成、切换与恢复</span><h2>一个账号一条 thread，多段会话存在历史表</h2><p>「打开页面 / 切换会话 / 新对话 / 加载更早消息」四种动作，分别对应不同的服务方法。</p></div>
+    <div class="section-head"><span class="kicker">四 · 会话的生成、切换与恢复</span><h2>每个会话一条 thread，账号历史聚合在业务表</h2><p>2026-12-24 起，checkpoint 线程按会话隔离（<code>sessionThread</code>），一个账号可以同时有多个会话各自的线程；「打开页面 / 切换会话 / 新对话 / 加载更早消息」四种动作分别对应不同的服务方法。</p></div>
 
-    <div class="bl"><b>结论：</b>一个账号固定一条 <code>thread_id</code>，同一时刻 checkpoint 里只装<strong>当前会话</strong>的最近 5 轮与摘要；所有会话的头和全部轮次在 <code>conversation_sessions / conversation_turns</code>，当前会话指针在 <code>conversation_active</code>。<code>resume</code> 先 <code>deleteThread</code> 再用选中会话历史重建；刷新页面只读 <code>GET /conversation</code>；新对话删 thread 并清空 active（旧会话保留）。</div>
+    <div class="bl"><b>结论：</b>每个会话拥有自己的 <code>sessionThread</code>（<code>checkpoints.thread_id</code>）与锁 key，存该会话的最近 5 轮、摘要与在途 <code>exec</code>；所有会话的头和全部轮次仍按 <code>accountKey</code> 存在 <code>conversation_sessions / conversation_turns</code>，当前会话指针在 <code>conversation_active</code>。<code>resume</code> 只需 <code>load()</code> 该会话线程并把 active 指向它（checkpoint 保留、不删线程）；刷新页面只读 <code>GET /conversation</code>；新对话只把 active 置空（<code>archive.detach</code>），旧会话及其 checkpoint 都保留。</div>
 
     <div class="table-scroll"><table>
       <thead><tr><th>动作</th><th>接口</th><th>服务方法</th><th>对 checkpoint / 历史的影响</th></tr></thead>
       <tbody>
-        <tr><td>首条消息（新对话）</td><td><code>POST …/conversation/stream</code>（body 带 <code>sessionId:null</code>）</td><td><code>performMessage</code></td><td>生成新 <code>sessionId</code>；写入 <code>traceSession</code>；完成后 <code>archive.save</code> 新建 <code>conversation_sessions</code> 行、轮次以 <code>sequence=1</code> 起写入、active 指向它</td></tr>
-        <tr><td>打开 / 刷新页面</td><td><code>GET …/conversation</code></td><td><code>page(accountId, {sessionId?, before?})</code></td><td><code>load()</code> 读 checkpoint，缺失/摘要失效时从 <code>archive.current</code> 重建；<code>archive.save</code>；返回最近 20 轮 + <code>hasMore/before</code>（按 <code>sequence</code> 游标向前翻页）</td></tr>
-        <tr><td>切换会话 / 重新加载对话</td><td><code>POST …/conversations/:sessionId/resume</code></td><td><code>resume(accountId, sessionId)</code></td><td>校验存在；过期（<code>first &gt; historyCount</code> 且历史 &gt; 0）410；已归档 409；取该会话最后 5 轮 + 头；摘要锚点校验；<strong><code>saver.deleteThread(thread)</code> → <code>updateState({…memory, exec:null}, 'finalize')</code></strong>；<code>archive.save</code>（active 指向该会话）；返回整页</td></tr>
-        <tr><td>新对话</td><td><code>DELETE …/conversation</code></td><td><code>reset(accountId)</code></td><td><code>load → archive.save → saver.deleteThread → archive.detach</code>（<code>conversation_active.session_id = NULL</code>）；旧会话与行程保留</td></tr>
-        <tr><td>加载更早消息</td><td><code>GET …/conversation?sessionId=…&amp;before=…</code></td><td><code>page(…, {before})</code></td><td>按 <code>conversation_turns.sequence &lt; before</code> 再取 20 轮；不动 checkpoint</td></tr>
-        <tr><td>会话列表 / 改名 / 归档</td><td><code>GET …/conversations</code>、<code>PATCH …/conversations/:id</code></td><td><code>sessions / updateSession</code></td><td>读/改 <code>conversation_sessions.value</code>（title / group / archived / updated_at）；不改 checkpoint</td></tr>
-        <tr><td>行程草稿</td><td><code>…/:sessionId/plans</code></td><td><code>plans / savePlan / updatePlan</code></td><td>读写 <code>conversation_plans</code>；<code>planId = sha256([sourceMessageId, city])</code>，<code>revision</code> 乐观锁；不动 checkpoint</td></tr>
+        <tr><td>首条消息（新对话）</td><td><code>POST …/conversation/stream</code>（body 带 <code>sessionId:null</code>）</td><td><code>performMessage</code>（锁 <code>${accountKey}:new-session</code>）</td><td>生成新 <code>sessionId</code> → 立即 <code>archive.setActive</code> → materialize <code>sessionThread</code> checkpoint（<code>traceSession</code>）→ <code>journal.begin</code>；完成后 <code>archive.save</code> 新建 <code>conversation_sessions</code> 行、轮次以 <code>sequence=1</code> 起写入</td></tr>
+        <tr><td>打开 / 刷新页面</td><td><code>GET …/conversation</code></td><td><code>page(accountId, {sessionId?, before?})</code></td><td>显式 <code>sessionId</code> 或跟随 active；在 <code>sessionThread</code> 锁（等待）下 <code>load()</code> 读 checkpoint，缺失/摘要失效时从 <code>archive</code> 重建；<code>archive.save</code>；返回最近 20 轮 + <code>hasMore/before</code>。显式会话不存在 → 404</td></tr>
+        <tr><td>切换会话 / 重新加载对话</td><td><code>POST …/conversations/:sessionId/resume</code></td><td><code>resume(accountId, sessionId)</code></td><td>校验存在；过期（<code>first &gt; historyCount</code> 且历史 &gt; 0）410；已归档 409；在 <code>sessionThread</code> 锁（try）下 <code>load()</code> 该会话线程（摘要锚点校验 / 必要时从 <code>archive</code> 重建）；<code>archive.setActive</code> 指向该会话；返回整页</td></tr>
+        <tr><td>新对话</td><td><code>DELETE …/conversation</code></td><td><code>reset(accountId)</code></td><td>仅 <code>archive.detach(accountKey)</code>（<code>conversation_active.session_id = NULL</code>）；所有旧会话、历史、行程与各自 checkpoint 保留。回归清理分支才逐会话 <code>deleteThread(sessionThread)</code> + purge + <code>deleteThread(accountKey)</code></td></tr>
+        <tr><td>加载更早消息</td><td><code>GET …/conversation?sessionId=…&amp;before=…</code></td><td><code>page(…, {before})</code></td><td>按 <code>conversation_turns.sequence &lt; before</code> 再取 20 轮；只读该会话线程</td></tr>
+        <tr><td>会话列表 / 改名 / 归档</td><td><code>GET …/conversations</code>、<code>PATCH …/conversations/:id</code></td><td><code>sessions / updateSession</code></td><td>读/改 <code>conversation_sessions.value</code>（title / group / archived / updated_at）；<code>updateSession</code> 在 <code>sessionThread</code> 锁下执行；不改 checkpoint</td></tr>
+        <tr><td>行程草稿</td><td><code>…/:sessionId/plans</code></td><td><code>plans / savePlan / updatePlan</code></td><td>在 <code>sessionThread</code> 锁下读写 <code>conversation_plans</code>；<code>planId = sha256([sourceMessageId, city])</code>，<code>revision</code> 乐观锁；不动 checkpoint</td></tr>
       </tbody>
     </table></div>
 
     <h3 style="margin-top:22px">前端状态怎么跟着走</h3>
     <ul class="flow">
       <li><b>挂载时恢复。</b><code>TripAgent</code> 挂载即 <code>restoreCurrent()</code>：<code>GET /conversation</code>（带 <code>AbortController</code> 与 15s 超时）→ <code>applyPage</code> 把 <code>turns</code> 经 <code>restoreTripMessages</code> 还原成 UI 消息：用户 message id 原样，助手消息 id = <code>reply-${message.id}</code>，并附带 <code>data-flight-search</code> 部分（criteria / results / unverifiedConstraints）。随后加载该会话行程草稿、拉会话列表。失败时页面展示错误与「重试」。</li>
-      <li><b>会话切换。</b>点侧栏会话：已归档或已过期 → 只 <code>GET /conversation?sessionId=</code>（只读查看）；否则 <code>POST /conversations/:id/resume</code>，成功后 <code>applyPage</code>。正在发送/加载时禁止切换；切换失败保留当前页内容并提示。</li>
+      <li><b>会话切换。</b>点侧栏会话：已归档或已过期 → 只 <code>GET /conversation?sessionId=</code>（只读查看）；否则 <code>POST /conversations/:id/resume</code>，成功后 <code>applyPage</code>。每个会话在 <code>sessionChats</code> Map 里有独立的 <code>Chat</code> 实例与 transport，切换会话只是切到另一个实例，不再中止后台流；侧栏对正在生成的会话标注「生成中」。</li>
       <li><b>新对话。</b>点「新对话」：<code>DELETE /conversation</code> 成功 → <code>applyPage</code> 清空 <code>sessionId:null</code> 与消息，草稿清空。下一条消息进入「首条消息（新对话）」路径。</li>
-      <li><b>「重新加载对话」。</b>浮动窗/标题栏上的刷新：<code>restoreCurrent(selectedId, true)</code> —— 先 <code>GET</code>，再 <code>POST resume</code>（非归档时），即强制用服务端历史重建当前 thread，适合回答未确认完成或页面状态不确定时核对。</li>
-      <li><b>回答完成后同步。</b><code>useChat.onFinish</code>（非错误、非取消且拿到 <code>metadata.sessionId</code>）触发 <code>finished(sessionId)</code>：清 <code>retry.current</code>、把 <code>selectedId</code> 指向新会话、重新 <code>GET /conversation?sessionId=</code> 刷新会话头与标题、刷新侧栏列表。</li>
+      <li><b>「重新加载对话」。</b>浮动窗/标题栏上的刷新：<code>restoreCurrent(selectedId, true)</code> —— 先 <code>GET</code>，再 <code>POST resume</code>（非归档时），即强制重新加载该会话线程与历史，适合回答未确认完成或页面状态不确定时核对。</li>
+      <li><b>回答完成后同步。</b><code>useChat.onFinish</code>（非错误、非取消且拿到 <code>metadata.sessionId</code>）触发 <code>finished(sessionId)</code>：清 <code>retry.current</code>、把 <code>selectedId</code> 指向新会话（若当前仍在该会话）、重新 <code>GET /conversation?sessionId=</code> 刷新会话头与标题、刷新侧栏列表。</li>
     </ul>
 
-    <div class="callout"><strong>为什么切会话要 <code>deleteThread</code>：</strong>LangGraph 的 checkpoint 序列挂在 <code>(thread_id, checkpoint_ns)</code> 上，且 <code>checkpoint_id</code> 沿时间链 <code>parent</code> 演进；如果直接在旧 thread 上续写会把两个会话的轮次混在一条链里。正确做法是把 thread 当成「当前会话的运行时视图」：切走即清空，切回来用业务历史（<code>conversation_turns</code> + <code>conversation_sessions</code> 头）重建最近 5 轮、摘要、<code>previous</code> 与未核验要求。<code>load()</code> 在 checkpoint 丢失时也走同一条重建逻辑。</div>
+    <div class="callout"><strong>为什么现在不需要 <code>deleteThread</code> 来切会话：</strong>LangGraph 的 checkpoint 序列挂在 <code>(thread_id, checkpoint_ns)</code> 上，且 <code>checkpoint_id</code> 沿时间链 <code>parent</code> 演进。既然每个会话都有自己的 <code>sessionThread</code> 作为 <code>thread_id</code>，不同会话天然是不同线程，互不覆盖，也就能并行生成。<code>resume</code> 只是把 active 指针切到目标会话并 <code>load()</code> 它的线程；普通 <code>reset</code> 只把 active 置空，想让旧会话在之后被「悄悄丢掉」也不必要——90 天保留期与归档机制负责清理，<code>expireHistory</code> 会用同一公式从 <code>conversation_active.session_id</code> 派生 <code>sessionThread</code> 删除过期 checkpoint。checkpoint 丢失或摘要失效时，<code>load()</code> 仍会用 <code>archive</code> 的业务历史重建最近 5 轮、摘要、<code>previous</code> 与未核验要求。</div>
   </section>
 
   <!-- ================= 五、断线恢复 ================= -->
@@ -386,17 +389,17 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
     <div class="table-scroll"><table>
       <thead><tr><th>场景</th><th>前端行为</th><th>后端判定 / 行为</th><th>是否再调模型</th></tr></thead>
       <tbody>
-        <tr><td>发送按钮连点 / 同文本并发</td><td><code>sending.current</code> 守卫；重复输入不并发</td><td>同 <code>pending</code> 且输入相同 → 挂等待者（≤8），完成后走「已保存」回放；输入不同 409</td><td>否（合并到第一次）</td></tr>
+        <tr><td>发送按钮连点 / 同文本并发</td><td><code>sending.current</code> 守卫；重复输入不并发</td><td>同锁 key（同会话）<code>pending</code> 且输入相同 → 挂等待者（≤8），完成后走「已保存」回放；输入不同 409</td><td>否（合并到第一次）</td></tr>
         <tr><td>网络失败（请求可能未到服务端）</td><td>transport 先试回放 → 历史兜底 → 报错并回填草稿；用户重发同文本复用 <code>retry.current</code> 的 <code>id</code></td><td>若服务端无 saved/journal/checkpoint → 正常执行（同 id 无副作用）</td><td>是（首次真正执行）</td></tr>
         <tr><td>已受理但连接断 / 页面刷新</td><td>已 sequenced → GET 回放；刷新后靠 <code>GET /conversation</code> 看到已保存结果（或未确认）</td><td>journal 记录存在 → 不重新受理；回放只读</td><td>否</td></tr>
         <tr><td>已受理但服务进程崩溃 / 超时（未终态）</td><td>回放等到 59s 或收到 <code>STREAM_UNAVAILABLE</code> → 降级历史兜底</td><td><code>claim-once</code>：不做过期接管（lease takeover）；<code>begin</code> 冲突拒绝；<code>journal.read</code> 可读已写事件</td><td>否（保护付费边界）</td></tr>
-        <tr><td>同 id 重发但请求已完成（JSON 回退 / 客户端重试）</td><td>同 id 再次 POST（仅在未受理场景才会发生）</td><td><code>archive.find</code> 命中 saved → 直接返回旧 turn；流式则 <code>journal.begin</code> 幂等后回放</td><td>否</td></tr>
+        <tr><td>同 id 重发但请求已完成（JSON 回退 / 客户端重试）</td><td>同 id 再次 POST（仅在未受理场景才会发生）</td><td><code>archive.find(accountKey, sessionId, messageId)</code> 命中 saved → 直接返回旧 turn；流式则 <code>replaySaved</code>（journal 认领回放）</td><td>否</td></tr>
         <tr><td>同 id 但文本不同</td><td>前端不会发生（id 由前端生成）；外部构造请求</td><td>saved 命中但 <code>text</code> 不同 → 409「消息标识已使用」</td><td>否</td></tr>
         <tr><td>换传输（流式 → JSON 回退）</td><td>404/405/501 时同 id 调 <code>POST /conversation</code></td><td>JSON 路径同样查 journal（<code>prior</code>）→ 已受理则 409；不因换传输而重新放大模型</td><td>否</td></tr>
-        <tr><td>半轮未完成（checkpoint <code>next</code> 非空）</td><td>用户以同一文本重发（同 id）</td><td><code>incoming.id/text</code> 匹配 → <code>invoke(null)</code> 续跑；不匹配 → 清 <code>exec/incoming</code> 后按新轮跑</td><td>仅未完成 step</td></tr>
-        <tr><td>同一线程并发请求</td><td>前端 <code>busy</code>/<code>queue</code> 串行化</td><td>进程内 <code>writing</code>/<code>pending</code> → 409/503；多实例 Postgres advisory 锁（非等待模式 409）</td><td>否</td></tr>
-        <tr><td>上一轮响应丢失，客户端还不知道新 sessionId</td><td>body 带 <code>sessionId:null</code></td><td>若该 messageId 在当前 <code>traceSession</code> 已 saved → 放行并返回该 turn；否则按新消息校验</td><td>否</td></tr>
-        <tr><td>已归档 / 会话在其他页面切换</td><td>提示刷新或恢复归档</td><td>归档 → 409；sessionId 与当前不一致 → 409</td><td>否</td></tr>
+        <tr><td>半轮未完成（checkpoint <code>next</code> 非空）</td><td>显式带该 <code>sessionId</code> 或省略 <code>sessionId</code>（跟随 active）以同一文本重发（同 id）</td><td><code>incoming.id/text</code> 匹配 → <code>invoke(null)</code> 从最后完成节点续跑；不匹配 → 清 <code>exec/incoming</code> 后按新轮跑</td><td>仅未完成 step；已完成步骤不重跑</td></tr>
+        <tr><td>同一会话并发请求</td><td>前端按会话维护独立 <code>Chat</code>，同会话 <code>busy</code> 串行化</td><td>同一 <code>sessionThread</code> 锁 key：进程内 <code>writing</code>/<code>pending</code> → 409/503；多实例 Postgres advisory 锁。不同会话 key 不同，可并行（单账号 ≤3、单进程 ≤6）</td><td>否</td></tr>
+        <tr><td>上一轮响应丢失，客户端还不知道新 sessionId</td><td>body 带 <code>sessionId:null</code></td><td>锁 <code>${accountKey}:new-session</code>；若 active 会话下该 messageId 已 saved → 回放并返回该会话（不新建）；否则新建会话并先落 active 指针</td><td>否（已 saved 时）</td></tr>
+        <tr><td>已归档 / 会话被归档</td><td>提示恢复归档</td><td>发送到已归档会话 → 409「请先恢复已归档的会话」；<code>resume</code> 归档会话 → 409；显式 <code>sessionId</code> 不存在 → 404</td><td>否</td></tr>
         <tr><td>半轮摘要与历史不一致</td><td>报错「请稍后重新加载」</td><td><code>summaryMatches</code> 失败 → 503；不静默重写</td><td>否</td></tr>
       </tbody>
     </table></div>
@@ -407,14 +410,15 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <ul class="flow">
           <li><b>受理占用凭证。</b><code>stream_requests</code> 主键 <code>(account, session, request)</code> + <code>ON CONFLICT DO NOTHING RETURNING owner</code>：只有一次 <code>begin</code> 成功，其余返回 null → 拒绝。注释明确写着「no lease takeover may repeat a paid attempt after a process dies」。</li>
           <li><b>续跑不重算。</b>checkpoint 每步落库；<code>invoke(null)</code> 从最后完成的 superstep 继续，已完成节点的模型调用不会重发；<code>durability:'sync'</code> 保证落库完成才进下一步。</li>
-          <li><b>按题归组的账本。</b><code>questionId</code> 由 <code>{thread, session, messageId}</code> 派生；一次模型 HTTP 调用 = 一次 <code>reserve</code> 票据（<code>trip_ai_attempts</code>），成功结算、失败 <code>mark_unknown</code> 保留预留；重放 / 回放不产生新的 attempt。</li>
+          <li><b>按题归组的账本。</b><code>questionId</code> 由 <code>{sessionThread, sessionId, messageId}</code> 派生；一次模型 HTTP 调用 = 一次 <code>reserve</code> 票据（<code>trip_ai_attempts</code>），成功结算、失败 <code>mark_unknown</code> 保留预留；重放 / 回放不产生新的 attempt。</li>
         </ul>
       </div>
       <div>
         <h3>并发与背压上限（单进程默认）</h3>
-        <div class="kv"><span>同 thread 等待者</span><code>≤ 8</code> 个，超出 503</div>
-        <div class="kv"><span>进行中请求总数</span><code>pending.size ≤ 3</code>，超出 503</div>
-        <div class="kv"><span>写锁并发</span><code>writing.size ≤ 3</code>，同 thread 重入 409</div>
+        <div class="kv"><span>同会话等待者</span><code>≤ 8</code> 个，超出 503</div>
+        <div class="kv"><span>进行中请求总数</span><code>pending.size ≤ 6</code>，超出 503</div>
+        <div class="kv"><span>写锁并发</span><code>writing.size ≤ 6</code>，同会话重入 409</div>
+        <div class="kv"><span>单账号并发</span><code>accountRuns ≤ 3</code>，同一账号同时最多 3 个会话在飞，超出 503</div>
         <div class="kv"><span>数据库锁等待</span>advisory xact lock 最多等 <code>65s</code></div>
         <div class="kv"><span>事件队列</span>待写 ≤ <code>64</code> 条 / <code>256KB</code>，超出置失败并收尾</div>
         <div class="kv"><span>SSE 缓冲</span>队列 ≤ <code>256KB</code>，drain 超时 <code>5s</code>，总 <code>60s</code> 断开</div>
@@ -427,7 +431,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
   <section class="section" id="guest">
     <div class="section-head"><span class="kicker">七 · 游客链路差异</span><h2>同一套会话服务，身份换成签名 Cookie</h2><p>游客与登录账号共用 <code>TripConversationService</code> 的图、checkpoint 和历史表，区别在身份来源、配额、个人偏好与可用入口。</p></div>
 
-    <div class="bl"><b>结论：</b>游客由服务端签发的 <code>sx_trip_guest</code> Cookie 识别（HMAC-SHA256、HttpOnly、SameSite=Lax、7 天、路径限定 <code>/api/routes/ai-trip/guest</code>），<code>owner = guest:{uuid}</code>，<code>thread_id</code> 由它派生；不读写个人偏好、不保存 <code>pendingMemory</code>；没有会话列表 / 切换 / 回放接口；前端 transport 关闭回放，只用历史兜底。</div>
+    <div class="bl"><b>结论：</b>游客由服务端签发的 <code>sx_trip_guest</code> Cookie 识别（HMAC-SHA256、HttpOnly、SameSite=Lax、7 天、路径限定 <code>/api/routes/ai-trip/guest</code>），<code>owner = guest:{uuid}</code>，<code>accountKey</code> 与 <code>sessionThread</code> 都由它派生；不读写个人偏好、不保存 <code>pendingMemory</code>；没有会话列表 / 切换 / 回放接口；前端 transport 关闭回放，只用历史兜底。</div>
 
     <div class="table-scroll"><table>
       <thead><tr><th>维度</th><th>登录账号</th><th>游客</th></tr></thead>
@@ -459,7 +463,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
             <tr><td><code>403</code></td><td>写请求 Origin 不符；账号停用</td></tr>
             <tr><td><code>404</code></td><td>会话不存在；journal 记录不存在；流式回放接口未启用</td></tr>
             <tr><td><code>405 / 501</code></td><td>流式未启用（客户端同 id 回退 JSON）</td></tr>
-            <tr><td><code>409</code></td><td>会话正在处理上一条；会话已在其他页面切换；已归档；消息标识已用；回复已受理/未完成；未带 sessionId 匹配到多条 journal</td></tr>
+            <tr><td><code>409</code></td><td>这个会话正在处理上一条；已归档；消息标识已用；回复已受理/未完成；未带 sessionId 匹配到多条 journal</td></tr>
             <tr><td><code>410</code></td><td>历史超 90 天（<code>HISTORY_EXPIRED</code>）；回放游标过期（<code>CURSOR_EXPIRED</code>）</td></tr>
             <tr><td><code>429</code></td><td>账号每日次数 / 游客设备或 IP 额度 / 游客并发忙 / 回放读者并发 / 全站每日 AI 金额预算</td></tr>
             <tr><td><code>502</code></td><td>图递归步数超过上限（处理步骤超过上限）</td></tr>
@@ -476,6 +480,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <div class="kv"><span>SSE 写周期</span><code>60s</code> 断开；drain <code>5s</code>；队列 <code>256KB</code></div>
         <div class="kv"><span>回放接口</span>单次连接 <code>59s</code>；轮询间隔 <code>1s</code></div>
         <div class="kv"><span>锁等待</span>advisory xact lock 等待超时 <code>65s</code>；statement timeout 5s（连接池默认，等待路径临时放大到 65s）</div>
+        <div class="kv"><span>会话级锁上限</span>全局 <code>writing/pending ≤ 6</code>；单账号 <code>accountRuns ≤ 3</code>；同一会话串行、不同会话并行</div>
         <div class="kv"><span>journal 保留</span><code>7 天</code>；上限 <code>2000</code> 事件 / <code>2MB</code></div>
         <div class="kv"><span>业务历史</span><code>90 天</code>（超期写 tombstone，<code>first &gt; historyCount</code> 标记 expired）</div>
         <div class="kv"><span>游客 Cookie</span>有效期 <code>7 天</code>；路径 <code>/api/routes/ai-trip/guest</code></div>
@@ -488,7 +493,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
     <summary>源码定位与依据</summary>
     <p>前端：<code>frontend/src/components/TripAgent.tsx</code>（<code>restoreCurrent / applyPage / openSession / newConversation / send / retry.current / finished</code>）、<code>frontend/src/components/GuestTripAgent.tsx</code>、<code>frontend/src/api/trip-chat-transport.ts</code>（<code>createTripChatTransport / consume / recover / finish / 序号校验</code>）、<code>frontend/src/api/site-auth.ts</code>（<code>/routes/ai-trip/…</code> 请求封装与 15s/65s 超时）。<br>
     后端入口与控制器：<code>backend/src/modules/route/ai-trip.controller.ts</code>（<code>streamConversation / streamMessage / guestStream / replayConversation / resumeConversation / resetConversation / page / sendConversation</code>）。<br>
-    会话服务：<code>backend/src/modules/route/trip-conversation.service.ts</code>（<code>config()</code> 生成 thread_id、<code>sendMessage / performMessage / write / withDbLock / load / resume / reset / page</code>、<code>invokeConfig</code> 与续跑判定）。<br>
+    会话服务：<code>backend/src/modules/route/trip-conversation.service.ts</code>（<code>historyThread / sessionThread / sessionConfig</code> 派生 accountKey 与会话线程、<code>sendMessage / performMessage / replaySaved / write / withDbLock / withAccountRun / load / resume / reset / page</code>、<code>invokeConfig</code> 与续跑判定、<code>migrateLegacy</code>）。<br>
     流式 journal 与 SSE：<code>backend/src/modules/route/trip-stream-journal.ts</code>（<code>begin / append / read</code>）、<code>backend/src/modules/route/trip-stream.ts</code>（<code>TripSseWriter</code> 与事件类型）。<br>
     业务历史与计划：<code>backend/src/modules/route/trip-conversation-history.ts</code>（<code>save / page / sessions / find / current / detach / migrate</code>）。<br>
     身份与配额：<code>backend/src/modules/route/trip-guest.ts</code>（签名 Cookie、<code>guestOwner</code>、配额常量）、<code>site-auth.service.ts</code>（<code>user()</code>）、<code>flight-mcp-quota.ts</code>（<code>reserveChat</code>）。<br>
@@ -496,7 +501,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
     本文为源码核对后的说明文档；示例中的路径、状态码与常量以当前分支代码为准。</p>
   </details>
 
-  <footer class="footer"><span>结论：一条消息靠 <code>thread_id</code>（账号级线程）+ <code>sessionId</code>（业务会话）+ <code>messageId</code>（幂等键）+ <code>questionId</code>（账本归组）串起全链路；写路径先锁再判重，已受理永不重算，断线只读回放，切换会话用历史重建 thread。</span><span><a href="#overview">回到全景</a> · <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint 文档 →</a> · <a href="TRIP_DATA_MODEL.html">数据模型 →</a></span></footer>
+  <footer class="footer"><span>结论：一条消息靠 <code>accountKey</code>（账号历史键）+ <code>sessionThread</code>（会话级 checkpoint 与锁线程）+ <code>sessionId</code>（业务会话）+ <code>messageId</code>（幂等键）+ <code>questionId</code>（账本归组）串起全链路；写路径先锁住会话再判重，已受理永不重算，断线只读回放，切换会话只需加载目标会话线程并切换 active 指针。</span><span><a href="#overview">回到全景</a> · <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint 文档 →</a> · <a href="TRIP_DATA_MODEL.html">数据模型 →</a></span></footer>
 </main>
 <script>
 (() => {
