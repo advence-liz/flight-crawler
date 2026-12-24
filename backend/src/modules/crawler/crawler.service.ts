@@ -172,12 +172,13 @@ export class CrawlerService implements OnApplicationBootstrap {
    * 首次目的地查询也偏慢。这里在启动后延迟预热一次（非阻塞、一次即可），复用每小时刷新逻辑。
    *
    * 不在 onApplicationBootstrap 里同步预热，是为了避免占用事件循环拖慢健康检查；
-   * 延迟到端口就绪、health check 通过之后再开跑。CI 爬取上下文缓存随后会被清空，直接跳过。
+   * 默认延迟 60s 再开跑，让 Render 部署期间的健康检查先通过（预热的内存图 DFS 会成块占用事件循环，
+   * 实测部署窗口内健康检查会被拖到 8s+）。CI 爬取上下文缓存随后会被清空，直接跳过。
    */
   private scheduleBootWarmup(): void {
     if (process.env.CRAWLER_CI_SOCKET) return;
 
-    const delayMs = Number(process.env.BOOT_CACHE_WARMUP_DELAY_MS ?? 20000);
+    const delayMs = Number(process.env.BOOT_CACHE_WARMUP_DELAY_MS ?? 60000);
     if (!Number.isFinite(delayMs) || delayMs <= 0) return;
 
     this.logger.log(`⏳ 启动缓存预热已排程（${delayMs}ms 后开始，一次）`);

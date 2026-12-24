@@ -265,10 +265,11 @@ describe('boot cache warmup scheduling', () => {
   });
 
   it('warms the cache once, after the boot delay', () => {
+    process.env.BOOT_CACHE_WARMUP_DELAY_MS = '5000';
     const service = makeService();
     Reflect.apply(CrawlerService.prototype['scheduleBootWarmup'], service, []);
     expect(service.scheduledRefreshDestinationCache).not.toHaveBeenCalled();
-    jest.advanceTimersByTime(20000);
+    jest.advanceTimersByTime(5000);
     expect(service.scheduledRefreshDestinationCache).toHaveBeenCalledTimes(1);
   });
 });
