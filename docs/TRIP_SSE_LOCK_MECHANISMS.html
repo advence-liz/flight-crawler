@@ -63,17 +63,17 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 </head>
 <body>
 <main class="wrap">
-  <div class="mast"><strong>行程助手 · SSE 串行的锁机制</strong><span class="status">源码核对 · 2026-12-23</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
+  <div class="mast"><strong>行程助手 · SSE 串行的锁机制</strong><span class="status">源码核对 · 2026-12-24（会话级锁 / 多节点图）</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
 
   <header class="hero">
-    <div class="thesis">SSE 的「串行」不是靠连接本身，而是拆成两层：付费 turn 靠锁串行，事件流靠 journal 串行；传输连接被刻意降级成可丢弃视图。</div>
+    <div class="thesis">SSE 的「串行」不是靠连接本身，而是拆成两层：付费 turn 靠锁串行，事件流靠 journal 串行；传输连接被刻意降级成可丢弃视图。<strong>锁的粒度是「会话」而非「账号」</strong>：同一会话串行，不同会话可并行。</div>
     <h1>一条 SSE 请求，<br>穿过五把锁。</h1>
-    <p>本页把「服务端如何控制 SSE 串行」讲成一套分层机制：从进程内软锁，到 PostgreSQL 的 <strong>advisory lock</strong> 与 <strong>owner 认领</strong>（唯一约束 + 行锁），再到消息去重与传输隔离。每层都标注了<strong>原子性由谁保证</strong>——这是区分「逻辑锁」和「硬锁」的唯一标准。</p>
+    <p>本页把「服务端如何控制 SSE 串行」讲成一套分层机制：从进程内软锁，到 PostgreSQL 的 <strong>advisory lock</strong> 与 <strong>owner 认领</strong>（唯一约束 + 行锁），再到消息去重与传输隔离。每层都标注了<strong>原子性由谁保证</strong>——这是区分「逻辑锁」和「硬锁」的唯一标准。2026-12-24 起，锁 key 与 LangGraph checkpoint 线程按会话派生（<code>sessionThread</code>），同一账号的多个会话可以同时各跑各的。</p>
   </header>
 
   <div class="callout"><strong>配套阅读：</strong><a href="INDEX.html">技术方案说明（文档索引）</a> · <a href="TRIP_FULL_CHAIN.html">行程助手 · 全链路</a>（同源 SSE 的端到端流程） · <a href="TRIP_SHORT_TERM_MEMORY_CHECKPOINT.html">Checkpoint 存什么、如何恢复</a>（本页第 4 层去重所依赖的持久化）</div>
 
-  <nav class="nav" aria-label="章节导航"><a href="#overview">总原则</a><a href="#stack">一、五层总览</a><a href="#soft">二、第 1 层 软锁</a><a href="#advisory">三、第 2 层 advisory lock</a><a href="#claim">四、第 3 层 owner 认领</a><a href="#dedup">五、第 4 层 去重</a><a href="#transport">六、第 5 层 传输隔离</a><a href="#journal">七、journal 的物理存储</a><a href="#cross">八、跨实例协同</a><a href="#taxonomy">九、逻辑锁 vs 硬锁</a></nav>
+  <nav class="nav" aria-label="章节导航"><a href="#overview">总原则</a><a href="#stack">一、五层总览</a><a href="#soft">二、第 1 层 软锁</a><a href="#advisory">三、第 2 层 advisory lock</a><a href="#claim">四、第 3 层 owner 认领</a><a href="#dedup">五、第 4 层 去重</a><a href="#transport">六、第 5 层 传输隔离</a><a href="#journal">七、journal 的物理存储</a><a href="#cross">八、跨实例协同</a><a href="#sessions">九、会话线程与检查点</a><a href="#taxonomy">十、逻辑锁 vs 硬锁</a></nav>
 
   <!-- ================= 总原则 ================= -->
   <section class="section" id="overview">
@@ -94,9 +94,20 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <ul>
           <li><b>传输本身</b>：每个 SSE 连接有自己的队列和背压，互不阻塞。</li>
           <li><b>付费任务的进度</b>：客户端断线不影响服务器继续把 turn 跑完、落库。</li>
+          <li><b>同一账号的不同会话</b>：每个会话有自己的锁 key 与 checkpoint 线程，可并行（单账号 ≤3、单进程 ≤6）。</li>
         </ul>
       </div>
     </div>
+
+    <h3 style="margin-top:22px">锁的粒度：会话级（2026-12-24 变更）</h3>
+    <p>锁 key、<code>pending</code> 合并键、LangGraph <code>thread_id</code> 都按<strong>会话</strong>隔离，而不是按账号。两把派生键先把原始账号与会话 ID 哈希掉：</p>
+    <div class="table-scroll"><table>
+      <tr><th>键</th><th>公式（<code>trip-conversation.service.ts:191-199</code>）</th><th>用途</th></tr>
+      <tr><td><code>accountKey</code><br>（<code>historyThread</code>）</td><td><code>sha256('suixinfei-trip-conversation-v1:' + accountId)</code></td><td>历史 / 个人偏好 / journal <code>account</code> 列 / active 指针（<code>conversation_*</code> 表）；迁移前后保持不变</td></tr>
+      <tr><td><code>sessionThread</code></td><td><code>sha256('suixinfei-trip-conversation-session-v1:' + accountKey + ':' + sessionId)</code></td><td>LangGraph <code>thread_id</code>（checkpoint）、advisory lock key、<code>pending</code> key</td></tr>
+      <tr><td>新会话锁 key</td><td><code>${accountKey}:new-session</code></td><td>首条消息（<code>sessionId: null</code> 或尚未建立 active 指针）期间的互斥，防并发首条消息重复建会话 / 重复计费</td></tr>
+    </table></div>
+    <p>锁 key 在 <code>sendMessage</code> 入口先解析好（<code>trip-conversation.service.ts:404-420</code>）：显式 <code>sessionId</code> 直接锁该会话线程；<code>null</code> 锁「新会话键」；缺省则跟随 <code>conversation_active</code> 指向的 active 会话。显式 <code>sessionId</code> 直接路由到自己的会话，不再与「当前 active 会话」比对，也就不再有「会话已在其他页面切换」的 409。结果：<strong>同一会话串行、不同会话并行</strong>（上限：单账号 ≤3 个在飞 <code>withAccountRun</code>，单进程 ≤6 个 <code>writing</code> / <code>pending</code>）。</p>
   </section>
 
   <!-- ================= 五层总览 ================= -->
@@ -121,13 +132,13 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
         <rect class="box" x="40" y="204" width="920" height="72" rx="8"/>
         <text x="62" y="230" font-weight="600">③ 进程内软锁 · pending 合并 + writing Set</text>
-        <text class="minor" x="62" y="252">同消息合并等待 · 同 thread 互斥 · 全局并发 ≤3</text>
+        <text class="minor" x="62" y="252">同会话合并等待 · 同会话互斥 · 全局并发 ≤6 · 单账号 ≤3</text>
         <text class="badge soft" x="920" y="246" text-anchor="end">软锁 · 单进程</text>
         <path class="edge" d="M500 276 V300" marker-end="url(#a-arrow)"/>
 
         <rect class="blue-box" x="40" y="300" width="920" height="72" rx="8"/>
         <text x="62" y="326" font-weight="600">④ advisory lock · withDbLock（正确性边界）</text>
-        <text class="minor" x="62" y="348">pg_advisory_xact_lock(hashtextextended(thread)) · 事务级 · ROLLBACK 释放</text>
+        <text class="minor" x="62" y="348">pg_advisory_xact_lock(hashtextextended(lockKey)) · 会话级 · 事务级 · ROLLBACK 释放</text>
         <text class="badge hard" x="920" y="342" text-anchor="end">硬锁 · 跨实例</text>
         <path class="edge" d="M500 372 V396" marker-end="url(#a-arrow)"/>
 
@@ -155,8 +166,8 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
       <tr><th>层</th><th>机制</th><th>串行粒度</th><th>跨实例</th><th>原子性背书</th></tr>
       <tr><td>① 客户端</td><td>SSE 连接</td><td>—</td><td>—</td><td>—</td></tr>
       <tr><td>② 传输隔离</td><td><code>TripSseWriter</code> 队列 + 背压 + detach</td><td>单连接</td><td>否</td><td>无（刻意不阻塞付费任务）</td></tr>
-      <tr><td>③ 进程内软锁</td><td><code>pending</code> Map + <code>writing</code> Set</td><td>进程内 / thread</td><td>否</td><td>进程内存（无）</td></tr>
-      <tr><td>④ advisory lock</td><td><code>pg_advisory_xact_lock</code></td><td>跨实例 / thread / 整 turn</td><td><b>是</b></td><td>PostgreSQL 咨询锁</td></tr>
+      <tr><td>③ 进程内软锁</td><td><code>pending</code> Map + <code>writing</code> Set + <code>accountRuns</code></td><td>进程内 / 锁 key（会话级）</td><td>否</td><td>进程内存（无）</td></tr>
+      <tr><td>④ advisory lock</td><td><code>pg_advisory_xact_lock</code></td><td>跨实例 / 锁 key（会话级）/ 整 turn</td><td><b>是</b></td><td>PostgreSQL 咨询锁</td></tr>
       <tr><td>⑤ owner 认领</td><td><code>INSERT … ON CONFLICT</code> + <code>FOR UPDATE</code></td><td>跨实例 / (account,session,request)</td><td><b>是</b></td><td>唯一约束 + 行锁</td></tr>
       <tr><td>⑥ 去重</td><td><code>archive.find</code> / <code>journal.read</code></td><td>消息 ID / 请求</td><td><b>是</b></td><td>持久化查询（读后即返回，不重跑）</td></tr>
     </table></div>
@@ -168,9 +179,26 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
     <div class="bl"><b>结论：</b><code>writing</code> Set 和 <code>pending</code> Map 都是<strong>软锁</strong>——单进程内原子、跨实例等于不存在。它们存在的目的不是正确性，而是「抢 DB 锁之前先用一次便宜的本地判断快速拒绝」和「控制进程内并发上限」。</div>
 
-    <h3>pending Map：同消息合并，异消息拒绝</h3>
-    <pre class="ts">// trip-conversation.service.ts:302-318
-const running = this.pending.get(thread);
+    <h3>锁 key 先解析：显式会话 / 跟随 active / 新会话</h3>
+    <pre class="ts">// trip-conversation.service.ts:408-420（sendMessage）
+let resolvedSession: string | null;
+let lockKey: string;
+if (parsed.data.sessionId) {                       // 显式会话：直接锁该会话线程
+  resolvedSession = parsed.data.sessionId;
+  lockKey = this.sessionThread(accountKey, resolvedSession);
+} else if (parsed.data.sessionId === null) {       // 新会话
+  resolvedSession = null;
+  lockKey = `${accountKey}:new-session`;
+} else {                                           // 缺省：跟随 active 指针
+  const active = await context.archive.current(accountKey);
+  if (active) { resolvedSession = active; lockKey = this.sessionThread(accountKey, active); }
+  else { resolvedSession = null; lockKey = `${accountKey}:new-session`; }
+}</pre>
+    <p>显式 <code>sessionId</code> 直接路由到目标会话自己的线程与锁，不再和「当前 active 会话」比对——不同会话可以并行，也不会再抛「会话已在其他页面切换」的 409。</p>
+
+    <h3>pending Map：同会话同消息合并，异消息拒绝</h3>
+    <pre class="ts">// trip-conversation.service.ts:421-437（sendMessage）
+const running = this.pending.get(lockKey);
 if (running) {
   if (JSON.stringify(running.input) !== JSON.stringify(parsed.data))
     throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
@@ -179,28 +207,38 @@ if (running) {
   try { return await running.promise; }          // 复用同一条在途 promise
   finally { running.waiters--; }
 }
-if (this.pending.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+if (this.pending.size >= MAX_CONCURRENT_WRITES) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+const operation = () =&gt; this.withAccountRun(accountKey, () =&gt; this.performMessage(…, resolvedSession));
 const promise = emit ? this.events.run(emit, operation) : operation();
-this.pending.set(thread, { input: parsed.data, promise, waiters: 0 });</pre>
-    <p>同一 thread 的重复请求：<b>内容相同</b> → 挂到同一个 promise 上等结果（合并，最多 8 个 waiter）；<b>内容不同</b> → 直接 409。这层解决的是「用户双击/重发同一消息」不产生第二次执行。</p>
+this.pending.set(lockKey, { input: parsed.data, promise, waiters: 0 });</pre>
+    <p>同一锁 key（同一会话）的重复请求：<b>内容相同</b> → 挂到同一个 promise 上等结果（合并，最多 8 个 waiter）；<b>内容不同</b> → 直接 409。这层解决的是「用户双击/重发同一消息」不产生第二次执行。</p>
 
     <h3>writing Set：进程内互斥 + 全局并发上限</h3>
-    <pre class="ts">// trip-conversation.service.ts:160-167
+    <pre class="ts">// trip-conversation.service.ts:236-243
 private async write&lt;T&gt;(thread: string, run: () =&gt; Promise&lt;T&gt;, wait = false) {
   if (this.writing.has(thread)) throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
-  if (this.writing.size >= 3) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+  // Reserve connections for checkpointer operations and restore requests.
+  if (this.writing.size >= MAX_CONCURRENT_WRITES) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
   this.writing.add(thread);
   try { return await this.safely(() =&gt; this.withDbLock(thread, run, wait, 65_000)); }
   finally { this.writing.delete(thread); }
 }</pre>
-    <p>注意 <code>has</code> 到 <code>add</code> 之间没有 <code>await</code>（<code>trip-conversation.service.ts:161-164</code>），所以单线程事件循环里这段是原子的。它是重置/归档等非消息路径也会用到的统一闸门。</p>
+    <p>注意 <code>has</code> 到 <code>add</code> 之间没有 <code>await</code>（<code>trip-conversation.service.ts:237-240</code>），所以单线程事件循环里这段是原子的。它是重置/归档等非消息路径也会用到的统一闸门；<code>MAX_CONCURRENT_WRITES = 6</code>（<code>:51</code>）同时约束 <code>writing</code> 与 <code>pending</code> 的大小。</p>
 
-    <div class="callout warn"><strong>关键边界：</strong>软锁可以「失效也不出错」——两个 Node 实例都看到 <code>writing.has(thread) === false</code> 时，两边都会放行。真正的互斥在下一层的 <code>pg_advisory_xact_lock</code> 那里，软锁只是帮你在打 DB 之前就拒绝掉大多数重复请求。</div>
+    <h3>accountRuns：单账号并发上限 3</h3>
+    <pre class="ts">// trip-conversation.service.ts:245-253（withAccountRun）
+const current = this.accountRuns.get(accountKey) ?? 0;
+if (current >= MAX_ACCOUNT_RUNS) throw new ServiceUnavailableException('行程助手正在忙，请稍后重试');
+this.accountRuns.set(accountKey, current + 1);
+try { return await run(); } finally { /* 计数减一，归零时删除 */ }</pre>
+    <p><code>MAX_CONCURRENT_WRITES = 6</code>（进程级 <code>writing</code> / <code>pending</code> 上限）；<code>MAX_ACCOUNT_RUNS = 3</code>（同一账号可并行多个会话，但最多 3 个，<code>trip-conversation.service.ts:51-53</code>）。<strong>同一会话串行，不同会话并行。</strong></p>
+
+    <div class="callout warn"><strong>关键边界：</strong>软锁可以「失效也不出错」——两个 Node 实例都看到 <code>writing.has(lockKey) === false</code> 时，两边都会放行。真正的互斥在下一层的 <code>pg_advisory_xact_lock</code> 那里，软锁只是帮你在打 DB 之前就拒绝掉大多数重复请求。</div>
   </section>
 
   <!-- ================= 第 2 层 advisory lock ================= -->
   <section class="section" id="advisory">
-    <div class="section-head"><span class="kicker">第 2 层 · PostgreSQL</span><h2>三、advisory lock：跨实例的正确性边界</h2><p><code>pg_advisory_xact_lock</code> 是 PostgreSQL 的<strong>咨询锁</strong>——它锁一个数字，不锁任何表、行、库对象。这是整套机制里唯一保证「同一 thread 跨实例同一时刻只有一个付费执行」的那道闸。</p></div>
+    <div class="section-head"><span class="kicker">第 2 层 · PostgreSQL</span><h2>三、advisory lock：跨实例的正确性边界</h2><p><code>pg_advisory_xact_lock</code> 是 PostgreSQL 的<strong>咨询锁</strong>——它锁一个数字，不锁任何表、行、库对象。这是整套机制里唯一保证「同一会话锁 key 跨实例同一时刻只有一个付费执行」的那道闸。</p></div>
 
     <div class="bl"><b>结论：</b>咨询锁是共享内存里的一个「key → 持有者」映射，<strong>由所有参与者约定用同一个 key 编码</strong>来协调；事务级（<code>_xact_</code>）的版本随 ROLLBACK/连接断开自动释放，所以崩溃自愈、无孤儿锁。</div>
 
@@ -212,17 +250,18 @@ private async write&lt;T&gt;(thread: string, run: () =&gt; Promise&lt;T&gt;, wai
       <tr><td rowspan="2">阻塞性</td><td><code>pg_advisory_xact_lock</code></td><td>抢不到就阻塞，受 <code>lock_timeout</code> 约束</td></tr>
       <tr><td><code>pg_try_advisory_xact_lock</code></td><td>抢不到立即返回 <code>false</code>，不阻塞</td></tr>
     </table></div>
-    <p>本项目选的是<strong>事务级 + 双模式混用</strong>：消息路径 <code>wait=true</code> 用阻塞版，重置路径 <code>wait=false</code> 用 try 版（<code>trip-conversation.service.ts:142-144</code>）。</p>
+    <p>本项目选的是<strong>事务级 + 双模式混用</strong>：消息路径、<code>page()</code>、<code>purgeRegression</code>（锁 <code>${accountKey}:reset</code>）用阻塞版（<code>wait=true</code>，最多等 65s）；<code>resume</code> / 会话修改 / 行程草稿等 <code>withSession</code> 路径用 try 版（<code>wait=false</code>，拿不到立即 409）（<code>trip-conversation.service.ts:218-221</code>）。</p>
 
-    <h3>key 怎么来：hashtextextended</h3>
-    <pre class="sql">SELECT pg_advisory_xact_lock(hashtextextended($1, 0));   -- $1 = thread</pre>
-    <p><code>thread</code> 本身是 <code>sha256('suixinfei-trip-conversation-v1:' + accountId)</code> 的 64 字符 hex 串（<code>trip-conversation.service.ts:130-132</code>），但咨询锁的 bigint 形式要一个 64 位整数，所以再喂一次 <code>hashtextextended</code>（Postgres 内置 64 位扩展 FNV-1a hash）：</p>
-    <div class="kv"><span>确定性</span><code>同一 thread 在任何会话/实例 hash 出同一个 key</code>，所以跨实例能锁到同一把锁。</div>
-    <div class="kv"><span>碰撞无关紧要</span><code>64 位碰撞可忽略；即使撞了，后果只是两个不同 thread 偶发互相阻塞（假争用），不会破坏正确性。</code></div>
+    <h3>key 怎么来：会话级 sessionThread → hashtextextended</h3>
+    <pre class="sql">SELECT pg_advisory_xact_lock(hashtextextended($1, 0));   -- $1 = 会话级 lock key</pre>
+    <p>锁 key 不再是账号级 <code>thread_id</code>：显式 / active 会话用 <code>sessionThread = sha256('suixinfei-trip-conversation-session-v1:' + accountKey + ':' + sessionId)</code>；新会话用字符串 <code>${accountKey}:new-session</code>（<code>trip-conversation.service.ts:191-199</code>）。<code>accountKey</code> 本身是 <code>sha256('suixinfei-trip-conversation-v1:' + accountId)</code>。咨询锁的 bigint 形式要一个 64 位整数，所以把锁 key 字符串再喂一次 <code>hashtextextended</code>（Postgres 内置 64 位扩展 FNV-1a hash）：</p>
+    <div class="kv"><span>确定性</span><code>同一会话 lock key 在任何会话/实例 hash 出同一个 key</code>，所以跨实例能锁到同一把锁；不同会话 / 不同账号是不同的 key，互不阻塞。</div>
+    <div class="kv"><span>碰撞无关紧要</span><code>64 位碰撞可忽略；即使撞了，后果只是两个不同会话偶发互相阻塞（假争用），不会破坏正确性。</code></div>
 
     <h3>代码逐行：一个「空」事务独占一个连接</h3>
-    <pre class="ts">// trip-conversation.service.ts:135-151
+    <pre class="ts">// trip-conversation.service.ts:211-227
 const client = await this.pool.connect();                    // ① 独占一个连接
+let releaseError: Error | undefined;
 try {
   await client.query('BEGIN');                               // ② 显式事务
   if (wait) await client.query(
@@ -234,13 +273,13 @@ try {
   if (!wait &amp;&amp; !result.rows[0].locked) throw new ConflictException('这个会话正在处理上一条消息，请稍后重试');
   return await run();                                        // ④ 业务在持锁状态下执行
 } finally {
-  try { await client.query('ROLLBACK'); } catch {}           // ⑤ 回滚 → 锁释放
-  client.release();
+  try { await client.query('ROLLBACK'); } catch { releaseError = new Error('Conversation lock connection lost'); } // ⑤ 回滚 → 锁释放
+  client.release(releaseError);                              // 回滚失败的连接直接丢弃
 }</pre>
 
     <ol class="flow">
       <li><b>必须独占连接 + 显式 BEGIN</b>——事务级咨询锁绑定在一个事务上，而一个事务只能在一个连接上。复用共享连接会让锁和别人的事务混在一起。</li>
-      <li><b>set_config 覆盖默认 5s</b>——连接池默认 <code>statement_timeout=5000</code>（<code>trip-conversation.service.ts:102</code>），不覆盖的话阻塞版抢锁会被 5s 当场杀掉。这里把 <code>statement_timeout</code> 和 <code>lock_timeout</code> 都提到 <code>waitMs</code>（65s，来自 <code>write(..., 65_000)</code>）。</li>
+      <li><b>set_config 覆盖默认 5s</b>——连接池默认 <code>statement_timeout=5000</code>（<code>trip-conversation.service.ts:159</code>），不覆盖的话阻塞版抢锁会被 5s 当场杀掉。这里把 <code>statement_timeout</code> 和 <code>lock_timeout</code> 都提到 <code>waitMs</code>（65s，来自 <code>write(..., 65_000)</code>）。</li>
       <li><b>锁事务与业务事务是两条连接</b>——<code>client</code> 这个连接<strong>只拿锁、不做任何数据操作</strong>；真正的 <code>graph.invoke</code>/<code>archive.save</code>/<code>journal.append</code> 跑在别的池连接上。这是最反直觉也最关键的一点。</li>
       <li><b>ROLLBACK 释放</b>——即使 <code>run()</code> 抛异常，finally 里的 ROLLBACK 也释放锁；进程整个挂了，连接断开 → 事务回滚 → 锁释放。这就是「无泄漏、崩溃自愈」的来源。</li>
     </ol>
@@ -254,7 +293,7 @@ try {
         </defs>
 
         <rect class="box" x="390" y="16" width="220" height="46" rx="23"/>
-        <text x="500" y="44" text-anchor="middle" font-weight="600">请求到达 · thread X</text>
+        <text x="500" y="44" text-anchor="middle" font-weight="600">请求到达 · 会话 lock key</text>
         <path class="edge" d="M500 62 V94" marker-end="url(#c-arrow)"/>
 
         <rect class="box" x="320" y="94" width="360" height="58" rx="8"/>
@@ -263,7 +302,7 @@ try {
         <path class="edge" d="M500 152 V184" marker-end="url(#c-arrow)"/>
 
         <rect class="box" x="340" y="184" width="320" height="58" rx="8"/>
-        <text x="362" y="210" font-weight="600">key = hashtextextended(thread)</text>
+        <text x="362" y="210" font-weight="600">key = hashtextextended(lockKey)</text>
         <text class="minor" x="362" y="230">64 位整数 · 跨实例一致</text>
         <path class="edge" d="M500 242 V244" marker-end="url(#c-arrow)"/>
 
@@ -329,8 +368,8 @@ try {
     </div>
     <figcaption>咨询锁生效的时序：取锁分阻塞 / try 两条路，未取到分别转 409 / 503；取到则持锁执行付费 turn（业务在其它连接），最后靠 ROLLBACK 或崩溃回滚自动释放。蓝 = PG 咨询锁，琥珀 = 拒绝 / 崩溃旁路，绿 = 持锁期间的付费执行。</figcaption></figure>
 
-    <h3>具体例子：两个实例撞上同一个 thread</h3>
-    <p>账号 <code>liz</code> 的 thread 是 <code>sha256('suixinfei-trip-conversation-v1:liz')</code> 的 64 位 hex；假设 <code>hashtextextended</code> 把它映射成 <code>4821093485739201845</code>。前端 SSE 重连 + 手动重发，跨到了两个 Render 实例 A、B——两边对同一个 key 抢同一把锁：</p>
+    <h3>具体例子：两个实例撞上同一个会话</h3>
+    <p>账号 <code>liz</code> 先派生 <code>accountKey = sha256('suixinfei-trip-conversation-v1:liz')</code>；会话 <code>9f2c4a1e-5b7d-4c3a-8e21-6d0c9b7a4e11</code> 的 <code>sessionThread = sha256('suixinfei-trip-conversation-session-v1:' + accountKey + ':' + sessionId)</code>；假设 <code>hashtextextended</code> 把它映射成 <code>4821093485739201845</code>。前端 SSE 重连 + 手动重发，跨到了两个 Render 实例 A、B——两边对同一个会话 lock key 抢同一把锁：</p>
 
     <div class="table-scroll"><table>
       <tr><th>时刻</th><th>实例 A</th><th>实例 B</th></tr>
@@ -341,7 +380,7 @@ try {
       <tr><td>t=8.6s</td><td>归还连接</td><td><code>archive.find</code> 命中 saved → 返回旧回复，<b>不再触发模型、不再付费</b></td></tr>
     </table></div>
 
-    <p>这就是 advisory lock「串行」+ 第 4 层去重「防重付」的合力：<strong>锁让 B 等 A 跑完；等 B 拿到锁时，A 已经把这轮存好了，B 的去重检查命中，直接返回旧回复</strong>——同一 turn 只付一次费。</p>
+    <p>这就是 advisory lock「串行」+ 第 4 层去重「防重付」的合力：<strong>锁让 B 等 A 跑完；等 B 拿到锁时，A 已经把这轮存好了，B 的去重检查命中，直接返回旧回复</strong>——同一 turn 只付一次费。若 B 发的是同一账号的<em>另一个会话</em>，它的 lock key 不同，不必等 A，两轮可以并行（受单账号 ≤3、单进程 ≤6 限制）。</p>
 
     <div class="columns">
       <div class="card"><h3>崩溃自愈</h3><p>若 A 在 t=5s 崩溃：连接断开 → 事务回滚 → key <b>立即释放</b>，B 不用等到 65s、t≈5s 就抢到锁。但 B 不会因此重跑付费——A 已在 journal 认领了 owner（第 3 层），B 要么在 <code>journal.begin</code> 命中 null、要么在 <code>journal.read</code> 命中 prior，都被拒绝。<b>锁自愈了，付费没重跑。</b></p></div>
@@ -354,7 +393,7 @@ try {
         <rect class="blue-box" x="20" y="20" width="330" height="120" rx="8"/>
         <text x="42" y="46" font-weight="600">持锁连接（空事务）</text>
         <text class="minor" x="42" y="70">BEGIN</text>
-        <text class="minor" x="42" y="90">pg_advisory_xact_lock(hash(thread))</text>
+        <text class="minor" x="42" y="90">pg_advisory_xact_lock(hash(lockKey))</text>
         <text class="minor" x="42" y="114">—— 事务里没有任何 DML，只持有一个数字</text>
         <text class="small" x="42" y="132">ROLLBACK → 锁自动释放</text>
 
@@ -398,7 +437,7 @@ CREATE TABLE trip_chat.stream_requests (
     <pre class="sql">-- trip-stream-journal.ts:43-45
 INSERT INTO trip_chat.stream_requests (account, session, request, owner, expires)
 VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING owner;</pre>
-    <p>第一个进程 insert 成功、拿到自己生成的 <code>owner</code> UUID；第二个进程 <code>rowCount=0</code>、返回 <code>null</code> → 上层抛 <code>ConflictException('回复已接受，请恢复已有回复')</code>（<code>trip-conversation.service.ts:369-370</code>）。认领被主键唯一约束一次性、原子地决定。</p>
+    <p>第一个进程 insert 成功、拿到自己生成的 <code>owner</code> UUID；第二个进程 <code>rowCount=0</code>、返回 <code>null</code> → 上层抛 <code>ConflictException('回复已接受，请恢复已有回复')</code>（<code>trip-conversation.service.ts:513-514</code>）。认领被主键唯一约束一次性、原子地决定。主键里的 <code>account</code> 存的是 <code>accountKey</code>（账号派生键），<code>session</code> 存业务 <code>sessionId</code>，<code>request</code> 是消息 ID。</p>
 
     <h3>append()：行锁 + owner 校验，按序追加</h3>
     <pre class="sql">-- trip-stream-journal.ts:60-76（关键片段）
@@ -425,22 +464,35 @@ COMMIT;</pre>
 
     <div class="bl"><b>结论：</b>两道读查询——<code>archive.find</code>（消息 ID 级）和 <code>journal.read</code>（请求级）——在 <code>reserve()</code> 预留预算之前执行，命中即返回旧回复或拒绝重发，<strong>不触发模型调用</strong>。</div>
 
-    <pre class="ts">// trip-conversation.service.ts:329-359（关键片段）
-const saved = snapshot.traceSession
-  ? await context.archive.find(thread, snapshot.traceSession, input.id) : undefined;
-if (saved) {
-  if (saved.message.text !== input.text) throw new ConflictException('消息标识已使用');
-  // ... 直接返回 saved.reply，不碰模型
-  return { turn: saved, sessionId: snapshot.traceSession! };
+    <pre class="ts">// trip-conversation.service.ts:461-500（关键片段）
+if (resolvedSession) {
+  sessionId = resolvedSession;
+  snapshot = await this.load(context, this.sessionThread(accountKey, sessionId), accountKey, sessionId);
+  const saved = snapshot.traceSession ? await context.archive.find(accountKey, sessionId, input.id) : undefined;
+  if (saved) {
+    if (saved.message.text !== input.text) throw new ConflictException('消息标识已使用');
+    await this.replaySaved(context, accountKey, sessionId, saved, input.id, emit, envelope);
+    return { turn: saved, sessionId };
+  }
+  if ((await context.archive.header(accountKey, sessionId))?.archived) throw new ConflictException('请先恢复已归档的会话');
+} else {
+  // 新会话：若 active 会话已存有该消息 id 的 turn（首条消息重试），直接回放，不再新建会话
+  const active = await context.archive.current(accountKey);
+  const saved = active ? await context.archive.find(accountKey, active, input.id) : undefined;
+  if (saved) { /* 校验文本 → replaySaved → 返回旧 turn */ }
+  sessionId = randomUUID();
+  await context.archive.setActive(accountKey, sessionId);   // 先落 active 指针，重试/崩溃能找回本会话
 }
 // 一个已付费但没走完的流，不能因「换传输方式」变成第二次模型尝试
-const prior = await context.journal.read(thread, input.id, sessionId, 0);
+const prior = await context.journal.read(accountKey, input.id, sessionId, 0);
 if (prior) throw new ConflictException('回复处理未完成，请查看会话历史；不要重复发送问题');</pre>
 
     <div class="columns">
       <div class="card"><h3>archive.find：消息去重</h3><p>同一 <code>messageId</code> 已保存过回复 → 直接返回旧回复。<b>这是「额度消耗之前」的最后一道闸</b>，和 advisory lock 一起构成「一次 turn 只付一次费」。</p></div>
       <div class="card"><h3>journal.read：防传输切换重跑</h3><p>已付费、已产生 journal 事件但未走到 <code>result</code> 的请求 → 拒绝重发。防止「SSE 断了改走 JSON」或重连时把半截 turn 再跑一遍。</p></div>
     </div>
+
+    <p>新会话的首条消息还多一层保护：<code>sessionId</code> 生成后立即 <code>archive.setActive(accountKey, sessionId)</code>（<code>:489</code>），并在 <code>journal.begin</code> 之前把会话状态 materialize 到 checkpoint（<code>:512</code>）。因此：已提交的首条消息重试（<code>sessionId: null</code>）能沿 active 指针命中 saved 并回放，不再新建会话；半轮中断时，显式带 <code>sessionId</code> 或省略 <code>sessionId</code>（跟随 active）的请求会锁定同一个 <code>sessionThread</code>，由 LangGraph 从最后完成的节点续跑（<code>resuming</code>，<code>:537-548</code>），而不是重跑已完成的付费步骤。</p>
   </section>
 
   <!-- ================= 第 5 层 传输隔离 ================= -->
@@ -485,7 +537,7 @@ export class TripSseWriter {
     <div class="kv"><span>隔离</span><code>close/error/60s 兜底/maxBytes 超限 → detach</code>，断开只影响本连接，不取消服务器上的付费任务。</div>
     <div class="kv"><span>事件流串行</span><code>journal 写入顺序由 performMessage 里的 promise 链保证</code>（见下），writer 只负责把这串有序事件推到网络。</div>
 
-    <div class="callout warn"><strong>注意：</strong>事件写入 journal 的「串行」其实发生在 <code>performMessage</code> 的 observe 里——<code>queue = queue.then(() =&gt; journal.append(...))</code> 的 promise 链（<code>trip-conversation.service.ts:381-386</code>），并带 <code>pendingWrites ≥ 64 || pendingBytes &gt; 256KB</code> 的背压上限。writer 这层只负责传输，不负责持久化顺序。</div>
+    <div class="callout warn"><strong>注意：</strong>事件写入 journal 的「串行」其实发生在 <code>performMessage</code> 的 observe 里——<code>queue = queue.then(() =&gt; journal.append(...))</code> 的 promise 链（<code>trip-conversation.service.ts:519-530</code>），并带 <code>pendingWrites ≥ 64 || pendingBytes &gt; 256KB</code> 的背压上限。writer 这层只负责传输，不负责持久化顺序。</div>
   </section>
 
   <!-- ================= journal 物理存储 ================= -->
@@ -500,7 +552,7 @@ export class TripSseWriter {
   events JSONB NOT NULL DEFAULT '[]'::jsonb, bytes INTEGER NOT NULL DEFAULT 0,
   terminal BOOLEAN NOT NULL DEFAULT FALSE, expires BIGINT NOT NULL,
   PRIMARY KEY (account, session, request));   -- request = 消息 ID</pre>
-    <p class="lead">主键要带 <code>account + session</code>，不能只用消息 ID——消息 ID 只在「一个会话内」唯一、跨会话可能重复（<code>trip-conversation.service.ts:398</code> 注释）。</p>
+    <p class="lead">主键要带 <code>account + session</code>，不能只用消息 ID——消息 ID 只在「一个会话内」唯一、跨会话可能重复（<code>trip-conversation.service.ts:569</code> 注释）。</p>
 
     <div class="table-scroll"><table>
       <tr><th>事件</th><th>内容</th><th>产生时机</th></tr>
@@ -534,23 +586,23 @@ WHERE account=$1 AND session=$2 AND request=$3;</pre>
       <tr><td>认领语义</td><td><b>一行 = 一个 owner 认领</b>，天然原子</td><td>主表 + 子表跨表维持 owner</td></tr>
     </table></div>
     <p>选单行是因为 journal 是<strong>有界且临时</strong>的：7 天过期、上限 2000 事件 / 2MB，一次 turn 实际就几十到几百个事件、几十 KB，O(N²) 的数组重写完全可接受；而「一行 = 一次认领」让 claim-once 简单到一行 <code>INSERT … ON CONFLICT</code> 就原子裁决。</p>
-    <p>O(N²) 放大靠三道闸兜住：内存背压（<code>pendingWrites ≥ 64 || pendingBytes &gt; 256KB</code>，<code>trip-conversation.service.ts:379</code>）、journal 上限（2000 事件 / 2MB，<code>trip-stream-journal.ts:57-58,71</code>）、模型侧 delta 上限（<code>20KB / 4096 片</code>，<code>trip-agent.service.ts:481</code>）。逼近上限就抛 <code>STREAM_UNAVAILABLE</code>，不让字段无限膨胀。</p>
+    <p>O(N²) 放大靠三道闸兜住：内存背压（<code>pendingWrites ≥ 64 || pendingBytes &gt; 256KB</code>，<code>trip-conversation.service.ts:523</code>）、journal 上限（2000 事件 / 2MB，<code>trip-stream-journal.ts:57-58,71</code>）、模型侧 delta 上限（<code>20KB / 4096 片</code>，<code>trip-agent.service.ts:335</code>）。逼近上限就抛 <code>STREAM_UNAVAILABLE</code>，不让字段无限膨胀。</p>
 
-    <div class="callout warn"><strong>哪些事件「实时」落库、哪些不是：</strong><code>progress</code> / <code>tool</code> 状态一变就 append（边处理边写）；<code>text-delta</code> 不是逐 token 实时——模型的原始 token 流先缓存在内存 <code>roundDeltas</code>，等最终轮跑完、文本校验通过后才重放成一串 <code>text-delta</code>（<code>trip-agent.service.ts:208-227</code>），且只暴露最终轮的文本、不暴露规划文本或工具参数。</div>
+    <div class="callout warn"><strong>哪些事件「实时」落库、哪些不是：</strong><code>progress</code> / <code>tool</code> 状态一变就 append（边处理边写）；<code>text-delta</code> 不是逐 token 实时——模型的原始 token 流先缓存在内存 <code>roundDeltas</code>，等最终轮跑完、文本校验通过后才重放成一串 <code>text-delta</code>（<code>trip-agent.service.ts:591-608</code>），且只暴露最终轮的文本、不暴露规划文本或工具参数。</div>
   </section>
 
   <!-- ================= 跨实例协同 ================= -->
   <section class="section" id="cross">
     <div class="section-head"><span class="kicker">跨实例</span><h2>八、另一台机器如何拿到会话信息</h2><p>会话 A 正在 a1 机器处理，另一台设备连到 b1 机器——b1 怎么返回 A 的信息？</p></div>
 
-    <div class="bl"><b>结论：</b>b1 不会「问」a1，两台机器之间<strong>没有点对点通信</strong>。它们共享同一个 PostgreSQL：advisory lock 的 key 在 PG 共享内存里，journal / archive / checkpoint 在 PG 表里。所以「a1 正在处理」对 b1 可见，媒介是数据库，不是网络。</div>
+    <div class="bl"><b>结论：</b>b1 不会「问」a1，两台机器之间<strong>没有点对点通信</strong>。它们共享同一个 PostgreSQL：advisory lock 的 key 在 PG 共享内存里，journal / archive / checkpoint 在 PG 表里。所以「a1 正在处理会话 A」对 b1 可见，媒介是数据库，不是网络。b1 若要处理<em>同一个会话</em>的请求，会锁同一个 <code>sessionThread</code> key 从而排在 a1 后面；若是<em>另一个会话</em>，锁 key 不同，可以立刻并行。</div>
 
     <h3>两条路径：重发 vs 回放</h3>
     <div class="table-scroll"><table>
       <tr><th></th><th>重发同一条消息</th><th>重连回放</th></tr>
       <tr><td>入口</td><td><code>POST conversation/stream</code></td><td><code>GET requests/:id/stream</code></td></tr>
-      <tr><td>b1 的动作</td><td>advisory lock <b>阻塞等</b> a1 → 抢锁 → 去重命中 → 返回持久化回复</td><td>直接 SELECT 共享 journal，<b>每秒轮询</b>直到 terminal</td></tr>
-      <tr><td>加不加锁</td><td>加（串行）</td><td>不加（纯读）</td></tr>
+      <tr><td>b1 的动作</td><td>锁同一会话的 <code>sessionThread</code> <b>阻塞等</b> a1 → 抢锁 → 去重命中 → 返回持久化回复</td><td>直接 SELECT 共享 journal（<code>account=accountKey</code>），<b>每秒轮询</b>直到 terminal</td></tr>
+      <tr><td>加不加锁</td><td>加（同一会话串行）</td><td>不加（纯读）</td></tr>
       <tr><td>调不调模型</td><td>不调（去重命中）</td><td>不调</td></tr>
       <tr><td>返回的信息</td><td>a1 已 archive.save 的最终回复</td><td>a1 正在 append 的实时事件流</td></tr>
     </table></div>
@@ -563,41 +615,88 @@ WHERE account=$1 AND session=$2 AND request=$3;</pre>
       <tr><td>延迟</td><td>≈0（写库后立即推）</td><td>≤1s（轮询间隔）</td></tr>
       <tr><td>读到哪里停</td><td>—</td><td>读到 terminal（result/error）为止</td></tr>
     </table></div>
-    <p>关键点：<strong>a1 也是先写共享 journal、再推本地连接</strong>（<code>journal.append → envelope → writer.emit</code>，<code>trip-conversation.service.ts:381-385</code>），a1 内存里的只是本地传输缓冲，不是另一套数据。所以 b1 也能看到片段——a1 的 tool 事件 <code>running</code> 一落库，b1 下一轮轮询就拿到。</p>
+    <p>关键点：<strong>a1 也是先写共享 journal、再推本地连接</strong>（<code>journal.append → envelope → writer.emit</code>，<code>trip-conversation.service.ts:525-529</code>），a1 内存里的只是本地传输缓冲，不是另一套数据。所以 b1 也能看到片段——a1 的 tool 事件 <code>running</code> 一落库，b1 下一轮轮询就拿到。</p>
 
     <div class="callout warn"><strong>「片段 vs 全部」的分界不在机器，在事件类型：</strong><code>tool</code> / <code>progress</code> 实时写，a1 即时推、b1 秒级拉到片段；<code>text-delta</code> 整轮结束才写，这一延迟对 a1 和 b1 完全一样——a1 自己的客户端也不是逐字看到文本的。差异是「推 vs 拉」（≤1s），不是「片段 vs 全部」。</div>
 
     <h3>三个容易混的存储</h3>
     <div class="table-scroll"><table>
       <tr><th>存储</th><th>表</th><th>单元</th><th>用途</th></tr>
-      <tr><td><b>journal</b></td><td><code>stream_requests</code></td><td>一条消息</td><td>SSE 回放日志，7 天临时</td></tr>
-      <tr><td><b>archive</b></td><td>TripConversationHistory</td><td>一个会话</td><td>长期对话历史（message/reply 对）</td></tr>
-      <tr><td><b>checkpoint</b></td><td>PostgresSaver 的 trip_chat.checkpoints</td><td>一个 thread</td><td>LangGraph 运行状态（turns/summary）</td></tr>
+      <tr><td><b>journal</b></td><td><code>stream_requests</code></td><td>一条消息（主键 accountKey + sessionId + messageId）</td><td>SSE 回放日志，7 天临时</td></tr>
+      <tr><td><b>archive</b></td><td>TripConversationHistory（<code>conversation_*</code>）</td><td>一个会话（按 accountKey 归档）</td><td>长期对话历史（message/reply 对）</td></tr>
+      <tr><td><b>checkpoint</b></td><td>PostgresSaver 的 trip_chat.checkpoints</td><td>一个会话线程（<code>sessionThread</code>）</td><td>LangGraph 运行状态（多节点逐步 checkpoint：exec / turns / summary）</td></tr>
     </table></div>
-    <p>「对话的实际内容」落在 archive + checkpoint；journal 只是那次处理「过程的样子」，供断线续看，用完过期。</p>
+    <p>「对话的实际内容」落在 archive + checkpoint（checkpoint 按会话线程隔离，同一账号不同会话互不覆盖）；journal 只是那次处理「过程的样子」，供断线续看，用完过期。</p>
+  </section>
+
+  <!-- ================= 会话线程与检查点 ================= -->
+  <section class="section" id="sessions">
+    <div class="section-head"><span class="kicker">会话级改造 · 2026-12-24</span><h2>九、会话线程：每会话一个 checkpoint 与锁</h2><p>这次更新把「账号级单 thread」改成「账号键 + 会话线程」：<code>accountKey</code> 管历史/偏好/journal/active 指针，<code>sessionThread</code> 管 LangGraph checkpoint 与互斥锁。同一账号的多个会话因此能各跑各的，且其中一个会话崩溃/重试不会踩到另一个。</p></div>
+
+    <div class="table-scroll"><table>
+      <tr><th>概念</th><th>值 / 公式</th><th>用在哪</th></tr>
+      <tr><td><code>accountKey</code></td><td><code>sha256('suixinfei-trip-conversation-v1:' + accountId)</code></td><td>archive（<code>conversation_*</code>）、个人偏好 store、journal <code>account</code>、<code>conversation_active</code>、LLM 预算归属、Langfuse 归属</td></tr>
+      <tr><td><code>sessionThread</code></td><td><code>sha256('suixinfei-trip-conversation-session-v1:' + accountKey + ':' + sessionId)</code></td><td>LangGraph <code>thread_id</code>（checkpoint）、advisory lock key、<code>pending</code> key、<code>withQuestion</code> 的预算 questionId 输入</td></tr>
+      <tr><td><code>history_thread_id</code></td><td>configurable 里固定为 <code>accountKey</code></td><td>图内 <code>prepare</code> 节点读历史摘要与个人偏好时按账号取（<code>trip-conversation.service.ts:95,104</code>）</td></tr>
+    </table></div>
+
+    <h3>多节点图：每步一个 checkpoint</h3>
+    <p>图结构从「<code>START → answer → END</code> 单节点」升级为 <code>prepare → model ⇄ tool → finalize</code> 四节点（<code>trip-conversation.service.ts:86-146</code>），状态里新增 <code>exec: AgentExecState | null</code> 承载在途 turn：</p>
+    <ul>
+      <li><code>prepare</code>：压缩旧 turns 成 summary、读个人偏好、<code>agent.prepareTurn</code> 初始化 <code>exec</code>。</li>
+      <li><code>model</code>：调一次模型；<code>agent.modelStep</code> 产出一个 step 的结果（文本 / 工具调用 / final）。</li>
+      <li><code>tool</code>：执行 pendingTools（可连续多轮），<code>agent.toolStep</code> 把工具结果写回 <code>exec</code>。</li>
+      <li><code>finalize</code>：<code>agent.finalizeTurn</code> 做最终校验、文本 delta 重放；把消息对写进 <code>turns</code>、清空 <code>exec</code> 与 <code>incoming</code>。</li>
+    </ul>
+    <div class="kv"><span>durability: 'sync'</span><code>每个节点结束都同步落 checkpoint</code>（<code>sessionConfig</code>，<code>:206-209</code>），崩溃后已完成的 <code>model</code>/<code>tool</code> 步不重跑。</div>
+    <div class="kv"><span>recursion limit</span><code>GRAPH_RECURSION_LIMIT = 2 + MAX_TOOL_ROUNDS * 11 = 112</code>（<code>:47-48</code>）；超限转 <code>BadGatewayException('行程助手处理步骤超过上限，请简化需求后重试')</code>（<code>:554-556</code>）。</div>
+    <div class="kv"><span>单步截止 45s</span><code>invokeConfig.configurable.deadlineAt = Date.now() + STEP_DEADLINE_MS</code>（<code>:535-536</code>），每步 <code>AbortSignal.timeout</code> 截止时间共享，避免工具循环整体失控。</div>
+
+    <h3>恢复（resume）与 active 指针</h3>
+    <pre class="ts">// trip-conversation.service.ts:537-559（关键片段）
+const savedState = await context.graph.getState(base);
+const pending = savedState.values.incoming;
+const resuming = Boolean(savedState.next?.length &amp;&amp; pending &amp;&amp; pending.id === input.id &amp;&amp; pending.text === input.text);
+// 同一条消息重试且图停在半途 → 从最后完成的节点继续，不重跑已完成步骤
+if (resuming) return context.graph.invoke(null, invokeConfig);
+// 不同消息留下半途状态 → 丢弃在途 exec，干净重跑
+if (savedState.next?.length) await context.graph.updateState(base, { exec: null, incoming: null }, 'finalize');</pre>
+    <div class="table-scroll"><table>
+      <tr><th>操作</th><th>行为</th><th>源码</th></tr>
+      <tr><td>新会话首条消息</td><td>生成 <code>sessionId</code> 后立即 <code>archive.setActive</code>，再 materialize checkpoint 与 <code>journal.begin</code>；重试/崩溃能沿 active 找回同一会话</td><td><code>:476-489,512</code></td></tr>
+      <tr><td>turn 结束</td><td>再次 <code>setActive</code> → <code>archive.save</code> → <code>finishMemory</code>（把 pendingMemory 落到 <code>accountKey</code> 的个人偏好）</td><td><code>:564-566</code></td></tr>
+      <tr><td><code>page()</code></td><td>显式 <code>sessionId</code> 或跟随 active；显式不存在 → 404「会话不存在」；在 <code>sessionThread</code> 锁下 <code>load()</code> 修复 checkpoint</td><td><code>:305-326</code></td></tr>
+      <tr><td><code>resume()</code></td><td>锁 <code>sessionThread</code>，<code>load()</code> 后 <code>setActive</code> 切到该会话（不再 deleteThread/updateState）</td><td><code>:357-367</code></td></tr>
+      <tr><td><code>reset()</code></td><td>普通重置只 <code>archive.detach</code>（active 置空，各会话 checkpoint 保留）；回归清理才逐会话 <code>deleteThread(sessionThread)</code> + purge</td><td><code>:607-631</code></td></tr>
+      <tr><td>旧数据迁移</td><td><code>migrateLegacy</code> 把旧账号线程上的 turns 补进 archive，并 <code>deleteThread(accountKey)</code> 只跑一次</td><td><code>:274-283</code></td></tr>
+    </table></div>
+
+    <div class="kv"><span>预算 questionId</span><code>budget.withQuestion(JSON.stringify([sessionThread, sessionId]), input.id, accountId, run)</code>（<code>:572</code>）——计费归属从成本中心 <code>thread_id</code> 改为会话线程 + sessionId。</div>
+    <div class="kv"><span>保留期清理</span><code>history-retention.ts</code> 的 <code>expireHistory</code> 从 <code>conversation_active.session_id</code> 用同一公式派生出 <code>checkpointThread</code> 再删 checkpoint；无 active 时回退旧账号线程。</div>
+    <div class="kv"><span>前端</span><code>TripAgent.tsx</code> 按会话维护独立的 <code>Chat</code> 实例与 transport（<code>sessionChats</code> Map）；切换会话不再中止后台流，各会话的生成状态互不干扰。</div>
   </section>
 
   <!-- ================= 逻辑锁 vs 硬锁 ================= -->
   <section class="section" id="taxonomy">
-    <div class="section-head"><span class="kicker">分类轴</span><h2>九、逻辑锁 vs 硬锁：看原子性由谁保证</h2><p>「锁的是业务对象还是存储对象」不是关键，关键是<strong>排他性由谁来原子保证</strong>。advisory lock（第 2 层）锁的也是一个 hash 出来的整数，并非表的行——它同样在锁逻辑对象，只是把原子性外包给了 PostgreSQL。</p></div>
+    <div class="section-head"><span class="kicker">分类轴</span><h2>十、逻辑锁 vs 硬锁：看原子性由谁保证</h2><p>「锁的是业务对象还是存储对象」不是关键，关键是<strong>排他性由谁来原子保证</strong>。advisory lock（第 2 层）锁的也是一个 hash 出来的整数，并非表的行——它同样在锁逻辑对象，只是把原子性外包给了 PostgreSQL。</p></div>
 
     <div class="bl"><b>结论：</b>真正「纯逻辑、无原子背书」的只有第 1 层的软锁。第 2、3 层都是「业务语义长得像逻辑锁，但排他性由数据库原子操作保证」的<strong>硬锁</strong>。</div>
 
     <div class="table-scroll"><table>
       <tr><th>锁</th><th>原子性背书</th><th>跨实例</th><th>失效后果</th><th>角色</th></tr>
-      <tr><td>③ <code>writing</code> Set / <code>pending</code> Map</td><td>进程内存（无）</td><td>否</td><td>无（fast-path，④ 兜底）</td><td>软锁</td></tr>
-      <tr><td>④ advisory lock</td><td>PostgreSQL 咨询锁</td><td><b>是</b></td><td>无</td><td>正确性边界（turn 互斥）</td></tr>
+      <tr><td>③ <code>writing</code> Set / <code>pending</code> Map / <code>accountRuns</code></td><td>进程内存（无）</td><td>否</td><td>无（fast-path，④ 兜底）</td><td>软锁（会话级互斥 + 单账号 ≤3 / 单进程 ≤6）</td></tr>
+      <tr><td>④ advisory lock</td><td>PostgreSQL 咨询锁</td><td><b>是</b></td><td>无</td><td>正确性边界（会话级 turn 互斥）</td></tr>
       <tr><td>⑤ owner 认领</td><td>唯一约束 + <code>FOR UPDATE</code> 行锁</td><td><b>是</b></td><td>无</td><td>claim-once 边界（请求幂等）</td></tr>
     </table></div>
 
     <p class="lead">三者分工一句话：<b>① 软锁为了快和省</b>（抢 DB 锁之前先本地拒绝、限进程内并发），<b>④ advisory lock 为了跨实例 turn 互斥</b>（正确性边界），<b>⑤ owner 认领为了崩溃后也不重跑第二次付费</b>（claim-once 边界）。把 ⑤ 也当成「逻辑锁」会低估它——它是唯一在进程崩溃后仍能保证幂等的那道闸。</p>
 
-    <div class="callout"><strong>一句话总结：</strong>SSE 的串行 = 付费 turn 靠「软锁（本地加速）+ advisory lock（跨实例互斥）」只跑一次，事件流靠「owner 认领 + promise 队列」只认领一次、按序落库，传输层靠「TripSseWriter 背压 + detach」被隔离成可丢弃视图——<strong>慢客户端永远无法阻塞、也无法重复计费</strong>。</div>
+    <div class="callout"><strong>一句话总结：</strong>SSE 的串行 = 付费 turn 按<strong>会话级锁 key</strong>靠「软锁（本地加速）+ advisory lock（跨实例互斥）」只跑一次，事件流靠「owner 认领 + promise 队列」只认领一次、按序落库，传输层靠「TripSseWriter 背压 + detach」被隔离成可丢弃视图——<strong>同一会话串行、不同会话并行，慢客户端永远无法阻塞、也无法重复计费</strong>。</div>
   </section>
 
   <div class="footer">
-    <span>行程助手 · SSE 串行的锁机制 · 源码核对 2026-12-23</span>
-    <span>覆盖：trip-conversation.service.ts · trip-stream-journal.ts · trip-stream.ts · ai-trip.controller.ts</span>
+    <span>行程助手 · SSE 串行的锁机制 · 源码核对 2026-12-24</span>
+    <span>覆盖：trip-conversation.service.ts · trip-stream-journal.ts · trip-stream.ts · trip-conversation-history.ts · history-retention.ts · ai-trip.controller.ts</span>
   </div>
 </main>
 
