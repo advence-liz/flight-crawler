@@ -162,6 +162,30 @@ export class CrawlerService implements OnApplicationBootstrap {
         this.logger.log('⚙️ auto-crawl-flights 定时任务已禁用（需设置 CRAWLER_AUTO_CRAWL=true 开启）');
       } catch { /* 任务不存在时忽略 */ }
     }
+
+    this.scheduleBootWarmup();
+  }
+
+  /**
+   * 部署后 query_cache 为空：每日爬取分发的 db 在提交前会刻意清空缓存（见 daily-crawl.yml），
+   * 而每小时一次的缓存刷新要等到下一个 :07，最坏有近一小时的冷窗口——期间首次中转搜索约 7s、
+   * 首次目的地查询也偏慢。这里在启动后延迟预热一次（非阻塞、一次即可），复用每小时刷新逻辑。
+   *
+   * 不在 onApplicationBootstrap 里同步预热，是为了避免占用事件循环拖慢健康检查；
+   * 延迟到端口就绪、health check 通过之后再开跑。CI 爬取上下文缓存随后会被清空，直接跳过。
+   */
+  private scheduleBootWarmup(): void {
+    if (process.env.CRAWLER_CI_SOCKET) return;
+
+    const delayMs = Number(process.env.BOOT_CACHE_WARMUP_DELAY_MS ?? 20000);
+    if (!Number.isFinite(delayMs) || delayMs <= 0) return;
+
+    this.logger.log(`⏳ 启动缓存预热已排程（${delayMs}ms 后开始，一次）`);
+    setTimeout(() => {
+      this.scheduledRefreshDestinationCache().catch((err: Error) =>
+        this.logger.warn(`启动缓存预热失败: ${err.message}`),
+      );
+    }, delayMs);
   }
 
   /**

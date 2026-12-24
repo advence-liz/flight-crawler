@@ -65,6 +65,10 @@ async function bootstrap() {
   // 设置全局路由前缀
   app.setGlobalPrefix('api');
 
+  // 收到 SIGTERM/SIGINT（Render 部署重启会发 SIGTERM）时优雅关停：
+  // 停止接收新连接，把在途请求 drain 完再退出，避免部署窗口内请求被直接掐断变成"查询失败"。
+  app.enableShutdownHooks();
+
   const port = process.env.PORT || 3000;
   const ciSocket = crawlerCiSocket();
   if (process.env.CRAWLER_CI_SOCKET && !ciSocket) throw Error('Invalid crawler CI socket configuration');
