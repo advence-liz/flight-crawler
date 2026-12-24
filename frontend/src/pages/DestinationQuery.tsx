@@ -32,10 +32,12 @@ import {
   ShareAltOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
+import axios from 'axios';
 import dayjs from 'dayjs';
 import {
   queryDestinations,
   DestinationResult,
+  DestinationsResponse,
   getAvailableCities,
   getDataFreshness,
   queryRoundTripFlights,
@@ -60,6 +62,35 @@ const { RangePicker } = DatePicker;
 /** 结果快照有效期：航班数据每天更新一次，12 小时内复用没问题（命中后仍会后台刷新） */
 const SNAPSHOT_TTL_MS = 12 * 60 * 60 * 1000;
 const { useBreakpoint } = Grid;
+
+// 部署重启窗口内，请求可能落到正在被替换的旧实例（连接被重置）或尚未就绪的新实例。
+// 只对"网络层失败"（连接重置/超时，没有收到 HTTP 响应）做一次短暂退避重试；
+// 收到 HTTP 错误响应（如 503）说明服务在线但接口报错，重试无益，直接走既有的 includeReturn 降级。
+function isTransientNetworkError(error: unknown): boolean {
+  return axios.isAxiosError(error) && !error.response;
+}
+
+async function queryDestinationsWithRetry(
+  params: Parameters<typeof queryDestinations>[0],
+  signal?: AbortSignal,
+  attempts = 2,
+): Promise<DestinationsResponse> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await queryDestinations(params, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (!isTransientNetworkError(error)) throw error;
+      lastError = error;
+      if (attempt < attempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+        if (signal?.aborted) throw error;
+      }
+    }
+  }
+  throw lastError;
+}
 
 // ─── 类型定义 ────────────────────────────────────────────────
 
@@ -369,7 +400,7 @@ function DestinationQuery() {
     // The complete lookup is one small response (and has a server cache). Use the
     // one-way endpoint only as a fallback, not as a prerequisite on every search.
     try {
-      const result = await queryDestinations({ ...queryParams, includeReturn: true }, signal);
+      const result = await queryDestinationsWithRetry({ ...queryParams, includeReturn: true }, signal);
       if (signal.aborted) return;
       setDestinations(result.destinations);
       hasResult = true;
@@ -383,14 +414,14 @@ function DestinationQuery() {
         message.warning('最新数据暂时没取到，先显示上次的结果');
       } else {
         try {
-          const result = await queryDestinations({ ...queryParams, includeReturn: false }, signal);
+          const result = await queryDestinationsWithRetry({ ...queryParams, includeReturn: false }, signal);
           if (signal.aborted) return;
           setDestinations(result.destinations);
           hasResult = true;
           setOriginCookie(values.origin);
           message.warning('返程信息加载失败，仅显示去程数据');
         } catch {
-          if (!signal.aborted) message.error('查询失败，请稍后重试');
+          if (!signal.aborted) message.error('查询失败，请稍后重试（服务可能正在重启）');
           return;
         }
       }
