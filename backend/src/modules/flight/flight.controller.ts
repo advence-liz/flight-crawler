@@ -8,6 +8,7 @@ import {
   Delete,
   Post,
   Param,
+  ParseIntPipe,
   Body,
   NotFoundException,
   BadRequestException,
@@ -93,7 +94,7 @@ export class FlightController {
    */
   @Get(':id')
   @HttpCode(HttpStatus.OK)
-  async getFlightById(@Param('id') id: number) {
+  async getFlightById(@Param('id', ParseIntPipe) id: number) {
     const flight = await this.flightService.findFlightById(id);
     if (!flight) {
       throw new NotFoundException(`航班 ID ${id} 不存在`);
@@ -109,7 +110,7 @@ export class FlightController {
   @UseGuards(AdminGuard)
   @HttpCode(HttpStatus.OK)
   async updateFlight(
-    @Param('id') id: number,
+    @Param('id', ParseIntPipe) id: number,
     @Body() updateData: UpdateFlightDto,
   ) {
     try {
@@ -130,7 +131,7 @@ export class FlightController {
   @Delete(':id')
   @UseGuards(AdminGuard)
   @HttpCode(HttpStatus.OK)
-  async deleteFlight(@Param('id') id: number) {
+  async deleteFlight(@Param('id', ParseIntPipe) id: number) {
     try {
       await this.flightService.deleteFlight(id);
       return { success: true, message: '删除成功' };
