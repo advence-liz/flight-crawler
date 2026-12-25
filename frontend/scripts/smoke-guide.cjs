@@ -147,6 +147,24 @@ async function check() {
     });
     assert.equal(overflowProbe.scrollX, 0, 'mobile page must not pan horizontally beyond the viewport');
     assert.equal(overflowProbe.headerTop, 0, 'horizontal clipping must preserve the sticky header');
+    // iOS Safari auto-zooms the visual viewport when a focused form control is
+    // smaller than 16px, leaving the page pannable sideways after the keyboard
+    // closes. Keep every mobile input at >= 16px.
+    await page.goto(`${origin}/#/route-planner`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('form .ant-select-selection-search-input', { visible: true });
+    const controlFontSizes = await page.evaluate(() => [...document.querySelectorAll('form input:not([type="hidden"]), form textarea, form select')]
+      .filter(el => el.getClientRects().length)
+      .map(el => ({ tag: el.tagName, type: el.type, className: el.className, fontSize: parseFloat(getComputedStyle(el).fontSize) })));
+    assert.ok(controlFontSizes.length >= 4, 'mobile route planner must render its form controls');
+    assert.ok(controlFontSizes.every(item => item.fontSize >= 16),
+      `iOS Safari auto-zooms controls under 16px: ${JSON.stringify(controlFontSizes)}`);
+    await page.setViewport({ width: 874, height: 402 });
+    const landscapeFontSizes = await page.evaluate(() => [...document.querySelectorAll('form input:not([type="hidden"]), form textarea, form select')]
+      .filter(el => el.getClientRects().length)
+      .map(el => parseFloat(getComputedStyle(el).fontSize)));
+    assert.ok(landscapeFontSizes.length >= 4 && landscapeFontSizes.every(size => size >= 16),
+      `iOS Safari auto-zooms controls under 16px in landscape: ${JSON.stringify(landscapeFontSizes)}`);
+    await page.setViewport({ width: 390, height: 844 });
     signedIn = true;
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[aria-label="打开导航菜单"]', { visible: true });
