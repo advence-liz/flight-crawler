@@ -1,6 +1,8 @@
 import { Controller, Post, Get, Body, Query, HttpCode, HttpStatus, BadRequestException, UseGuards } from '@nestjs/common';
 import { RouteService } from './route.service';
 import { RoundTripService } from './round-trip.service';
+import { FlightService } from '../flight/flight.service';
+import { FeatureUsageService } from '../usage/feature-usage.service';
 import { PlanRouteDto } from './dto/plan-route.dto';
 import { PlanRoundTripDto } from './dto/plan-round-trip.dto';
 import { ExploreRouteDto } from './dto/explore-route.dto';
@@ -14,7 +16,17 @@ export class RouteController {
   constructor(
     private readonly routeService: RouteService,
     private readonly roundTripService: RoundTripService,
+    private readonly flightService: FlightService,
+    private readonly featureUsage: FeatureUsageService,
   ) {}
+
+  /** 记录某类查询的出发城市（尽力而为，不阻断查询） */
+  private recordOrigin(dimension: 'city_search' | 'route_plan', origin?: string) {
+    if (!origin) return;
+    void this.flightService.resolveCity(origin)
+      .then(city => this.featureUsage.record(dimension, city))
+      .catch(() => {});
+  }
 
   /**
    * 规划单程路线
@@ -26,6 +38,7 @@ export class RouteController {
     if (dto.destination && dto.origin === dto.destination) {
       throw new BadRequestException('出发地和目的地不能相同');
     }
+    this.recordOrigin('route_plan', dto.origin);
     return this.routeService.planRoute(dto);
   }
 
@@ -36,6 +49,7 @@ export class RouteController {
   @Post('round-trip')
   @HttpCode(HttpStatus.OK)
   async planRoundTrip(@Body() dto: PlanRoundTripDto) {
+    this.recordOrigin('route_plan', dto.origin);
     return this.roundTripService.planRoundTrip(dto);
   }
 
@@ -46,6 +60,7 @@ export class RouteController {
   @Post('explore')
   @HttpCode(HttpStatus.OK)
   async explore(@Body() dto: ExploreRouteDto) {
+    this.recordOrigin('route_plan', dto.origin);
     return this.roundTripService.exploreDestinations(dto);
   }
 
@@ -78,6 +93,7 @@ export class RouteController {
     if (!body.origin || !body.departureDate) {
       throw new BadRequestException('origin 和 departureDate 为必填项');
     }
+    this.recordOrigin('city_search', body.origin);
     return this.routeService.discoverTransferDestinations(body);
   }
 

@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import { AdminGuard } from '../../admin.guard';
 import { FlightService } from './flight.service';
+import { FeatureUsageService } from '../usage/feature-usage.service';
 import { QueryFlightsDto } from './dto/query-flights.dto';
 import { QueryFlightsWithPaginationDto } from './dto/query-flights-pagination.dto';
 import { UpdateFlightDto } from './dto/update-flight.dto';
@@ -23,7 +24,10 @@ import { BatchDeleteFlightsDto } from './dto/batch-delete-flights.dto';
 
 @Controller('flights')
 export class FlightController {
-  constructor(private readonly flightService: FlightService) {}
+  constructor(
+    private readonly flightService: FlightService,
+    private readonly featureUsage: FeatureUsageService,
+  ) {}
 
   /**
    * 查询所有可达目的地
@@ -32,7 +36,16 @@ export class FlightController {
   @Get('destinations')
   @HttpCode(HttpStatus.OK)
   async getDestinations(@Query() query: QueryFlightsDto) {
+    this.recordCitySearch(query.origin);
     return this.flightService.queryDestinations(query);
+  }
+
+  /** 记录目的地查询的出发城市（尽力而为，不阻断查询） */
+  private recordCitySearch(origin?: string) {
+    if (!origin) return;
+    void this.flightService.resolveCity(origin)
+      .then(city => this.featureUsage.record('city_search', city))
+      .catch(() => {});
   }
 
   /**

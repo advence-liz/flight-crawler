@@ -7,6 +7,7 @@ import { FlightService } from '../flight/flight.service';
 import { AiTripService } from './ai-trip.service';
 import { FlightMcpQuota, flightMcpDailyLimit, isFlightMcpToken, secondsUntilBeijingMidnight } from './flight-mcp-quota';
 import { FlightSitePriority } from './flight-site-priority';
+import { FeatureUsageService } from '../usage/feature-usage.service';
 import { beijingNow, DAY_MS, MAX_SEARCH_DAYS } from './ai-trip-intent';
 
 const location = z.string().trim().min(1).max(40).describe('Chinese city or airport name, e.g. 北京 or 北京首都');
@@ -111,7 +112,7 @@ export class FlightMcpController {
   private readonly logger = new Logger(FlightMcpController.name);
 
   constructor(private readonly tools: FlightMcpTools, private readonly quota: FlightMcpQuota,
-    private readonly site: FlightSitePriority) {}
+    private readonly site: FlightSitePriority, private readonly featureUsage: FeatureUsageService) {}
 
   @All()
   async handle(@Req() req: Request, @Res() res: Response) {
@@ -165,6 +166,7 @@ export class FlightMcpController {
       } catch {
         return reject(503, 'Flight MCP access or quota is unavailable', 'quota_unavailable');
       }
+      if (isTool) void this.featureUsage.record('mcp', req.body?.params?.name);
       server = this.tools.createServer();
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       await server.connect(transport);

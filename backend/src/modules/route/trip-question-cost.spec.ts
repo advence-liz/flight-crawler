@@ -13,6 +13,7 @@ import { DeepSeekTripModel } from './deepseek-trip-model';
 import { SiteAuthService } from './site-auth.service';
 import { FlightMcpQuota } from './flight-mcp-quota';
 import { TripSettings } from './trip-settings';
+import { FeatureUsageService } from '../usage/feature-usage.service';
 import { AdminGuard } from '../../admin.guard';
 const usage = { prompt_tokens: 1500, prompt_cache_hit_tokens: 500, prompt_cache_miss_tokens: 1000, completion_tokens: 300 };
 
@@ -131,6 +132,7 @@ it('exposes cost statistics only behind the real admin guard and keeps public JS
     { provide: TripAgentService, useValue: { chat: async () => turn.reply, chatForLab: async () => turn.reply } },
     { provide: SiteAuthService, useValue: auth }, { provide: FlightMcpQuota, useValue: { reserveChat: async () => true } },
     { provide: TripConversationService, useValue: conversation }, { provide: TripSettings, useValue: { runtime: async () => ({ chat: true, dailyMessages: 10 }) } },
+    { provide: FeatureUsageService, useValue: { record: jest.fn() } },
   ] }, { logger: false });
   try {
     await app.listen(0, '127.0.0.1');

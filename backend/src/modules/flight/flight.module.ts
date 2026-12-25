@@ -7,9 +7,10 @@ import { FlightService } from './flight.service';
 import { FlightController } from './flight.controller';
 import { AirportService } from './airport.service';
 import { AirportController } from './airport.controller';
+import { FeatureUsageModule } from '../usage/feature-usage.module';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Flight, Airport, QueryCache])],
+  imports: [TypeOrmModule.forFeature([Flight, Airport, QueryCache]), FeatureUsageModule],
   controllers: [FlightController, AirportController],
   providers: [FlightService, AirportService],
   exports: [FlightService, AirportService],

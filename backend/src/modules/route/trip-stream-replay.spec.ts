@@ -21,7 +21,7 @@ it('GET replays durable cursors with read authentication only and isolates accou
   expect(frames.map(frame => frame.id)).toEqual([1, 2, 3]);
   expect(frames[0]).toMatchObject({ requestId: 'replay', event: { type: 'start', sessionId: result.sessionId } });
   const user = jest.fn().mockResolvedValue({ id: account });
-  const controller = new AiTripController({} as never, {} as never, {} as never, { user } as never, {} as never, service, {} as never);
+  const controller = new AiTripController({} as never, {} as never, {} as never, { user } as never, {} as never, service, {} as never, { record: jest.fn() } as never);
   const request = {};
   const replay = responseFixture();
   await controller.replayConversation(request as never, 'replay', { after: '1', sessionId: result.sessionId }, replay as never);
@@ -57,7 +57,7 @@ it('GET disconnect releases readers while paid work completes; terminal errors c
   await began;
   const session = (frames[0].event as { sessionId: string }).sessionId;
   const controller = new AiTripController({} as never, {} as never, {} as never,
-    { user: async () => ({ id: account }) } as never, {} as never, service, {} as never);
+    { user: async () => ({ id: account }) } as never, {} as never, service, {} as never, { record: jest.fn() } as never);
   const response = responseFixture();
   response.write.mockImplementation(() => { response.emit('close'); return true; });
   await controller.replayConversation({} as never, input.id, { after: '0', sessionId: session }, response as never);
@@ -79,7 +79,7 @@ it('bounds GET readers and rejects unauthenticated access before reading', async
   const streamPage = jest.fn();
   const user = jest.fn().mockRejectedValue({ status: 401 });
   const controller = new AiTripController({} as never, {} as never, {} as never, { user } as never, {} as never,
-    { streamPage } as never, {} as never);
+    { streamPage } as never, {} as never, { record: jest.fn() } as never);
   await expect(controller.replayConversation({} as never, 'request', {}, responseFixture() as never)).rejects.toMatchObject({ status: 401 });
   expect(streamPage).not.toHaveBeenCalled();
   user.mockResolvedValue({ id: 'account' });
