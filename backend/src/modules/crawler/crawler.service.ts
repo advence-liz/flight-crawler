@@ -111,6 +111,7 @@ export class CrawlerService implements OnApplicationBootstrap {
   private isCrawlerRunning = false; // 并发锁：防止多个爬虫同时运行
   private runningTaskId: number | null = null; // 当前运行的任务 ID
   private stopRequested = false; // 停止信号：true 时后台任务应尽快退出
+  private destinationCacheRefreshRunning = false; // 缓存刷新去重锁（每小时刷新与启动预热共用）
 
   // ─── 并发常量（修改这里会同步影响执行逻辑和预估时间）─────────────────
   /** 发现机场：共享浏览器，最多同时开几个 page */
@@ -162,6 +163,32 @@ export class CrawlerService implements OnApplicationBootstrap {
         this.logger.log('⚙️ auto-crawl-flights 定时任务已禁用（需设置 CRAWLER_AUTO_CRAWL=true 开启）');
       } catch { /* 任务不存在时忽略 */ }
     }
+
+    this.scheduleBootWarmup();
+  }
+
+  /**
+   * 部署/休眠唤醒后 query_cache 为空（每日爬取分发的 db 在提交前会清空缓存，见 daily-crawl.yml），
+   * 而每小时定时刷新要等到下一个 :07，期间首次中转搜索约 7s、首次目的地查询也偏慢。
+   * 启动后延迟预热一次，复用每小时刷新逻辑。
+   *
+   * 内存安全：刷新已改为串行 + 共享一次全量航班加载 + start:prod 的 --max-old-space-size 上限
+   * （见 scheduledRefreshDestinationCache），峰值 RSS ~400MB，低于 Render 免费实例 512MB。
+   * 默认延迟 60s，避开启动/健康检查窗口；与每小时刷新重叠时由 destinationCacheRefreshRunning 去重。
+   * CI 爬取上下文缓存随后会被清空，直接跳过。
+   */
+  private scheduleBootWarmup(): void {
+    if (process.env.CRAWLER_CI_SOCKET) return;
+
+    const delayMs = Number(process.env.BOOT_CACHE_WARMUP_DELAY_MS ?? 60000);
+    if (!Number.isFinite(delayMs) || delayMs <= 0) return;
+
+    this.logger.log(`⏳ 启动缓存预热已排程（${delayMs}ms 后开始，一次）`);
+    setTimeout(() => {
+      this.scheduledRefreshDestinationCache().catch((err: Error) =>
+        this.logger.warn(`启动缓存预热失败: ${err.message}`),
+      );
+    }, delayMs);
   }
 
   /**
@@ -3030,40 +3057,51 @@ export class CrawlerService implements OnApplicationBootstrap {
   /**
    * 每小时刷新所有城市的目的地查询缓存
    * 刷新内容：destinations 缓存 + transfer 缓存
+   *
+   * 内存约束（Render 免费实例仅 512MB）：全量航班约 2 万条，每个城市的中转计算要在内存里建图、
+   * 收集路线，实测单城堆峰值约 60–130MB。并发 3 时进程 RSS 峰值可达 ~850MB，会被 OOM 静默杀掉
+   * （日志里只有 `Instance ... restarted`，没有 error）。因此这里串行执行、全量航班只加载一次，
+   * 再配合 start:prod 的 `--max-old-space-size` 上限，把峰值压在 ~400MB。
+   * 改这里之前先跑内存检查：`npm --prefix backend run memory:check`。
    */
   @Cron('7 * * * *', {
     name: 'refresh-destination-cache',
     timeZone: 'Asia/Shanghai',
   })
-  async scheduledRefreshDestinationCache() {
-    this.logger.log('⏰ 定时缓存刷新：开始刷新所有城市目的地查询缓存');
-
-    // 获取所有城市
-    const { cityList } = await this.flightService.getAvailableCities();
-    if (cityList.length === 0) {
-      this.logger.warn('⚠️ 无城市数据，跳过缓存刷新');
+  async scheduledRefreshDestinationCache(range?: { startDate: string; endDate: string; cities?: string[] }) {
+    if (this.destinationCacheRefreshRunning) {
+      this.logger.log('⏭️ 定时缓存刷新已在运行中，跳过重复触发');
       return;
     }
+    this.destinationCacheRefreshRunning = true;
+    try {
+      this.logger.log('⏰ 定时缓存刷新：开始刷新所有城市目的地查询缓存');
 
-    // 与前端 getDefaultDateRange() 保持一致：今天 ~ 今天+1个月
-    const today = new Date();
-    const nextMonth = new Date(today);
-    nextMonth.setMonth(nextMonth.getMonth() + 1);
-    const fmt = (d: Date) => d.toISOString().split('T')[0];
-    const startDate = fmt(today);
-    const endDate = fmt(nextMonth);
+      // 获取所有城市
+      const cityList = range?.cities ?? (await this.flightService.getAvailableCities()).cityList;
+      if (cityList.length === 0) {
+        this.logger.warn('⚠️ 无城市数据，跳过缓存刷新');
+        return;
+      }
 
-    this.logger.log(`📋 共 ${cityList.length} 个城市待刷新，日期范围 ${startDate} ~ ${endDate}，并发度 3`);
+      // 与前端 getDefaultDateRange() 保持一致：今天 ~ 今天+1个月
+      const today = new Date();
+      const nextMonth = new Date(today);
+      nextMonth.setMonth(nextMonth.getMonth() + 1);
+      const fmt = (d: Date) => d.toISOString().split('T')[0];
+      const startDate = range?.startDate ?? fmt(today);
+      const endDate = range?.endDate ?? fmt(nextMonth);
 
-    let successCount = 0;
-    let failCount = 0;
+      this.logger.log(`📋 共 ${cityList.length} 个城市待刷新，日期范围 ${startDate} ~ ${endDate}，并发度 1`);
 
-    // 并发度 3：每个城市需做 destinations + transfer 两次重计算，避免压垮数据库
-    const CONCURRENCY = 3;
-    let i = 0;
-    const run = async () => {
-      while (i < cityList.length) {
-        const city = cityList[i++];
+      // 同一日期范围的全量航班只加载一次，所有城市共用，避免 100+ 次重复查库和内存抖动
+      const allFlights = await this.flightService.queryAllFlightsInRange(startDate, endDate);
+
+      let successCount = 0;
+      let failCount = 0;
+
+      // 串行（并发 1）：避免多城同时建图导致 OOM，见方法注释
+      for (const city of cityList) {
         try {
           // 删除旧缓存
           const destCacheList = await this.flightService.listQueryCache({ type: 'destinations' });
@@ -3087,6 +3125,7 @@ export class CrawlerService implements OnApplicationBootstrap {
             departureDate: startDate,
             endDate,
             maxTransfers: 1,
+            preloadedFlights: allFlights,
           });
 
           this.logger.log(`✅ [${successCount + failCount + 1}/${cityList.length}] ${city} 缓存刷新完成`);
@@ -3096,10 +3135,11 @@ export class CrawlerService implements OnApplicationBootstrap {
           failCount++;
         }
       }
-    };
 
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, cityList.length) }, run));
-    this.logger.log(`⏰ 缓存刷新完成：${successCount} 成功 / ${failCount} 失败`);
+      this.logger.log(`⏰ 缓存刷新完成：${successCount} 成功 / ${failCount} 失败`);
+    } finally {
+      this.destinationCacheRefreshRunning = false;
+    }
   }
 
   /**

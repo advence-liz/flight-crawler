@@ -25,6 +25,7 @@ const stepOrder = [
   'project-portability-contracts',
   'regression-contracts',
   'backend-build',
+  'cache-sweep-memory',
   'frontend-build',
   'backend-tests-unit',
   'backend-tests-postgres',
@@ -98,10 +99,12 @@ async function main() {
     const backend = backendResult.status === 'passed';
     // Start the worker-heavy unit suite after builds so it does not delay the browser pool or builds.
     const unit = runEngineTask({ name: 'backend-tests-unit', args: ['npm', '--prefix', 'backend', 'run', 'test:unit'], nodeEnv: 'test' });
+    // The memory guardrail boots the built backend and runs a real sweep, so it waits for backend-build.
+    const memory = runEngineTask({ name: 'cache-sweep-memory', args: ['npm', '--prefix', 'backend', 'run', 'memory:check'], nodeEnv: 'test', ready: backend });
     await runSuitePool(suiteDefinitions.filter(suite => !suite.needsDatabase && suiteReady(suite, frontend, backend)));
     await Promise.all([engine.get('backend-tests-postgres'), engine.get('password-auth-postgres')]);
     await runSuitePool(suiteDefinitions.filter(suite => suite.needsDatabase && dbReady && suiteReady(suite, frontend, backend)));
-    await Promise.all([...engine.values(), unit]);
+    await Promise.all([...engine.values(), unit, memory]);
   } else {
     const stageOne = [
       { name: 'project-portability-contracts', args: ['npm', 'run', 'test:contracts'], nodeEnv: 'test' },
@@ -125,9 +128,10 @@ async function main() {
       { name: 'backend-tests-unit', args: ['npm', '--prefix', 'backend', 'run', 'test:unit'], ready: true },
       { name: 'backend-tests-postgres', args: ['npm', '--prefix', 'backend', 'run', 'test:postgres'], ready: dbReady },
       { name: 'password-auth-postgres', args: [process.execPath, '--test', 'backend/auth/site-password.test.cjs'], ready: dbReady },
+      { name: 'cache-sweep-memory', args: ['npm', '--prefix', 'backend', 'run', 'memory:check'], ready: backend },
     ].map((task, index) => ({ ...task, index }));
     await runPool(stageTwo, {
-      concurrency: 3,
+      concurrency: 4,
       execute: task => runEngineTask(task),
     });
     for (const suite of suiteDefinitions) {

@@ -227,3 +227,119 @@ describe('crawler delays without deprecated browser APIs', () => {
     expect(performance.now() - started).toBeGreaterThanOrEqual(minimum);
   });
 });
+
+describe('boot cache warmup scheduling', () => {
+  const originalCi = process.env.CRAWLER_CI_SOCKET;
+  const originalDelay = process.env.BOOT_CACHE_WARMUP_DELAY_MS;
+  afterEach(() => {
+    jest.useRealTimers();
+    if (originalCi === undefined) delete process.env.CRAWLER_CI_SOCKET;
+    else process.env.CRAWLER_CI_SOCKET = originalCi;
+    if (originalDelay === undefined) delete process.env.BOOT_CACHE_WARMUP_DELAY_MS;
+    else process.env.BOOT_CACHE_WARMUP_DELAY_MS = originalDelay;
+  });
+
+  const schedule = (service: any) => Reflect.apply(CrawlerService.prototype['scheduleBootWarmup'], service, []);
+
+  it('skips the warmup in the CI crawl context', () => {
+    process.env.CRAWLER_CI_SOCKET = 'socket';
+    const service = { logger: { log: jest.fn(), warn: jest.fn() }, scheduledRefreshDestinationCache: jest.fn() };
+    schedule(service);
+    expect(service.logger.log).not.toHaveBeenCalled();
+    expect(service.scheduledRefreshDestinationCache).not.toHaveBeenCalled();
+  });
+
+  it.each(['0', '-1', 'not-a-number'])('skips the warmup for an invalid delay %s', delay => {
+    delete process.env.CRAWLER_CI_SOCKET;
+    process.env.BOOT_CACHE_WARMUP_DELAY_MS = delay;
+    const service = { logger: { log: jest.fn(), warn: jest.fn() }, scheduledRefreshDestinationCache: jest.fn() };
+    schedule(service);
+    expect(service.logger.log).not.toHaveBeenCalled();
+  });
+
+  it('runs exactly one sweep after the configured delay', async () => {
+    delete process.env.CRAWLER_CI_SOCKET;
+    process.env.BOOT_CACHE_WARMUP_DELAY_MS = '60000';
+    jest.useFakeTimers();
+    const sweep = jest.fn().mockResolvedValue(undefined);
+    const service = { logger: { log: jest.fn(), warn: jest.fn() }, scheduledRefreshDestinationCache: sweep };
+    schedule(service);
+    expect(service.logger.log).toHaveBeenCalledWith('⏳ 启动缓存预热已排程（60000ms 后开始，一次）');
+    expect(sweep).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(60000);
+    expect(sweep).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs a warning instead of crashing when the scheduled sweep rejects', async () => {
+    delete process.env.CRAWLER_CI_SOCKET;
+    process.env.BOOT_CACHE_WARMUP_DELAY_MS = '1000';
+    jest.useFakeTimers();
+    const warn = jest.fn();
+    const service = {
+      logger: { log: jest.fn(), warn },
+      scheduledRefreshDestinationCache: jest.fn().mockRejectedValue(new Error('boom')),
+    };
+    schedule(service);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(warn).toHaveBeenCalledWith('启动缓存预热失败: boom');
+  });
+});
+
+describe('destination cache sweep stays serial and shares one flight load', () => {
+  const makeService = () => {
+    const flights = [{ flightNo: 'HU1', origin: '北京首都', destination: '深圳' }];
+    return {
+      destinationCacheRefreshRunning: false,
+      logger: { log: jest.fn(), warn: jest.fn() },
+      flightService: {
+        getAvailableCities: jest.fn().mockResolvedValue({ cityList: ['北京首都', '上海浦东', '广州'], minDate: '2026-01-01', maxDate: '2026-02-01' }),
+        queryAllFlightsInRange: jest.fn().mockResolvedValue(flights),
+        listQueryCache: jest.fn().mockResolvedValue({ list: [] }),
+        deleteCacheByKeys: jest.fn().mockResolvedValue({ deletedCount: 0 }),
+        queryDestinations: jest.fn().mockResolvedValue(undefined),
+      },
+      routeService: {
+        clearTransferCacheByOrigin: jest.fn().mockResolvedValue(undefined),
+        discoverTransferDestinations: jest.fn().mockResolvedValue(undefined),
+      },
+    };
+  };
+  const invoke = (service: any, range?: any) =>
+    Reflect.apply(CrawlerService.prototype['scheduledRefreshDestinationCache'], service, range ? [range] : []);
+
+  it('loads the date-range flights once and shares them across every city', async () => {
+    const service = makeService();
+    await invoke(service, { startDate: '2026-01-01', endDate: '2026-02-01', cities: ['北京首都', '上海浦东', '广州'] });
+    expect(service.flightService.queryAllFlightsInRange).toHaveBeenCalledTimes(1);
+    expect(service.flightService.queryAllFlightsInRange).toHaveBeenCalledWith('2026-01-01', '2026-02-01');
+    expect(service.routeService.discoverTransferDestinations).toHaveBeenCalledTimes(3);
+    const shared = await service.flightService.queryAllFlightsInRange.mock.results[0].value;
+    for (const call of service.routeService.discoverTransferDestinations.mock.calls) {
+      expect(call[0].preloadedFlights).toBe(shared);
+    }
+    expect(service.destinationCacheRefreshRunning).toBe(false);
+  });
+
+  it('skips a duplicate sweep while one is running', async () => {
+    const service = makeService();
+    service.destinationCacheRefreshRunning = true;
+    await invoke(service, { startDate: '2026-01-01', endDate: '2026-02-01', cities: ['北京首都'] });
+    expect(service.flightService.getAvailableCities).not.toHaveBeenCalled();
+    expect(service.flightService.queryAllFlightsInRange).not.toHaveBeenCalled();
+    expect(service.logger.log).toHaveBeenCalledWith('⏭️ 定时缓存刷新已在运行中，跳过重复触发');
+  });
+
+  it('continues through a failing city and clears the guard afterwards', async () => {
+    const service = makeService();
+    service.flightService.queryDestinations
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('db locked'))
+      .mockResolvedValueOnce(undefined);
+    await invoke(service, { startDate: '2026-01-01', endDate: '2026-02-01', cities: ['北京首都', '上海浦东', '广州'] });
+    expect(service.flightService.queryDestinations).toHaveBeenCalledTimes(3);
+    // The failed city aborts before transfer discovery, so only the two healthy cities reach it.
+    expect(service.routeService.discoverTransferDestinations).toHaveBeenCalledTimes(2);
+    expect(service.logger.warn).toHaveBeenCalledWith('⚠️ 上海浦东 缓存刷新失败: db locked');
+    expect(service.destinationCacheRefreshRunning).toBe(false);
+  });
+});
