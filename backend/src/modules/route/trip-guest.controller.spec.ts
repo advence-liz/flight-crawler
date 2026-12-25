@@ -22,7 +22,7 @@ function controllerFixture(options: { chat?: boolean; enabled?: boolean; streami
   const access = { reserveGuestChat: jest.fn().mockResolvedValue(options.reserve ?? 'admitted') };
   const settings = { runtime: jest.fn(async () => switches) };
   const auth = { user: jest.fn() };
-  const controller = new AiTripController({} as never, model as never, {} as never, auth as never, access as never, conversation as never, settings as never);
+  const controller = new AiTripController({} as never, model as never, {} as never, auth as never, access as never, conversation as never, settings as never, { record: jest.fn() } as never);
   return { controller, conversation, access, settings, auth, setChat: (chat: boolean) => { switches = { ...switches, chat }; } };
 }
 

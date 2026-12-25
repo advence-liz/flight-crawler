@@ -11,6 +11,7 @@ import { TripAgentService } from './trip-agent.service';
 import { TripConversationService } from './trip-conversation.service';
 import { TripSettings } from './trip-settings';
 import { TripSseWriter } from './trip-stream';
+import { FeatureUsageService } from '../usage/feature-usage.service';
 import {
   GUEST_DAILY_MESSAGES, GUEST_IP_DAILY_MESSAGES, assertGuestOrigin, guestConfig, guestIpHash, guestOwner, resolveGuest,
 } from './trip-guest';
@@ -25,7 +26,13 @@ export class AiTripController {
     private readonly access: FlightMcpQuota,
     private readonly conversation: TripConversationService,
     private readonly settings: TripSettings,
+    private readonly featureUsage: FeatureUsageService,
   ) {}
+
+  /** 记录 AI 对话发起（尽力而为，不阻断请求） */
+  private recordChat(entry: string) {
+    void this.featureUsage.record('ai_chat', entry);
+  }
 
   private async reserveChat(id: string, isAdmin: boolean) {
     const { chat, dailyMessages } = await this.settings.runtime();
@@ -125,6 +132,7 @@ export class AiTripController {
   @Header('Cache-Control', 'no-store')
   async sendConversation(@Req() req: Request, @Body() input: unknown) {
     const { id, isAdmin } = await this.auth.user(req, true);
+    this.recordChat('conversation');
     const result = await this.conversation.sendMessage(id, input, () => this.reserveChat(id, isAdmin));
     return { ...result.turn, sessionId: result.sessionId };
   }
@@ -137,6 +145,7 @@ export class AiTripController {
     const { id, isAdmin } = await this.auth.user(req, true);
     // Unsupported transport is a pre-accept response: safe same-ID JSON fallback.
     if (!this.model.streamingEnabled()) throw new HttpException('流式行程助手未启用', 501);
+    this.recordChat('conversation');
     await this.streamMessage(id, input, () => this.reserveChat(id, isAdmin), response, false);
   }
 
@@ -171,6 +180,7 @@ export class AiTripController {
   @Header('Cache-Control', 'no-store')
   async guestSend(@Req() req: Request, @Body() input: unknown, @Res({ passthrough: true }) response: Response) {
     const guestId = this.guestIdentity(req, response, true);
+    this.recordChat('guest');
     return this.guestSlot(async () => {
       const result = await this.conversation.sendMessage(guestOwner(guestId), input,
         () => this.reserveGuest(guestId, req), undefined, undefined, true);
@@ -182,6 +192,7 @@ export class AiTripController {
   @HttpCode(200)
   async guestStream(@Req() req: Request, @Body() input: unknown, @Res() response: Response) {
     const guestId = this.guestIdentity(req, response, true);
+    this.recordChat('guest');
     await this.guestSlot(async () => {
       await this.requireChatEnabled();
       if (!this.model.streamingEnabled()) throw new HttpException('流式行程助手未启用', 501);
@@ -254,6 +265,7 @@ export class AiTripController {
   async chat(@Req() req: Request, @Body() input: unknown) {
     const { id, isAdmin } = await this.auth.user(req, true);
     await this.reserveChat(id, isAdmin);
+    this.recordChat('chat');
     return this.agent.chat(input);
   }
 
@@ -263,6 +275,7 @@ export class AiTripController {
   async labChat(@Req() req: Request, @Body() input: unknown) {
     const { id, isAdmin } = await this.auth.user(req, true);
     await this.reserveChat(id, isAdmin);
+    this.recordChat('lab');
     return this.agent.chatForLab(input);
   }
 

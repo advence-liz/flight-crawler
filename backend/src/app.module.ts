@@ -12,6 +12,7 @@ import { SiteAuthModule } from './modules/route/site-auth.module';
 import { RouteModule } from './modules/route/route.module';
 import { RetentionModule } from './modules/maintenance/retention.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
+import { FeatureUsageModule } from './modules/usage/feature-usage.module';
 import { winstonConfig } from './config/logger.config';
 
 @Module({
@@ -47,6 +48,7 @@ import { winstonConfig } from './config/logger.config';
     CrawlerModule,
     RouteModule,
     RetentionModule,
+    FeatureUsageModule,
   ],
 })
 export class AppModule implements NestModule, OnModuleInit {

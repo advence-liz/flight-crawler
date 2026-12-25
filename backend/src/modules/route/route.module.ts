@@ -4,6 +4,7 @@ import { RouteService } from './route.service';
 import { RoundTripService } from './round-trip.service';
 import { RouteController } from './route.controller';
 import { FlightModule } from '../flight/flight.module';
+import { FeatureUsageModule } from '../usage/feature-usage.module';
 import { QueryCache } from './entities/query-cache.entity';
 import { AiTripController } from './ai-trip.controller';
 import { AiTripService } from './ai-trip.service';
@@ -24,7 +25,7 @@ import { FlightSitePriority } from './flight-site-priority';
 import { SiteAccountController } from './site-account.controller';
 
 @Module({
-  imports: [FlightModule, TypeOrmModule.forFeature([QueryCache])],
+  imports: [FlightModule, FeatureUsageModule, TypeOrmModule.forFeature([QueryCache])],
   controllers: [RouteController, AiTripController, TripRegressionController, FlightMcpController, FlightMcpUsersController, SiteAccountController, TripSettingsController, TripLabController],
   providers: [RouteService, RoundTripService, AiTripService, DeepSeekTripModel, TripAgentService, TripConversationService, TripLab, TripTelemetry, TripChatPrompt, TripWeatherService, TripSettings, TripAiBudget, TripAiLedger, FlightMcpTools, FlightSitePriority],
   exports: [RouteService, FlightSitePriority],

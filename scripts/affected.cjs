@@ -40,7 +40,7 @@ const allBrowserSuites = browserSuites.map(([name]) => name);
 
 const frontendRules = [
   [/^frontend\/src\/(?:pages\/Account\.|components\/PasswordAuth\.|components\/RecoveryCodes\.|api\/site-auth\.ts$|hooks\/useSiteSession\.ts$)/, accountAuthSuites],
-  [/^frontend\/src\/(?:pages\/Analytics\.|api\/analytics\.ts$|analytics\/pageview\.ts$|components\/PageviewTracker\.tsx$)/, ['website-analytics']],
+  [/^frontend\/src\/(?:pages\/Analytics\.|api\/(?:analytics|usage)\.ts$|analytics\/pageview\.ts$|components\/PageviewTracker\.tsx$)/, ['website-analytics']],
   [/^frontend\/src\/(?:pages\/DestinationQuery\.|api\/flight\.ts$|api\/airport\.ts$|api\/route\.ts$|utils\/cities\.ts$|utils\/datetime\.ts$|utils\/snapshot-cache\.ts$)/, publicDataSuites],
   [/^frontend\/src\/utils\/cookie\.ts$/, [...publicDataSuites, 'user-management']],
   [/^frontend\/src\/pages\/(?:FlightMap|RoutePlanner)\./, ['flight-map-navigation', 'search-performance', 'share-link']],

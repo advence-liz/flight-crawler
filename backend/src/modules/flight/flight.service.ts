@@ -630,6 +630,15 @@ export class FlightService {
   }
 
   /**
+   * 把用户输入的城市/机场名归一成城市名（用于使用统计按城市计数）。
+   * 输入机场名（如"北京首都"）返回其城市（"北京"）；已是城市名或未知则原样返回。
+   */
+  async resolveCity(origin: string): Promise<string> {
+    const airport = await this.airportRepository.findOne({ where: { name: origin } });
+    return airport ? airport.city : origin;
+  }
+
+  /**
    * 保存或更新机场信息
    * 所有机场都可以作为出发地或目的地，不区分类型
    */

@@ -4,6 +4,7 @@ import { AdminGuard } from '../../admin.guard';
 import { SiteAuthService } from '../route/site-auth.service';
 import { FlightController } from './flight.controller';
 import { FlightService } from './flight.service';
+import { FeatureUsageService } from '../usage/feature-usage.service';
 
 let app: INestApplication, url: string;
 const findFlightById = jest.fn();
@@ -12,7 +13,8 @@ beforeEach(async () => {
   findFlightById.mockReset().mockResolvedValue({ id: 123, origin: '北京', destination: '上海' });
   app = await NestFactory.create({ module: class FlightFixtureModule {}, controllers: [FlightController],
     providers: [AdminGuard, { provide: SiteAuthService, useValue: { user: async () => ({ isAdmin: true }) } },
-      { provide: FlightService, useValue: { findFlightById } }] }, { logger: false });
+      { provide: FlightService, useValue: { findFlightById } },
+      { provide: FeatureUsageService, useValue: { record: jest.fn() } }] }, { logger: false });
   app.setGlobalPrefix('api'); await app.listen(0, '127.0.0.1'); url = await app.getUrl();
 });
 

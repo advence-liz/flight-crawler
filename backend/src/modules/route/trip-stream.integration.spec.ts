@@ -174,7 +174,7 @@ it('rejects unsupported streams before headers or reserve and preserves site wri
   const user = jest.fn().mockResolvedValue({ id: 'account', isAdmin: false });
   const sendMessage = jest.fn();
   const controller = new AiTripController({} as never, { streamingEnabled: () => false } as never, {} as never,
-    { user } as never, {} as never, { sendMessage } as never, {} as never);
+    { user } as never, {} as never, { sendMessage } as never, {} as never, { record: jest.fn() } as never);
   const { response } = responseFixture();
   const request = {};
   await expect(controller.streamConversation(request as never, {}, response as never)).rejects.toMatchObject({ status: 501 });
@@ -195,7 +195,7 @@ it('only emits result after persisted completion and ends with one sanitized err
   const service = new TripConversationService(stepAgent(chat) as never);
   const controller = new AiTripController({} as never, { streamingEnabled: () => true, enabled: () => true } as never, {} as never,
     { user: async () => ({ id: account, isAdmin: true }) } as never, {} as never, service,
-    { runtime: async () => ({ chat: true, dailyMessages: 10 }) } as never);
+    { runtime: async () => ({ chat: true, dailyMessages: 10 }) } as never, { record: jest.fn() } as never);
   const { response, events } = responseFixture();
   const input = { id: 'persisted', text: '合成问题', sessionId: null };
   const pending = controller.streamConversation({} as never, input, response as never);
