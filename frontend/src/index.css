@@ -440,6 +440,27 @@ summary:focus-visible {
   }
 }
 
+/* iOS Safari auto-zooms the visual viewport when a focused control is under
+   16px, leaving the page zoomed and pannable sideways after blur. Cover phone
+   landscape too, and touch tablets regardless of width. */
+@media (max-width: 1024px), (pointer: coarse) {
+  input,
+  textarea,
+  select,
+  .ant-input,
+  .ant-input-affix-wrapper,
+  .ant-input-number-input,
+  .ant-picker,
+  .ant-picker-input > input,
+  .ant-select,
+  .ant-select-selector,
+  .ant-select-selection-search-input,
+  .ant-select-selection-item,
+  .ant-select-selection-placeholder {
+    font-size: 16px !important;
+  }
+}
+
 @media (prefers-contrast: more) {
   :focus-visible {
     outline-width: 3px !important;
