@@ -42,6 +42,29 @@ test('local unit config excludes browser and PostgreSQL specs', () => {
   assert.equal(local.testEnvironment, unit.testEnvironment);
 });
 
+test('cache sweep stays serial, shared and heap-capped (OOM guardrail)', () => {
+  const pkg = require('../package.json');
+  const startProd = pkg.scripts && pkg.scripts['start:prod'];
+  assert.ok(startProd, 'package.json 缺少 start:prod 脚本');
+  const heap = /--max-old-space-size=(\d+)/.exec(startProd);
+  assert.ok(heap, `start:prod 必须带 --max-old-space-size 上限（当前：${startProd}）`);
+  assert.ok(Number(heap[1]) <= 320, `start:prod 堆上限必须 <= 320MB（当前：${heap[1]}），否则 Render 512MB 会被 OOM`);
+
+  const memoryCheck = pkg.scripts && pkg.scripts['memory:check'];
+  assert.ok(memoryCheck && memoryCheck.includes('check-cache-sweep-memory.cjs'), 'memory:check 必须指向缓存刷新内存检查脚本');
+  assert.doesNotThrow(() => readFileSync(resolve(backend, 'scripts/check-cache-sweep-memory.cjs'), 'utf8'), '内存检查脚本必须存在');
+
+  const crawler = readFileSync(resolve(backend, 'src/modules/crawler/crawler.service.ts'), 'utf8');
+  assert.ok(crawler.includes('destinationCacheRefreshRunning'), '缓存刷新去重锁字段缺失');
+  assert.ok(crawler.includes('preloadedFlights: allFlights'), '缓存刷新必须跨城市共享同一次全量航班加载');
+  const method = crawler.match(/async scheduledRefreshDestinationCache[\s\S]*?\n {2}\}/);
+  assert.ok(method, '未找到 scheduledRefreshDestinationCache 方法');
+  assert.ok(!/\bPromise\.all\b/.test(method[0]), '缓存刷新必须串行：Promise.all 会重新引入并发建图导致 OOM');
+
+  assert.ok(crawler.includes('CRAWLER_CI_SOCKET'), '启动预热必须跳过 CI 爬取上下文');
+  assert.ok(crawler.includes('BOOT_CACHE_WARMUP_DELAY_MS'), '启动预热必须可配置延迟');
+});
+
 test('parallel unit config excludes exactly the serial PostgreSQL specs', () => {
   const unit = require('../jest.unit.config.js');
   const postgres = require('../jest.postgres.config.js');

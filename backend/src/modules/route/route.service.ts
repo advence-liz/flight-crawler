@@ -598,6 +598,11 @@ export class RouteService implements OnApplicationBootstrap {
     maxTransfers?: number;
     minLayoverHours?: number;
     maxLayoverHours?: number;
+    /**
+     * 内部批量刷新复用：调用方已按同一日期范围加载过全量航班时传入，
+     * 避免每个城市重复查库和重复行 hydration（Render 免费实例 512MB，内存敏感）。
+     */
+    preloadedFlights?: Flight[];
   }): Promise<{
     roundTrip: Array<{ city: string; outboundRoutes: RouteResultDto[]; returnRoutes: RouteResultDto[]; outboundCount: number; returnCount: number }>;
     oneWay: Array<{ city: string; routes: RouteResultDto[]; routeCount: number }>;
@@ -618,7 +623,8 @@ export class RouteService implements OnApplicationBootstrap {
 
     // 1. 一次性加载日期范围内所有航班，内存建图（消除 N+1）
     const originAirports = await this.flightService.expandCityToAirports(params.origin);
-    const allFlights = await this.flightService.queryAllFlightsInRange(params.departureDate, endDate);
+    const allFlights = params.preloadedFlights
+      ?? await this.flightService.queryAllFlightsInRange(params.departureDate, endDate);
     this.logger.log(`全量加载航班 ${allFlights.length} 条，开始内存建图`);
 
     // 去程图：出发城市机场 + 按 maxTransfers 层数展开可达的城市出发的航班
@@ -789,6 +795,8 @@ export class RouteService implements OnApplicationBootstrap {
 
     this.logger.log(`中转缓存预热开始：${origins.length} 个出发地，日期 ${minDate} ~ ${maxDate}`);
 
+    // 同一日期范围的全量航班只加载一次，所有出发地共用，避免重复查库和内存抖动
+    let preloadedFlights: Flight[] | undefined;
     for (const origin of origins) {
       this.warmupStatus.current = origin;
       const cacheKey = `transfer|${origin}|${minDate}|${maxDate}|1|2|24`;
@@ -799,11 +807,13 @@ export class RouteService implements OnApplicationBootstrap {
       }
 
       try {
+        if (!preloadedFlights) preloadedFlights = await this.flightService.queryAllFlightsInRange(minDate, maxDate);
         await this.discoverTransferDestinations({
           origin,
           departureDate: minDate,
           endDate: maxDate,
           maxTransfers: 1,
+          preloadedFlights,
         });
         this.warmupStatus.warmed++;
         this.logger.log(`预热进度 [${this.warmupStatus.warmed + this.warmupStatus.skipped}/${origins.length}] ${origin} ✓`);

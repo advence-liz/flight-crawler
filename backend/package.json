@@ -9,14 +9,15 @@
   },
   "scripts": {
     "start": "nest start",
-    "start:prod": "node dist/main.js",
+    "start:prod": "node --max-old-space-size=320 dist/main.js",
     "dev": "nest start --watch",
     "build": "nest build",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "format": "prettier --write \"src/**/*.ts\"",
     "test:unit": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.unit.config.js",
-    "test:postgres": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.postgres.config.js --runInBand"
+    "test:postgres": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.postgres.config.js --runInBand",
+    "memory:check": "node scripts/check-cache-sweep-memory.cjs"
   },
   "dependencies": {
     "@langchain/core": "1.2.0",
