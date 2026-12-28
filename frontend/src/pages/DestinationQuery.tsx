@@ -64,10 +64,43 @@ const SNAPSHOT_TTL_MS = 12 * 60 * 60 * 1000;
 const { useBreakpoint } = Grid;
 
 // 部署重启窗口内，请求可能落到正在被替换的旧实例（连接被重置）或尚未就绪的新实例。
-// 只对"网络层失败"（连接重置/超时，没有收到 HTTP 响应）做一次短暂退避重试；
-// 收到 HTTP 错误响应（如 503）说明服务在线但接口报错，重试无益，直接走既有的 includeReturn 降级。
+// 只对两类"可恢复失败"重试：
+//   1. 网络层失败（连接重置/超时，没有收到 HTTP 响应）——短暂退避重试；
+//   2. Render 免费实例休眠唤醒的 503（响应头 X-Render-Routing: hibernate-wake-error）——
+//      实例正在冷启动，轮询等待唤醒即可成功，不算"接口报错"。
+// 其余 HTTP 错误响应（如普通 503）说明服务在线但接口报错，重试无益，直接走既有的 includeReturn 降级。
 function isTransientNetworkError(error: unknown): boolean {
   return axios.isAxiosError(error) && !error.response;
+}
+
+function isHibernateWakeError(error: unknown): boolean {
+  return axios.isAxiosError(error)
+    && error.response?.status === 503
+    && error.response.headers?.['x-render-routing'] === 'hibernate-wake-error';
+}
+
+// 免费实例从休眠唤醒需冷启动（十几秒到几十秒）。唤醒期间代理可能仍返回 503（含不带
+// 上述响应头的普通 503）或网络层失败，都视为"仍在唤醒"，继续等待；遇到其它错误立即抛出。
+const HIBERNATE_WAKE_RETRY_DELAY_MS = 6000;
+const HIBERNATE_WAKE_MAX_WAIT_MS = 45000;
+
+async function pollUntilWoken(
+  params: Parameters<typeof queryDestinations>[0],
+  signal: AbortSignal | undefined,
+  firstError: unknown,
+): Promise<DestinationsResponse> {
+  const deadline = Date.now() + HIBERNATE_WAKE_MAX_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, HIBERNATE_WAKE_RETRY_DELAY_MS));
+    if (signal?.aborted) throw firstError;
+    try {
+      return await queryDestinations(params, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (axios.isAxiosError(error) && error.response && error.response.status !== 503) throw error;
+    }
+  }
+  throw firstError;
 }
 
 async function queryDestinationsWithRetry(
@@ -81,6 +114,7 @@ async function queryDestinationsWithRetry(
       return await queryDestinations(params, signal);
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (isHibernateWakeError(error)) return pollUntilWoken(params, signal, error);
       if (!isTransientNetworkError(error)) throw error;
       lastError = error;
       if (attempt < attempts - 1) {

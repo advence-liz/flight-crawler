@@ -17,6 +17,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
     await page.setRequestInterception(true);
     const calls = [];
     let failFull = false;
+    let hibernateWake = false;
     let noRoute = false;
     let holdPlan = false;
     let holdMetadata = false;
@@ -36,6 +37,11 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
           return json({ origins: ['上海'], destinations: ['北京'], cityList: ['上海', '北京'], minDate: '2026-12-01', maxDate: '2026-12-31' });
         case '/api/flights/destinations': {
           const full = url.searchParams.get('includeReturn') === 'true';
+          if (hibernateWake) {
+            hibernateWake = false;
+            return void request.respond({ status: 503, contentType: 'application/json',
+              headers: { 'X-Render-Routing': 'hibernate-wake-error' }, body: '{}' }).catch(() => {});
+          }
           if (full && failFull) return json({}, 503);
           return json({ destinations: [{ destination: full ? '广州' : '成都', availableDates: ['2026-12-01'],
             flightCount: 1, hasReturn: full, returnFlightCount: Number(full), cardTypes: [] }], totalCount: 1 });
@@ -58,6 +64,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
       }
     });
     const waitText = text => page.waitForFunction(t => document.body.innerText.includes(t), { timeout: 2500 }, text);
+    const waitTextLong = (text, timeout = 15000) => page.waitForFunction(t => document.body.innerText.includes(t), { timeout }, text);
     const relevant = () => calls.filter(c => c.path === '/api/flights/destinations');
     await page.goto(`${origin}/#/destination?origin=上海&departureDate=2026-12-01&returnDate=2026-12-02`);
     await waitText('广州');
@@ -75,6 +82,12 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
     await page.reload();
     await waitText('成都');
     assert.deepEqual(picks(), ['true', 'false'], 'one-way results remain available if full lookup fails');
+    failFull = false;
+    hibernateWake = true;
+    calls.length = 0;
+    await page.reload();
+    await waitTextLong('广州');
+    assert.deepEqual(picks(), ['true', 'true'], 'hibernate-wake 503 is retried until the instance is awake');
     for (const request of requests.splice(0)) if (!request.isInterceptResolutionHandled()) void request.abort().catch(() => {});
     calls.length = 0;
     holdMetadata = true;
@@ -118,7 +131,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
     await waitText('航班数据更新于');
     assert.ok(!(await page.evaluate(() => document.body.innerText.includes('航班数据已超过 24 小时未更新'))));
     console.log('PASS freshness: stale data is explicitly warned without blocking results; fresh data does not show the warning');
-    console.log('PASS: direct results do not wait for transfer; one-way fallback; explicit planner dates skip metadata; empty route aligns and retries once');
+    console.log('PASS: direct results do not wait for transfer; one-way fallback; hibernate-wake 503 retried; explicit planner dates skip metadata; empty route aligns and retries once');
   } finally {
     await browser?.close();
     const closed = once(server.httpServer, 'close');
