@@ -487,6 +487,11 @@ function FlightMap() {
             distance: 4,
             padding: isMobile ? [6, 8] : 0,
           },
+          // 地理布局会把华东/华南等城市挤在一起，标签默认全显示会密密麻麻重叠。
+          // hideOverlap 按优先级（节点包围盒面积，同则按数据顺序：出发地 > 可往返 > 仅单程 > 中转，
+          // 同类按航班数）贪心保留不重叠的标签、其余隐藏；放大时 ECharts 会重算布局让更多标签出现，
+          // 桌面端 hover 仍可临时显示被隐藏的标签。
+          labelLayout: { hideOverlap: true },
           edgeSymbol: ['none', 'arrow'],
           lineStyle: { curveness: 0.15 },
         },
