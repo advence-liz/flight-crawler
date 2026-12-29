@@ -1,14 +1,15 @@
 /**
- * 航线地图的地理坐标与投影。
+ * 航线地图的地理坐标。
  *
  * 为什么：原实现用 ECharts `layout: 'force'` 力导向图，在移动端每帧在 JS 主线程
  * 跑力模拟收敛，73+ 城市直接卡顿；且力布局没有"按内容适配"，节点按固定像素边长
  * 散到屏幕外，可视区显得小，缩放又没有上下限、显得"太灵敏"。
  *
- * 改成 `layout: 'none'` 后，用真实经纬度把城市投影到画布。ECharts 的 View 坐标系
- * 会自动把节点包围盒适配到画布 80%（见 echarts/lib/chart/graph/createView.js 的
- * getViewRect + getLayoutRect），于是：零模拟成本 = 流畅；初始就完整可见 = 可视区大；
- * 再配合 series 的 scaleLimit 收敛缩放范围。
+ * 现在改成把真实的通航城市经纬度（节点 value: [经度, 纬度]）落在 ECharts geo
+ * 坐标系上：背景是 `src/assets/china-map.json` 注册的中国地图（由 china-map-echarts
+ * 的 100000.json 精简而来：只保留 name 属性、坐标保留 2 位小数），节点坐标和省份
+ * 轮廓由同一个 geo 投影计算，所以城市点始终精确落在对应省份上；平移/缩放交给
+ * geo 的 roam（配 scaleLimit 收敛缩放范围）。没有力模拟 = 流畅。
  *
  * 数据来源：73 个通航城市（cities.ts 的 PRESET_CITIES）的市辖区中心坐标，只用于
  * 相对位置展示，不要求亚度级精度。机场实体目前不存经纬度，故放前端静态表，新增
@@ -19,6 +20,9 @@ export interface GeoCoord {
   lon: number;
   lat: number;
 }
+
+/** 经度、纬度二元组（ECharts geo 节点的 value 格式） */
+export type LonLat = [number, number];
 
 /** 通航城市中心经纬度（市辖区/机场所在城市，非机场跑道精确坐标） */
 export const CITY_COORDS: Record<string, GeoCoord> = {
@@ -108,40 +112,28 @@ function hashString(s: string): number {
   return h;
 }
 
-export interface ProjectedPoint {
-  x: number;
-  y: number;
-}
-
 /**
- * 把一组城市（含出发地）投影到以出发地为原点的平面坐标。
- * x 向东为正（经度差乘 cos(纬度) 缩放，让东西向距离更接近真实比例），
- * y 向北为正，但 ECharts 画布 y 轴向下，故纬度差取负。
- * 返回单位是"度"，最终显示比例交给 ECharts 自动适配。
+ * 把一组城市（含出发地）解析成 [经度, 纬度]，直接作为 geo 节点坐标使用。
+ * 未知城市兜底：按名字哈希在出发地周围 3~7 度的一圈散开，保证可见且不叠在原点；
+ * 经度差按出发地纬度余弦折算，让兜底点在地图上与东西向距离大致成比例。
  */
-export function projectCities(origin: string, cities: string[]): Record<string, ProjectedPoint> {
+export function resolveCityCoords(origin: string, cities: string[]): Record<string, LonLat> {
   const originCoord = CITY_COORDS[origin];
   const lon0 = originCoord?.lon ?? 105;
   const lat0 = originCoord?.lat ?? 35;
   const cosLat0 = Math.cos((lat0 * Math.PI) / 180);
 
-  const result: Record<string, ProjectedPoint> = {};
+  const result: Record<string, LonLat> = {};
   for (const city of cities) {
+    if (result[city]) continue;
     const c = CITY_COORDS[city];
     if (c) {
-      result[city] = {
-        x: (c.lon - lon0) * cosLat0,
-        y: -(c.lat - lat0),
-      };
+      result[city] = [c.lon, c.lat];
     } else {
-      // 兜底：不在坐标表里的新机场，按名字哈希在出发地周围一圈散开，保证可见且不叠在原点
       const h = hashString(city);
       const angle = ((h % 360) * Math.PI) / 180;
       const r = 3 + (h % 5);
-      result[city] = {
-        x: Math.cos(angle) * r * cosLat0,
-        y: -Math.sin(angle) * r,
-      };
+      result[city] = [lon0 + (Math.cos(angle) * r) / cosLat0, lat0 + Math.sin(angle) * r];
     }
   }
   return result;
