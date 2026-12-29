@@ -45,6 +45,7 @@ const frontendRules = [
   [/^frontend\/src\/utils\/cookie\.ts$/, [...publicDataSuites, 'user-management']],
   [/^frontend\/src\/pages\/(?:FlightMap|RoutePlanner)\./, ['flight-map-navigation', 'search-performance', 'share-link']],
   [/^frontend\/src\/utils\/flight-map-geo\.ts$/, ['flight-map-navigation']],
+  [/^frontend\/src\/assets\/china-map\.json$/, ['flight-map-navigation']],
   [/^frontend\/src\/(?:components\/ShareLinkModal\.|utils\/share\.ts$)/, ['share-link']],
   [/^frontend\/src\/pages\/UsageGuide\./, ['guide']],
   [/^frontend\/src\/pages\/(?:TripLab|AiSettings)\./, ['trip-assistant-ui', 'trip-costs-ui']],

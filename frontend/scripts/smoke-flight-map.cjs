@@ -72,8 +72,21 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
         await page.waitForFunction(() => !document.body.innerText.includes('搜索中'));
         await page.$eval('.echarts-for-react', element => element.scrollIntoView({ block: 'center' }));
         let point = await locateLabel(city);
+        // 背景是中国地图：geo 组件加载 34 个省级区域（ECharts 另补南海诸岛共 35 个），航线节点经纬度落在 geo 坐标系上。
+        const mapBackground = await page.evaluate(() => {
+          const chart = window.__mapChart;
+          const geoView = chart._componentsViews.find(view => view.type === 'geo');
+          return {
+            map: chart.getOption().geo?.[0]?.map,
+            regions: geoView?.__model?.coordinateSystem?.regions?.length ?? 0,
+            seriesCoordSys: chart.getModel().getSeriesByIndex(0).coordinateSystem?.type,
+          };
+        });
+        assert.equal(mapBackground.map, 'china', 'flight map must draw the China map as background');
+        assert.equal(mapBackground.regions, 35, 'China map must load all 34 provincial regions plus 南海诸岛');
+        assert.equal(mapBackground.seriesCoordSys, 'geo', 'route nodes must sit on the geo coordinate system');
         if (mobile && city === '北京') {
-          const beforeZoom = await page.evaluate(() => window.__mapChart.getOption().series[0].zoom);
+          const beforeZoom = await page.evaluate(() => window.__mapChart.getOption().geo[0].zoom);
           const bounds = await page.$eval('.echarts-for-react', el => {
             const rect = el.getBoundingClientRect();
             return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
@@ -84,10 +97,10 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
           for (const distance of [32, 34, 36]) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(distance) });
           await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
           await cdp.detach();
-          await page.waitForFunction(zoom => window.__mapChart.getOption().series[0].zoom > zoom, {}, beforeZoom);
+          await page.waitForFunction(zoom => window.__mapChart.getOption().geo[0].zoom > zoom, {}, beforeZoom);
           assert.equal(await page.$('[data-testid="flight-map-selection"] button[aria-label="规划路线"]'), null, 'pinch zoom must not select a city');
           point = await locateLabel(city);
-          const beforePan = await page.evaluate(() => window.__mapChart.getOption().series[0].center);
+          const beforePan = await page.evaluate(() => window.__mapChart.getOption().geo[0].center);
           // Pan from the visible graph interior, not a label which may lie outside
           // GraphView's roam rectangle after pinch/force layout. Keep real input frame-paced.
           const panPoint = await page.evaluate(() => {
@@ -105,7 +118,10 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
           const pan = await page.target().createCDPSession();
           await pan.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...panPoint, id: 0 }] });
           await nextFrame();
-          const panStart = await page.evaluate(() => window.__mapChart._chartsViews[0]._controller._dragging);
+          const panStart = await page.evaluate(() => {
+            const geoView = window.__mapChart._componentsViews.find(view => view.type === 'geo');
+            return geoView?._mapDraw?._controller?._dragging;
+          });
           assert.equal(panStart, true, 'the real touch must enter map roaming before moves');
           for (const offset of [6, 12, 18]) {
             await pan.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: panPoint.x + offset, y: panPoint.y + offset, id: 0 }] });
@@ -114,7 +130,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
           await pan.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
           await pan.detach();
           try {
-            await page.waitForFunction(center => JSON.stringify(window.__mapChart.getOption().series[0].center) !== JSON.stringify(center), {}, beforePan);
+            await page.waitForFunction(center => JSON.stringify(window.__mapChart.getOption().geo[0].center) !== JSON.stringify(center), {}, beforePan);
           } catch (error) {
             console.error('Map pan diagnostics', await page.evaluate(({ point, panStart }) => {
               const chart = window.__mapChart;
@@ -122,7 +138,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
               const bounds = document.querySelector('.echarts-for-react').getBoundingClientRect();
               const rect = view.group.getBoundingRect().clone(); rect.applyTransform(view.group.transform);
               return { point, panStart, rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-                local: { x: point.x - bounds.left, y: point.y - bounds.top }, center: chart.getOption().series[0].center };
+                local: { x: point.x - bounds.left, y: point.y - bounds.top }, center: chart.getOption().geo[0].center };
             }, { point: panPoint, panStart }));
             throw error;
           }
@@ -137,7 +153,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
             const series = chart.getModel().getSeriesByIndex(0);
             return { draggable: option.series[0].draggable, tooltip: option.tooltip[0].show,
               focus: option.series[0].emphasis.focus, symbolSize: option.series[0].data?.[1]?.symbolSize ?? option.series[0].nodes[1].symbolSize,
-              zoom: option.series[0].zoom, center: option.series[0].center,
+              zoom: option.geo[0].zoom, center: option.geo[0].center,
               positions: Array.from({ length: series.getData().count() }, (_, i) => series.getData().getItemLayout(i)) };
           });
           assert.equal(before.draggable, false, 'mobile gestures pan the map, not individual nodes');
@@ -157,7 +173,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
             const chart = window.__mapChart;
             const option = chart.getOption();
             const data = chart.getModel().getSeriesByIndex(0).getData();
-            return { zoom: option.series[0].zoom, center: option.series[0].center,
+            return { zoom: option.geo[0].zoom, center: option.geo[0].center,
               positions: Array.from({ length: data.count() }, (_, i) => data.getItemLayout(i)) };
           });
           assert.deepEqual(after, { zoom: before.zoom, center: before.center, positions: before.positions }, 'selection must preserve map layout and viewport');
