@@ -44,6 +44,7 @@ const frontendRules = [
   [/^frontend\/src\/(?:pages\/DestinationQuery\.|api\/flight\.ts$|api\/airport\.ts$|api\/route\.ts$|utils\/cities\.ts$|utils\/datetime\.ts$|utils\/snapshot-cache\.ts$)/, publicDataSuites],
   [/^frontend\/src\/utils\/cookie\.ts$/, [...publicDataSuites, 'user-management']],
   [/^frontend\/src\/pages\/(?:FlightMap|RoutePlanner)\./, ['flight-map-navigation', 'search-performance', 'share-link']],
+  [/^frontend\/src\/utils\/flight-map-geo\.ts$/, ['flight-map-navigation']],
   [/^frontend\/src\/(?:components\/ShareLinkModal\.|utils\/share\.ts$)/, ['share-link']],
   [/^frontend\/src\/pages\/UsageGuide\./, ['guide']],
   [/^frontend\/src\/pages\/(?:TripLab|AiSettings)\./, ['trip-assistant-ui', 'trip-costs-ui']],
