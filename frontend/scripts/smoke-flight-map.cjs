@@ -146,6 +146,12 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
           assert.ok(before.symbolSize >= 24, 'mobile node touch targets must be larger than the old 6px mark');
           await page.touchscreen.tap(point.x, point.y);
           await page.waitForFunction(name => document.querySelector('[data-testid="flight-map-selection"]')?.textContent.includes(name), {}, city);
+          // 地图占满 70vh，若「规划路线」仍放在地图下方会被顶出屏幕；选中后它必须固定可见在视口内。
+          const planButtonVisible = await page.$eval('[data-testid="flight-map-selection"] button[aria-label="规划路线"]', btn => {
+            const rect = btn.getBoundingClientRect();
+            return rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth;
+          });
+          assert.ok(planButtonVisible, 'selected city plan-route button must stay visible in the viewport');
           assert.ok((await page.evaluate(() => location.hash)).startsWith('#/flight-map?'), 'a city tap selects without navigating');
           const after = await page.evaluate(() => {
             const chart = window.__mapChart;
