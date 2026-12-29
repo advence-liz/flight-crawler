@@ -29,6 +29,7 @@ import dayjs from 'dayjs';
 import { queryDestinations, getAvailableCities, DestinationResult, discoverTransferDestinations, TransferRoundTripDest, TransferOneWayDest } from '@/api/flight';
 import { getDefaultOrigin, setOriginCookie, getDefaultDateRange } from '@/utils/cookie';
 import { PRESET_CITIES, mergeOriginOptions } from '@/utils/cities';
+import { projectCities } from '@/utils/flight-map-geo';
 import { buildHashShareUrl, compactShareParams, normalizeShareParams } from '@/utils/share';
 import ShareLinkModal from '@/components/ShareLinkModal';
 
@@ -208,21 +209,32 @@ function FlightMap() {
     const hasTransferDests = showTransfer && (transferRoundTrip.length > 0 || transferOneWay.length > 0);
     if (!origin || (!hasDirectDests && !hasTransferDests)) return null;
 
-    // 响应式缩放：移动端缩小 20%，PC 端保持原尺寸
+    // 响应式缩放：移动端缩小 20%，PC 端保持原尺寸（只影响字号/边宽/触点大小，不影响布局）
     const scale = isMobile ? 0.8 : 1;
 
-    // 节点：出发地固定在画布中心
+    // 地理投影：把出发地 + 直飞 + 中转目的地按真实经纬度投影成平面坐标。
+    // ECharts 会自动把节点包围盒适配到画布 80%，无需手动算缩放（见 flight-map-geo.ts）。
+    const geoCityIds = [
+      origin,
+      ...visibleDests.map(d => d.destination),
+      ...(showTransfer ? transferRoundTrip.map(i => i.city) : []),
+      ...(showTransfer ? transferOneWay.map(i => i.city) : []),
+    ];
+    const positions = projectCities(origin, geoCityIds);
+
+    // 节点：出发地落在其真实地理位置上（其余城市相对它散开）
+    const originPos = positions[origin] ?? { x: 0, y: 0 };
     const nodes: any[] = [
       {
         id: origin,
         name: origin,
         symbol: 'circle',
         symbolSize: isMobile ? 32 : 6,
+        x: originPos.x,
+        y: originPos.y,
         itemStyle: { color: 'rgba(0,0,0,0)', borderWidth: 0 },
         label: { show: true, color: GRAPH_COLORS.origin, fontWeight: 700, fontSize: Math.round(14 * scale), position: 'bottom' as const, distance: 4 },
         category: 0,
-        fixed: !isMobile,
-        ...(isMobile ? {} : { x: 400, y: 330 }),
       },
     ];
 
@@ -238,6 +250,8 @@ function FlightMap() {
           name: dest.destination,
           symbol: 'circle',
           symbolSize: isMobile ? 24 : 6,
+          x: positions[dest.destination]?.x,
+          y: positions[dest.destination]?.y,
           itemStyle: { color: 'rgba(0,0,0,0)', borderWidth: 0 },
           label: {
             show: true,
@@ -296,6 +310,8 @@ function FlightMap() {
             name: city,
             symbol: 'circle',
             symbolSize: isMobile ? 24 : 6,
+            x: positions[city]?.x,
+            y: positions[city]?.y,
             itemStyle: { color: 'rgba(0,0,0,0)', borderWidth: 0 },
             label: {
               show: true,
@@ -440,8 +456,10 @@ function FlightMap() {
       series: [
         {
           type: 'graph',
-          layout: 'force',
+          layout: 'none',
           roam: true,
+          // 缩放范围收敛，避免捏合时"飞到天边"或怼进单个节点（治"缩放太灵敏"）
+          scaleLimit: { min: 0.5, max: 8 },
           draggable: !isMobile,
           selectedMode: isMobile ? 'single' : false,
           select: { label: { fontWeight: 700 } },
@@ -454,15 +472,11 @@ function FlightMap() {
             { name: '中转往返' },
             { name: '中转单程' },
           ],
-          center: ['50%', '50%'],
-          zoom: isMobile ? 0.85 : 0.6,
-          force: {
-            repulsion: isMobile ? 400 : 600,
-            gravity: isMobile ? 0.35 : 0.25,
-            edgeLength: isMobile ? [140, 260] : [200, 360],
-            layoutAnimation: !isMobile,
-            friction: 0.6,
-          },
+          // 布局已由真实经纬度决定，zoom=1 时 ECharts 自动把包围盒适配到画布 80%。
+          // 注意：center 不能用百分比（['50%','50%']）——View 坐标系的原始变换是非恒等缩放时，
+          // 百分比 center 会先被 parsePercent 转成像素、又被当成数据坐标再过一遍原始变换，
+          // 把 roam 位移算错、整个图偏出屏幕，进而让 roam 的指针命中判定失效（捏合/拖拽失灵）。
+          zoom: 1,
           emphasis: {
             disabled: isMobile,
             focus: isMobile ? 'none' : 'adjacency',
@@ -479,6 +493,18 @@ function FlightMap() {
       ],
     };
   }, [origin, visibleDests, showTransfer, transferRoundTrip, transferOneWay, isMobile]);
+
+  // 图表在异步数据加载期间初始化，此时容器宽度可能尚未稳定（移动端断点/布局未就绪），
+  // 而 echarts-for-react 的首次 resize 会被其 isInitialResize 守卫跳过，导致 View 坐标系
+  // 用瞬时错误宽度算自动适配、地图整体偏出屏幕。数据就绪后手动 resize 一次，强制按真实
+  // 容器尺寸重算包围盒与缩放（见 flight-map-geo.ts 的说明）。
+  useEffect(() => {
+    if (!chartOption) return;
+    const id = requestAnimationFrame(() => {
+      chartRef.current?.getEchartsInstance()?.resize();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [chartOption]);
 
   /**
    * 该目的地是否具备返程能力。
@@ -717,8 +743,8 @@ function FlightMap() {
               ref={chartRef}
               echarts={echarts}
               option={chartOption}
-              style={{ height: isMobile ? Math.round(window.innerHeight * 0.62) : 660, background: '#0f172a', touchAction: isMobile ? 'none' : undefined }}
-              opts={{ renderer: 'canvas' }}
+              style={{ height: isMobile ? Math.round(window.innerHeight * 0.7) : 660, background: '#0f172a', touchAction: isMobile ? 'none' : undefined }}
+              opts={{ renderer: 'canvas', devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2) }}
               showLoading={loading}
               onEvents={stableOnEvents}
               // force 布局图在 merge 更新时，echarts 会按节点 id 复用旧布局缓存（preservedPoints）。
@@ -729,7 +755,7 @@ function FlightMap() {
               notMerge={true}
             />
           ) : (
-            <div style={{ height: isMobile ? Math.round(window.innerHeight * 0.62) : 660, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0f172a', color: '#94a3b8' }}>
+            <div style={{ height: isMobile ? Math.round(window.innerHeight * 0.7) : 660, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0f172a', color: '#94a3b8' }}>
               暂无数据
             </div>
           )}
