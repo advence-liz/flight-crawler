@@ -776,38 +776,46 @@ function FlightMap() {
               <span>提示：可拖拽节点调整布局 · 滚轮缩放 · 悬浮节点查看详情 · <span style={{ color: GRAPH_COLORS.oneWay }}>点击目的地节点跳转行程规划</span></span>
             )}
           </div>
-          {isMobile && (
+          {isMobile && (selectedCity ? (
+            // 选中城市后把「规划路线」固定在屏幕底部：地图占满 70vh，若继续放在地图下方，
+            // 按钮会被顶出可视区域，用户看不到也点不到。fixed 定位不占文档流，选中前后地图高度不变。
+            <div data-testid="flight-map-selection" role="region" aria-label="已选目的地"
+              style={{
+                position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 1001,
+                padding: '12px 16px', paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))',
+                background: 'var(--bg-elevated)', borderTop: '1px solid var(--separator)',
+                boxShadow: 'var(--shadow-float)', boxSizing: 'border-box',
+              }}>
+              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                <div aria-live="polite" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <strong>{origin} → {selectedCity.name}</strong>
+                  <Button type="text" aria-label="取消选择" onClick={clearSelection}>取消</Button>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ fontSize: '0.75rem', minWidth: 0 }}>
+                    {selectedCity.nodeType === 'transfer' ? (
+                      <>
+                        <div>{selectedCity.isRoundTrip ? '中转往返' : '中转单程'}{selectedCity.via && ` · 经 ${selectedCity.via}`}</div>
+                        <div>去程 {selectedCity.outboundCount} 条方案{selectedCity.isRoundTrip && ` · 返程 ${selectedCity.returnCount} 条`}</div>
+                      </>
+                    ) : (
+                      <>
+                        <div>{selectedCity.hasReturn ? '可往返' : '仅单程'}</div>
+                        <div>去程 {selectedCity.flightCount} 班{selectedCity.hasReturn && ` · 返程 ${selectedCity.returnFlightCount} 班`}</div>
+                      </>
+                    )}
+                  </div>
+                  <Button type="primary" size="large" aria-label="规划路线" style={{ flexShrink: 0 }}
+                    onClick={() => navigate(buildPlanUrl(selectedCity.id))}>规划路线</Button>
+                </div>
+              </Space>
+            </div>
+          ) : (
             <div data-testid="flight-map-selection" role="region" aria-label="已选目的地"
               style={{ padding: '12px 16px', minHeight: 124, boxSizing: 'border-box' }}>
-              {selectedCity ? (
-                <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                  <div aria-live="polite" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <strong>{origin} → {selectedCity.name}</strong>
-                    <Button type="text" aria-label="取消选择" onClick={clearSelection}>取消</Button>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <div style={{ fontSize: '0.75rem', minWidth: 0 }}>
-                      {selectedCity.nodeType === 'transfer' ? (
-                        <>
-                          <div>{selectedCity.isRoundTrip ? '中转往返' : '中转单程'}{selectedCity.via && ` · 经 ${selectedCity.via}`}</div>
-                          <div>去程 {selectedCity.outboundCount} 条方案{selectedCity.isRoundTrip && ` · 返程 ${selectedCity.returnCount} 条`}</div>
-                        </>
-                      ) : (
-                        <>
-                          <div>{selectedCity.hasReturn ? '可往返' : '仅单程'}</div>
-                          <div>去程 {selectedCity.flightCount} 班{selectedCity.hasReturn && ` · 返程 ${selectedCity.returnFlightCount} 班`}</div>
-                        </>
-                      )}
-                    </div>
-                    <Button type="primary" size="large" aria-label="规划路线" style={{ flexShrink: 0 }}
-                      onClick={() => navigate(buildPlanUrl(selectedCity.id))}>规划路线</Button>
-                  </div>
-                </Space>
-              ) : (
-                <div style={{ fontSize: '0.8125rem' }}>轻点地图中的城市查看航班，再选择「规划路线」。地图可继续平移和缩放。</div>
-              )}
+              <div style={{ fontSize: '0.8125rem' }}>轻点地图中的城市查看航班，再选择「规划路线」。地图可继续平移和缩放。</div>
             </div>
-          )}
+          ))}
         </Card>
       )}
       <ShareLinkModal
