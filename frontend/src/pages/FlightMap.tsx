@@ -5,10 +5,15 @@ import * as echarts from 'echarts/core';
 import { GraphChart } from 'echarts/charts';
 import { TooltipComponent, LegendComponent, ToolboxComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
+import { LabelLayout } from 'echarts/features';
 
 // 本页只用力导向图（graph），按需注册避免打包全量 echarts（原方案把 bar/line/pie/geo 等全部图表类型都打进了 bundle）
 // ToolboxComponent 的 install() 内部已自带注册 SaveAsImage 等 feature，无需单独从 echarts/features 引入
-echarts.use([GraphChart, TooltipComponent, LegendComponent, ToolboxComponent, CanvasRenderer]);
+// 注意：echarts/core 里 `use(installLabelLayout)` 是模块级副作用，而 echarts 的 package.json
+// sideEffects 白名单不含 lib/export/core.js，生产构建会被 Rollup tree-shake 掉，导致 labelLayout
+// （hideOverlap 隐藏重叠标签）在生产环境完全不生效、开发环境却正常。这里显式引入 LabelLayout 并
+// 注册，把副作用落到本页自己的代码里，构建才会保留。
+echarts.use([GraphChart, TooltipComponent, LegendComponent, ToolboxComponent, CanvasRenderer, LabelLayout]);
 import {
   Card,
   Form,
