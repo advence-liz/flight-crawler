@@ -10,6 +10,7 @@ function controllerFixture(options: { chat?: boolean; enabled?: boolean; streami
   const model = { enabled: () => options.enabled ?? true, streamingEnabled: () => options.streaming ?? true };
   const conversation = {
     page: jest.fn().mockResolvedValue({ sessionId: null, session: null, turns: [], hasMore: false, before: null }),
+    streamPage: jest.fn(),
     sendMessage: jest.fn(async (owner: string, input: { id: string; text: string }, reserve: () => Promise<void>, _emit: unknown, envelope: (frame: unknown) => void, guest: boolean) => {
       await reserve();
       if (envelope) {
@@ -139,7 +140,7 @@ describe('guest trip assistant controller', () => {
     expect(access.reserveGuestChat).toHaveBeenCalledTimes(1);
   });
 
-  it('streams guest turns through the durable guest journal with guest flag and no replay endpoint', async () => {
+  it('streams guest turns through the durable guest journal and replays only the signed guest owner', async () => {
     const { controller, conversation, access } = controllerFixture();
     const response = writeResponse();
     const input = { id: 'guest-stream', text: '周末想出去玩', sessionId: null };
@@ -153,6 +154,28 @@ describe('guest trip assistant controller', () => {
     expect(frames.map(frame => frame.event.type)).toEqual(['start', 'result']);
     expect(conversation.sendMessage.mock.calls[0][5]).toBe(true);
     expect(access.reserveGuestChat).toHaveBeenCalledTimes(1);
-    expect(controller).not.toHaveProperty('guestReplayConversation');
+    const owner = conversation.sendMessage.mock.calls[0][0];
+    const cookie = response.setHeader.mock.calls.find(([name]) => name === 'Set-Cookie')![1].match(/sx_trip_guest=([^;]+)/)![1];
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const page = { owner: 'x', sessionId, terminal: true, events: frames };
+    conversation.streamPage.mockResolvedValue(page);
+    const replay = writeResponse();
+    await controller.guestReplayConversation(request({ cookie: `sx_trip_guest=${cookie}` }), 'guest-stream',
+      { after: '0', sessionId }, replay as never);
+    expect(conversation.streamPage).toHaveBeenCalledWith(owner, 'guest-stream', sessionId, 0);
+    expect(replay.status).toHaveBeenCalledWith(200);
+    expect(replay.setHeader).toHaveBeenCalledWith('Content-Type', 'text/event-stream; charset=utf-8');
+    expect(replay.write.mock.calls.map(([frame]) => JSON.parse(frame.slice(6)))).toEqual(frames);
+    expect(replay.end).toHaveBeenCalledTimes(1);
+    expect(access.reserveGuestChat).toHaveBeenCalledTimes(1);
+    const tampered = `${cookie.slice(0, -1)}${cookie.endsWith('A') ? 'B' : 'A'}`;
+    const foreign = writeResponse();
+    await controller.guestReplayConversation(request({ cookie: `sx_trip_guest=${tampered}` }), 'guest-stream',
+      { sessionId }, foreign as never);
+    expect(conversation.streamPage.mock.calls[1][0]).not.toBe(owner);
+    expect(foreign.setHeader).toHaveBeenCalledWith('Set-Cookie', expect.any(String));
+    await expect(controller.guestReplayConversation(request({ cookie: `sx_trip_guest=${cookie}` }), 'guest-stream',
+      { after: 'oops' }, writeResponse() as never)).rejects.toMatchObject({ status: 400 });
+    expect(conversation.streamPage).toHaveBeenCalledTimes(2);
   });
 });

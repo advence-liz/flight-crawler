@@ -33,12 +33,14 @@ const backendSuiteNames = browserSuites
 
 const authBrowserSuites = ['oauth-local-provider', 'password-auth-ui', 'user-management', 'database-budget', 'history-retention', 'trip-costs-ui'];
 const accountAuthSuites = ['account', ...authBrowserSuites];
-const tripBrowserSuites = ['trip-assistant-ui', 'trip-streaming-ui', 'trip-costs-ui', 'history-retention', 'database-budget'];
+const tripBrowserSuites = ['trip-assistant-ui', 'trip-streaming-ui', 'trip-guest-ui', 'trip-costs-ui', 'history-retention', 'database-budget'];
 const publicDataSuites = ['destination-preview', 'search-performance', 'share-link', 'flight-map-navigation', 'account', 'guide'];
 const quotaBrowserSuites = ['password-auth-ui', 'user-management', 'database-budget', 'history-retention', 'trip-assistant-ui', 'trip-streaming-ui', 'trip-costs-ui'];
 const allBrowserSuites = browserSuites.map(([name]) => name);
+const abortSignalSuites = [...new Set([...accountAuthSuites, ...tripBrowserSuites])];
 
 const frontendRules = [
+  [/^frontend\/src\/api\/abort-signal\.ts$/, abortSignalSuites],
   [/^frontend\/src\/(?:pages\/Account\.|components\/PasswordAuth\.|components\/RecoveryCodes\.|api\/site-auth\.ts$|hooks\/useSiteSession\.ts$)/, accountAuthSuites],
   [/^frontend\/src\/(?:pages\/Analytics\.|api\/(?:analytics|usage)\.ts$|analytics\/pageview\.ts$|components\/PageviewTracker\.tsx$)/, ['website-analytics']],
   [/^frontend\/src\/(?:pages\/DestinationQuery\.|api\/flight\.ts$|api\/airport\.ts$|api\/route\.ts$|utils\/cities\.ts$|utils\/datetime\.ts$|utils\/snapshot-cache\.ts$)/, publicDataSuites],

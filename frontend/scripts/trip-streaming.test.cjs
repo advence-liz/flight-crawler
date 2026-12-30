@@ -7,12 +7,20 @@ const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
 const frontend = createRequire(resolve(__dirname, '../package.json'));
 const ts = frontend('typescript');
-const compiled = { exports: {} };
-runInNewContext(ts.transpileModule(readFileSync(resolve(__dirname, '../src/api/trip-chat-transport.ts'), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText, { module: compiled, exports: compiled.exports, require: () => ({}),
-  ReadableStream, TextDecoder, AbortController, AbortSignal, URLSearchParams, fetch, Error, JSON, setTimeout, clearTimeout });
-const { createTripChatTransport, tripMessageText } = compiled.exports;
+const compileModule = (file, globals) => {
+  const compiled = { exports: {} };
+  runInNewContext(ts.transpileModule(readFileSync(resolve(__dirname, file), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, { module: compiled, exports: compiled.exports, ...globals });
+  return compiled.exports;
+};
+const baseGlobals = { ReadableStream, TextDecoder, AbortController, AbortSignal, URLSearchParams, fetch, Error, DOMException,
+  JSON, setTimeout, clearTimeout };
+const abortSignal = compileModule('../src/api/abort-signal.ts', { ...baseGlobals, require: () => ({}) });
+const siteAuth = { SiteRequestError: class extends Error { constructor(status, message) { super(message); this.status = status; } } };
+const compiled = compileModule('../src/api/trip-chat-transport.ts', { ...baseGlobals,
+  require: id => id === './abort-signal' ? abortSignal : id === './site-auth' ? siteAuth : ({}) });
+const { createTripChatTransport, tripMessageText } = compiled;
 const message = { id: 'request-1', role: 'user', metadata: { sessionId: null }, parts: [{ type: 'text', text: '查询航班' }] };
 const final = { sessionId: 'session-1', message: { id: 'request-1', text: '查询航班' }, reply: { text: '最终回答', unverifiedConstraints: [] } };
 const event = data => `data: ${JSON.stringify(data)}\r\n\r\n`;
@@ -207,19 +215,51 @@ test('legacy progress events still render phase steps without tool events', asyn
   ]);
 });
 
-test('guest transport uses guest stream endpoint and recovers only from guest history', async () => {
+test('guest transport uses guest stream and replays interrupted turns from the durable guest journal', async () => {
   const calls = [];
   const chunks = await collect(createTripChatTransport({
     fetch: async (url, options) => {
       calls.push([url, options.method]);
-      if (options.method === 'POST') return fixture([envelope(1, { type: 'text-delta', delta: '初步' })]).response;
-      throw new Error('guest replay endpoint must not be queried');
+      if (options.method === 'POST') return fixture([envelope(1, { type: 'start', sessionId: final.sessionId }), envelope(2, { type: 'text-delta', delta: '初步' })]).response;
+      assert.equal(url, '/api/routes/ai-trip/guest/conversation/requests/request-1/stream?after=2&sessionId=session-1');
+      return fixture([envelope(3, { type: 'result', ...final })]).response;
     },
-    replay: false,
-    paths: { stream: '/api/routes/ai-trip/guest/conversation/stream' },
+    paths: { stream: '/api/routes/ai-trip/guest/conversation/stream', replay: '/api/routes/ai-trip/guest/conversation/requests' },
+    get: async () => { throw new Error('guest history must not be queried when replay succeeds'); },
+    send: async () => { throw new Error('must not POST fallback'); },
+  }));
+  assert.deepEqual(calls, [['/api/routes/ai-trip/guest/conversation/stream', 'POST'],
+    ['/api/routes/ai-trip/guest/conversation/requests/request-1/stream?after=2&sessionId=session-1', 'GET']]);
+  assert.equal(chunks.find(c => c.type === 'data-flight-search').data.text, final.reply.text);
+});
+test('guest transport falls back to guest history when replay is unavailable', async () => {
+  const calls = [];
+  const chunks = await collect(createTripChatTransport({
+    fetch: async (url, options) => {
+      calls.push([url, options.method]);
+      if (options.method === 'POST') return fixture([envelope(1, { type: 'start', sessionId: final.sessionId })]).response;
+      return new Response(JSON.stringify({ code: 'CURSOR_EXPIRED' }), { status: 410 });
+    },
+    paths: { stream: '/api/routes/ai-trip/guest/conversation/stream', replay: '/api/routes/ai-trip/guest/conversation/requests' },
     get: async () => ({ sessionId: final.sessionId, turns: [final] }),
     send: async () => { throw new Error('must not POST fallback'); },
   }));
-  assert.deepEqual(calls, [['/api/routes/ai-trip/guest/conversation/stream', 'POST']]);
+  assert.deepEqual(calls.map(call => call[1]), ['POST', 'GET']);
   assert.equal(chunks.find(c => c.type === 'data-flight-search').data.text, final.reply.text);
+});
+test('legacy browsers without AbortSignal.any/timeout still build and abort merged signals', async () => {
+  const LegacyAbortSignal = function AbortSignal() { throw new TypeError('Illegal constructor'); };
+  LegacyAbortSignal.prototype = Object.getPrototypeOf(new AbortController().signal);
+  const legacy = compileModule('../src/api/abort-signal.ts', { ...baseGlobals, AbortSignal: LegacyAbortSignal, require: () => ({}) });
+  assert.equal(LegacyAbortSignal.any, undefined);
+  assert.equal(LegacyAbortSignal.timeout, undefined);
+  const controller = new AbortController();
+  const merged = legacy.anyAbortSignal(controller.signal, legacy.timeoutAbortSignal(60_000));
+  assert.equal(merged.aborted, false);
+  controller.abort(new Error('stop'));
+  assert.equal(merged.aborted, true);
+  assert.equal(merged.reason.message, 'stop');
+  const timed = legacy.anyAbortSignal(legacy.timeoutAbortSignal(10));
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(timed.aborted, true);
 });
