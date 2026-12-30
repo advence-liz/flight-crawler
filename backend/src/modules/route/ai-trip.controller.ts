@@ -204,11 +204,22 @@ export class AiTripController {
   async replayConversation(@Req() req: Request, @Param('requestId') requestId: string,
     @Query() query: Record<string, unknown>, @Res() response: Response) {
     const { id } = await this.auth.user(req);
+    await this.serveReplay(id, requestId, query, response);
+  }
+
+  @Get('guest/conversation/requests/:requestId/stream')
+  async guestReplayConversation(@Req() req: Request, @Param('requestId') requestId: string,
+    @Query() query: Record<string, unknown>, @Res() response: Response) {
+    const guestId = this.guestIdentity(req, response);
+    await this.serveReplay(guestOwner(guestId), requestId, query, response);
+  }
+
+  private async serveReplay(owner: string, requestId: string, query: Record<string, unknown>, response: Response) {
     const parsed = z.object({ after: z.coerce.number().int().min(0).max(2000).default(0), sessionId: z.uuid().optional() }).strict().safeParse(query);
     if (!parsed.success) throw new BadRequestException('无效的回复恢复参数');
     const active = [...this.streamReaders.values()].reduce((sum, count) => sum + count, 0);
-    if (active >= 24 || (this.streamReaders.get(id) ?? 0) >= 4) throw new HttpException('回复恢复正在忙，请稍后重试', 429);
-    this.streamReaders.set(id, (this.streamReaders.get(id) ?? 0) + 1);
+    if (active >= 24 || (this.streamReaders.get(owner) ?? 0) >= 4) throw new HttpException('回复恢复正在忙，请稍后重试', 429);
+    this.streamReaders.set(owner, (this.streamReaders.get(owner) ?? 0) + 1);
     let writer: TripSseWriter | undefined;
     const cancel = new AbortController();
     const close = () => cancel.abort();
@@ -217,7 +228,7 @@ export class AiTripController {
     const deadline = setTimeout(close, 59_000);
     deadline.unref();
     try {
-      let page = await this.conversation.streamPage(id, requestId, parsed.data.sessionId, parsed.data.after);
+      let page = await this.conversation.streamPage(owner, requestId, parsed.data.sessionId, parsed.data.after);
       response.status(200);
       response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       response.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
@@ -237,7 +248,7 @@ export class AiTripController {
         if (cancel.signal.aborted || writer.disconnected) break;
         // Pinned actual session prevents a same-ID request in a new session
         // from entering this reader. No checkpoint repairs or paid work.
-        page = await this.conversation.streamPage(id, requestId, page.sessionId, after);
+        page = await this.conversation.streamPage(owner, requestId, page.sessionId, after);
       }
       if (!page.terminal && !writer.disconnected) writer.emit({ code: 'STREAM_UNAVAILABLE', message: '回复尚未结束，请恢复已有回复或查看会话历史；不要重复发送问题' });
     } catch (error) {
@@ -247,8 +258,8 @@ export class AiTripController {
       clearTimeout(deadline);
       response.off('close', close); response.off('error', close);
       writer?.finish();
-      const remaining = (this.streamReaders.get(id) ?? 1) - 1;
-      if (remaining) this.streamReaders.set(id, remaining); else this.streamReaders.delete(id);
+      const remaining = (this.streamReaders.get(owner) ?? 1) - 1;
+      if (remaining) this.streamReaders.set(owner, remaining); else this.streamReaders.delete(owner);
     }
   }
 

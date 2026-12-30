@@ -12,7 +12,8 @@ function load(relative, fetch, overrides = {}) {
   runInNewContext(ts.transpileModule(readFileSync(resolve(__dirname, relative), 'utf8'), { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
   } }).outputText, { module, exports: module.exports, AbortSignal, AbortController, fetch, Error, URL, URLSearchParams, location: { search: '' },
-    require: name => overrides[name] ?? (name.endsWith('.module.css') ? {} : frontend(name)) });
+    require: name => overrides[name] ?? (name === './abort-signal' ? load('../src/api/abort-signal.ts')
+      : name.endsWith('.module.css') ? {} : frontend(name)) });
   return module.exports;
 }
 test('password and recovery requests use same-origin bodies, never secrets in URLs or JS session tokens', async () => {

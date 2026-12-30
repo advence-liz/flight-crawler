@@ -1,5 +1,6 @@
 import type { ChatTransport, UIMessage, UIMessageChunk } from 'ai';
 import { getGuestTripConversation, getTripConversation, sendGuestTripMessage, sendTripMessage, SiteRequestError, type TripConversationTurn } from './site-auth';
+import { anyAbortSignal, timeoutAbortSignal } from './abort-signal';
 import type { TripAgentReply } from './ai-trip';
 import type { TripProcessStep } from '../utils/trip-process';
 
@@ -48,7 +49,7 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
       active?.abort(new Error('请求已切换'));
       const operation = new AbortController(); active = operation;
       const input = { id: message.id, text: tripMessageText(message), sessionId: message.metadata?.sessionId ?? null };
-      const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(65_000), ...(abortSignal ? [abortSignal] : [])]);
+      const signal = anyAbortSignal(operation.signal, timeoutAbortSignal(65_000), ...(abortSignal ? [abortSignal] : []));
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       let cancelled = false;
       return new ReadableStream<UIMessageChunk>({
@@ -266,4 +267,5 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
 
 export const tripChatTransport = createTripChatTransport({ fetch: (...args) => fetch(...args), send: sendTripMessage, get: getTripConversation });
 export const guestTripChatTransport = createTripChatTransport({ fetch: (...args) => fetch(...args), send: sendGuestTripMessage,
-  get: getGuestTripConversation, replay: false, paths: { stream: '/api/routes/ai-trip/guest/conversation/stream' } });
+  get: getGuestTripConversation, paths: { stream: '/api/routes/ai-trip/guest/conversation/stream',
+    replay: '/api/routes/ai-trip/guest/conversation/requests' } });

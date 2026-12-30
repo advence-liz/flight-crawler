@@ -1,5 +1,6 @@
 import type { AiTripResults, TripAgentReply, TripSearchCriteria } from './ai-trip';
 import type { AllTripCosts } from './trip-cost';
+import { anyAbortSignal, timeoutAbortSignal } from './abort-signal';
 
 export const getTripCosts = (signal?: AbortSignal) => request<AllTripCosts>('/routes/ai-trip/costs', 'GET', undefined, 15_000, signal);
 
@@ -12,9 +13,9 @@ export class SiteRequestError extends Error {
 
 // Account authentication is same-origin so browsers accept the HttpOnly session cookie.
 async function request<T>(path: string, method = 'GET', data?: object, timeout = 15_000, signal?: AbortSignal): Promise<T> {
-  const timeoutSignal = AbortSignal.timeout(timeout);
+  const timeoutSignal = timeoutAbortSignal(timeout);
   const response = await fetch(`/api${path}`, { method, credentials: 'same-origin', cache: 'no-store',
-    signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal, ...(data !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) });
+    signal: signal ? anyAbortSignal(signal, timeoutSignal) : timeoutSignal, ...(data !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }) });
   if (response.status === 204) return undefined as T;
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new SiteRequestError(response.status, typeof result.message === 'string' ? result.message : '请求失败');

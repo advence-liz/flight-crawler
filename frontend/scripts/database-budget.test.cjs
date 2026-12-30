@@ -14,7 +14,8 @@ function load(file, overrides = {}, globals = {}) {
   runInNewContext(ts.transpileModule(readFileSync(resolve(__dirname, file), 'utf8'), { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
   } }).outputText, { module, exports: module.exports, AbortController, AbortSignal, Error, ...globals,
-    require: name => overrides[name] ?? (name.endsWith('.module.css') ? {} : frontend(name)) });
+    require: name => overrides[name] ?? (name === './abort-signal' ? load('../src/api/abort-signal.ts')
+      : name.endsWith('.module.css') ? {} : frontend(name)) });
   return module.exports;
 }
 const { SiteRequestError } = load('../src/api/site-auth.ts');

@@ -106,6 +106,12 @@ const puppeteer = backend('puppeteer');
       await page.type(composer, text);
       await page.keyboard.press('Enter');
     };
+    let streamRequestId;
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/api/routes/ai-trip/guest/conversation/stream')) {
+        try { streamRequestId = JSON.parse(request.postData() || '{}').id; } catch { /* Ignore malformed probes. */ }
+      }
+    });
     const answered = count => page.waitForFunction((selector, expected) => {
       const turns = document.querySelectorAll('[role=log][aria-label="游客行程助手对话"] article');
       return !document.querySelector(selector)?.disabled && turns.length === expected * 2
@@ -115,6 +121,25 @@ const puppeteer = backend('puppeteer');
     await answered(1);
     assert.equal(calls, 1);
     assert.match(await page.$eval('[data-testid=guest-trip-workbench]', node => node.textContent), /最终回答 · 游客临时对话/);
+    assert.ok(streamRequestId, 'guest stream request id missing');
+    const guestHeaders = { cookie: `sx_trip_guest=${guestCookie.value}` };
+    const restored = await (await fetch(guestRequestUrl, { headers: guestHeaders })).json();
+    assert.ok(restored.sessionId, 'guest conversation session missing');
+    const replayUrl = `${origin}/api/routes/ai-trip/guest/conversation/requests/${streamRequestId}/stream?after=0&sessionId=${restored.sessionId}`;
+    const replayResponse = await fetch(replayUrl, { headers: { ...guestHeaders, accept: 'text/event-stream' } });
+    assert.equal(replayResponse.status, 200);
+    assert.match(replayResponse.headers.get('content-type') || '', /text\/event-stream/);
+    const replayFrames = (await replayResponse.text()).split('\n\n').filter(Boolean).map(frame => JSON.parse(frame.slice(6)));
+    assert.deepEqual(replayFrames.map(frame => frame.id), replayFrames.map((_, index) => index + 1));
+    assert.ok(replayFrames.every(frame => frame.requestId === streamRequestId));
+    assert.equal(replayFrames.at(-1).event.type, 'result');
+    assert.match(replayFrames.at(-1).event.reply.text, /出发城市/);
+    const unknownReplay = await fetch(`${origin}/api/routes/ai-trip/guest/conversation/requests/unknown/stream?sessionId=${restored.sessionId}`, { headers: guestHeaders });
+    assert.equal(unknownReplay.status, 404);
+    const tampered = `${guestCookie.value.slice(0, -1)}${guestCookie.value.endsWith('A') ? 'B' : 'A'}`;
+    const foreignReplay = await fetch(replayUrl, { headers: { cookie: `sx_trip_guest=${tampered}` } });
+    assert.equal(foreignReplay.status, 404);
+    assert.equal(calls, 1, 'reading the guest journal must not call the model');
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('button[aria-label="打开游客行程助手"]');
     await page.click('button[aria-label="打开游客行程助手"]');
