@@ -603,6 +603,11 @@ function FlightMap() {
     }));
   };
 
+  // 移动端地图按卡片宽度适配后，竖直方向多余空间会变成上下大片留白。
+  // 中国地图底图（含南海诸岛）宽高比约 0.93，旧高度 70vh 在竖屏手机上会让地图只占一半；
+  // 改为跟随可视宽度，使容器接近地图比例，ECharts 默认 10% 边距正好留给工具栏和底部标签。
+  const mapHeight = isMobile ? Math.min(Math.round(window.innerHeight * 0.7), Math.round(window.innerWidth)) : 660;
+
   return (
     <Space direction="vertical" size="large" style={{ width: '100%' }}>
       <header className="pageIntro" style={{ marginBottom: 0 }}>
@@ -761,7 +766,7 @@ function FlightMap() {
               ref={chartRef}
               echarts={echarts}
               option={chartOption}
-              style={{ height: isMobile ? Math.round(window.innerHeight * 0.7) : 660, background: '#0f172a', touchAction: isMobile ? 'none' : undefined }}
+              style={{ height: mapHeight, background: '#0f172a', touchAction: isMobile ? 'none' : undefined }}
               opts={{ renderer: 'canvas', devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2) }}
               showLoading={loading}
               onEvents={stableOnEvents}
@@ -771,7 +776,7 @@ function FlightMap() {
               notMerge={true}
             />
           ) : (
-            <div style={{ height: isMobile ? Math.round(window.innerHeight * 0.7) : 660, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0f172a', color: '#94a3b8' }}>
+            <div style={{ height: mapHeight, display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#0f172a', color: '#94a3b8' }}>
               暂无数据
             </div>
           )}
@@ -783,7 +788,7 @@ function FlightMap() {
             )}
           </div>
           {isMobile && (selectedCity ? (
-            // 选中城市后把「规划路线」固定在屏幕底部：地图占满 70vh，若继续放在地图下方，
+            // 选中城市后把「规划路线」固定在屏幕底部：移动端地图高度接近屏幕宽度，若继续放在地图下方，
             // 按钮会被顶出可视区域，用户看不到也点不到。fixed 定位不占文档流，选中前后地图高度不变。
             <div data-testid="flight-map-selection" role="region" aria-label="已选目的地"
               style={{

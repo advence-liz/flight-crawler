@@ -86,6 +86,14 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
         assert.equal(mapBackground.regions, 35, 'China map must load all 34 provincial regions plus 南海诸岛');
         assert.equal(mapBackground.seriesCoordSys, 'geo', 'route nodes must sit on the geo coordinate system');
         if (mobile && city === '北京') {
+          const mapLayout = await page.evaluate(() => {
+            const container = document.querySelector('.echarts-for-react');
+            const geoView = window.__mapChart._componentsViews.find(view => view.type === 'geo');
+            const rect = geoView.__model.coordinateSystem.getViewRect();
+            return { width: container.clientWidth, viewportWidth: window.innerWidth, height: container.clientHeight, viewHeight: rect.height };
+          });
+          assert.ok(mapLayout.height <= mapLayout.viewportWidth, 'mobile map height must follow its width instead of 70vh');
+          assert.ok(mapLayout.viewHeight / mapLayout.height >= 0.7, 'China map must fill most of the mobile chart height without large vertical gaps');
           const beforeZoom = await page.evaluate(() => window.__mapChart.getOption().geo[0].zoom);
           const bounds = await page.$eval('.echarts-for-react', el => {
             const rect = el.getBoundingClientRect();
@@ -162,7 +170,7 @@ const puppeteer = createRequire(resolve(__dirname, '../../backend/package.json')
           assert.ok(before.symbolSize >= 24, 'mobile node touch targets must be larger than the old 6px mark');
           await page.touchscreen.tap(point.x, point.y);
           await page.waitForFunction(name => document.querySelector('[data-testid="flight-map-selection"]')?.textContent.includes(name), {}, city);
-          // 地图占满 70vh，若「规划路线」仍放在地图下方会被顶出屏幕；选中后它必须固定可见在视口内。
+          // 地图按宽度适配后仍有高度，若「规划路线」仍放在地图下方会被顶出屏幕；选中后它必须固定可见在视口内。
           const planButtonVisible = await page.$eval('[data-testid="flight-map-selection"] button[aria-label="规划路线"]', btn => {
             const rect = btn.getBoundingClientRect();
             return rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth;
