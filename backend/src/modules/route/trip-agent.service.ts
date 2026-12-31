@@ -409,180 +409,326 @@ export class TripAgentService {
     }
   }
 
-  /** Executes exactly one pending tool call and appends its ToolMessage. */
+  /**
+   * Dispatches all tool calls of the current model round together, waits at a
+   * barrier, then applies their results in the original call order. Read-only
+   * calls run concurrently while state transitions stay deterministic for the
+   * model conversation, streamed timeline, and LangGraph checkpoint.
+   */
   async toolStep(exec: AgentExecState, context: AgentStepContext): Promise<AgentExecState> {
-    const call = exec.pendingTools[0];
-    if (!call) return exec;
+    if (!exec.pendingTools.length) return exec;
     const deadline = context.deadline;
     const spans = this.telemetry?.spans;
     const emit = context.emit;
     try {
       if (deadline.aborted) throw new GatewayTimeoutException('行程助手响应超时，请稍后重试');
-      const rest = exec.pendingTools.slice(1);
-      const toolCallId = call.id;
-      if (call.name === TOOL_NAMES.search) {
-        const parsed = searchProposal.safeParse(call.args);
-        if (!parsed.success) throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
-        spans?.proposed(parsed.data);
-        const signature = JSON.stringify(call.args);
-        const { unverifiedConstraints: proposedUnverified, ...flightCriteria } = parsed.data;
-        const proposed = proposedUnverified ?? exec.searchState?.pending ?? exec.request.unverifiedConstraints;
+      type ToolActivityHandle = { sequence: number; done: (status: TripToolEvent['status'], doneSummary: string, outcome?: ToolOutcome) => void };
+      type PreparedSearch = {
+        signature: string;
+        flightCriteria: Omit<z.infer<typeof searchProposal>, 'unverifiedConstraints'>;
+        criteria: SearchState['criteria'];
+        assumption: string;
+        cacheKey: string;
+        cached?: { results: SearchResult; assumption: string };
+      };
+      type ToolRunOutcome = { ok: true; value: unknown } | { ok: false; error: unknown };
+      type PreparedTool = {
+        call: PendingToolCall;
+        sequence: number;
+        activity?: ToolActivityHandle;
+        search?: PreparedSearch;
+        proposedUnverified?: string[];
+        question?: NonNullable<ReturnType<typeof clarify>>;
+        failedSearch?: { signature: string; message: string; pending?: string[] };
+        weather?: ReturnType<typeof weatherQuery.safeParse>;
+        calendar?: ReturnType<typeof calendarQuery.safeParse>;
+        run?: () => Promise<ToolRunOutcome>;
+        outcome?: ToolRunOutcome;
+        fatal?: unknown;
+      };
+      const guard = (task: () => unknown | Promise<unknown>) => async (): Promise<ToolRunOutcome> => {
+        try {
+          return { ok: true, value: await task() };
+        } catch (error) {
+          return { ok: false, error };
+        }
+      };
+      const cache = new Map(exec.searchCache);
+      const startedSearches = new Map<string, () => Promise<ToolRunOutcome>>();
+      const prepared: PreparedTool[] = [];
+      let hasSearchIo = false;
+      for (let index = 0; index < exec.pendingTools.length; index++) {
+        const call = exec.pendingTools[index];
+        const sequence = exec.toolSequence + index + 1;
+        if (call.name === TOOL_NAMES.search) {
+          const parsed = searchProposal.safeParse(call.args);
+          if (!parsed.success) {
+            prepared.push({ call, sequence, fatal: new BadGatewayException('没能完成这次规划，请换一种说法重试') });
+            break;
+          }
+          spans?.proposed(parsed.data);
+          const signature = JSON.stringify(call.args);
+          const { unverifiedConstraints: proposedUnverified, ...flightCriteria } = parsed.data;
+          const failedSearch = exec.lastFailedSearch && exec.lastFailedSearch.signature === signature ? exec.lastFailedSearch : undefined;
+          if (failedSearch) {
+            prepared.push({ call, sequence, failedSearch });
+            break;
+          }
+          const question = clarify(flightCriteria);
+          if (question) {
+            prepared.push({ call, sequence, proposedUnverified, question });
+            break;
+          }
+          const assumed = !flightCriteria.startDate && !flightCriteria.endDate;
+          const criteria = assumed ? { ...flightCriteria, startDate: exec.today,
+            endDate: new Date(Date.parse(exec.today) + (DEFAULT_WINDOW_DAYS - 1) * DAY_MS).toISOString().slice(0, 10) } : flightCriteria;
+          const assumption = assumed ? `你没限定日期，我先按 ${criteria.startDate} 至 ${criteria.endDate} 查找（北京时间）。\n` : '';
+          const cacheKey = JSON.stringify(criteria);
+          const runtime: PreparedSearch = { signature, flightCriteria, criteria, assumption, cacheKey };
+          const activity = this.toolActivityAt(sequence, emit, 'search_round_trips', searchCriteriaSummary(criteria));
+          const cached = cache.get(cacheKey);
+          if (cached) {
+            runtime.cached = cached;
+            prepared.push({ call, sequence, activity, search: runtime, proposedUnverified });
+            continue;
+          }
+          if (!startedSearches.has(cacheKey)) {
+            let shared: Promise<ToolRunOutcome> | undefined;
+            startedSearches.set(cacheKey, () => {
+              shared ??= (async (): Promise<ToolRunOutcome> => {
+                try {
+                  const search = async () => {
+                    const started = performance.now();
+                    const result = await this.planner.search(criteria);
+                    if (context.timings) context.timings.searchMs = Math.round((context.timings.searchMs ?? 0) + performance.now() - started);
+                    spans?.searchResult(result.coverage, result.destinations.length, result.destinations.map(item => item.city));
+                    return result;
+                  };
+                  const results = await (spans ? spans.search(search, criteria) : search());
+                  return { ok: true, value: { results, assumption } };
+                } catch (error) {
+                  return { ok: false, error };
+                }
+              })();
+              return shared;
+            });
+          }
+          hasSearchIo = true;
+          prepared.push({ call, sequence, activity, search: runtime, proposedUnverified,
+            run: startedSearches.get(cacheKey)! });
+          continue;
+        }
+        if (call.name === TOOL_NAMES.weather) {
+          const query = weatherQuery.safeParse(call.args);
+          const activity = this.toolActivityAt(sequence, emit, 'get_weather', query.success
+            ? `${query.data.city} · ${query.data.startDate} 至 ${query.data.endDate} · ${weatherThresholdText(query.data)}`
+            : '参数格式不正确');
+          prepared.push({ call, sequence, activity, weather: query,
+            run: guard(() => this.runWeatherTool(call.args)) });
+          continue;
+        }
+        if (call.name === TOOL_NAMES.coverage) {
+          const activity = this.toolActivityAt(sequence, emit, 'get_flight_data_coverage', '读取航班快照覆盖范围');
+          const parsedArgs = coverageQuery.safeParse(call.args);
+          prepared.push({ call, sequence, activity,
+            run: guard(() => parsedArgs.success ? this.runCoverageTool()
+              : { error: 'invalid_coverage_query', message: '不需要参数，请传空对象 {}' }) });
+          continue;
+        }
+        if (call.name === TOOL_NAMES.calendar) {
+          const parsedCalendar = calendarQuery.safeParse(call.args);
+          const activity = this.toolActivityAt(sequence, emit, 'get_travel_calendar', parsedCalendar.success
+            ? `${parsedCalendar.data.startDate} 至 ${parsedCalendar.data.endDate}` : '参数格式不正确');
+          prepared.push({ call, sequence, activity, calendar: parsedCalendar,
+            run: guard(() => this.runCalendarTool(call.args)) });
+          continue;
+        }
+        prepared.push({ call, sequence, fatal: new BadGatewayException('没能完成这次规划，请换一种说法重试') });
+        break;
+      }
+      let lastStage = exec.lastStage;
+      if (hasSearchIo) {
+        spans?.phase('search');
+        lastStage = this.emitProgress(lastStage, emit, 'searching');
+      }
+      const running = prepared.filter((entry): entry is PreparedTool & { run: () => Promise<ToolRunOutcome> } => entry.run !== undefined);
+      await Promise.all(running.map(async entry => { entry.outcome = await entry.run(); }));
+      if (deadline.aborted) throw new GatewayTimeoutException('行程助手响应超时，请稍后重试');
+      const pendingFor = (proposedUnverified: string[] | undefined, state: SearchState | undefined) => {
+        const proposed = proposedUnverified ?? state?.pending ?? exec.request.unverifiedConstraints;
         const carriedWeather = cancelsWeather(exec.latestUserText) ? []
-          : (exec.searchState?.pending ?? []).filter(text => parseWeatherThreshold(text) !== null && !(proposed ?? []).includes(text));
-        const pending = carriedWeather.length ? [...(proposed ?? []), ...carriedWeather] : proposed;
-        const metadata = pending === undefined ? {} : { unverifiedConstraints: pending };
-        if (exec.lastFailedSearch && exec.lastFailedSearch.signature === signature) {
+          : (state?.pending ?? []).filter(text => parseWeatherThreshold(text) !== null && !(proposed ?? []).includes(text));
+        return carriedWeather.length ? [...(proposed ?? []), ...carriedWeather] : proposed;
+      };
+      let searchState = exec.searchState;
+      let weatherFailures = [...exec.weatherFailures];
+      let lastFailedSearch = exec.lastFailedSearch;
+      let toolSequence = exec.toolSequence;
+      const conversation = [...exec.conversation];
+      let final: AgentFinal | undefined;
+      for (const entry of prepared) {
+        const { call, sequence } = entry;
+        if (entry.fatal !== undefined) throw entry.fatal;
+        if (entry.failedSearch) {
           spans?.outcome('invalid_criteria');
           spans?.clarification('search_validation');
-          const detail = exec.lastFailedSearch.message.replace(/[。.!！]+$/, '');
-          return { ...exec, pendingTools: [], final: { reply: { text: `${detail}。你可以直接补充或更正，我再查。`, ...(exec.lastFailedSearch.pending === undefined ? {} : { unverifiedConstraints: exec.lastFailedSearch.pending }) } } };
+          const detail = entry.failedSearch.message.replace(/[。.!！]+$/, '');
+          final = { reply: { text: `${detail}。你可以直接补充或更正，我再查。`, ...(entry.failedSearch.pending === undefined ? {} : { unverifiedConstraints: entry.failedSearch.pending }) } };
+          break;
         }
-        const question = clarify(flightCriteria);
-        if (question) {
+        if (entry.question) {
           spans?.outcome('invalid_criteria');
-          spans?.clarification(question.reason);
-          return { ...exec, pendingTools: [], final: { reply: { text: question.text, ...metadata } } };
+          spans?.clarification(entry.question.reason);
+          const pending = pendingFor(entry.proposedUnverified, searchState);
+          final = { reply: { text: entry.question.text, ...(pending === undefined ? {} : { unverifiedConstraints: pending }) } };
+          break;
         }
-        const assumed = !flightCriteria.startDate && !flightCriteria.endDate;
-        const criteria = assumed ? { ...flightCriteria, startDate: exec.today,
-          endDate: new Date(Date.parse(exec.today) + (DEFAULT_WINDOW_DAYS - 1) * DAY_MS).toISOString().slice(0, 10) } : flightCriteria;
-        const assumption = assumed ? `你没限定日期，我先按 ${criteria.startDate} 至 ${criteria.endDate} 查找（北京时间）。\n` : '';
-        const searchActivity = this.toolActivity(exec, emit, 'search_round_trips', searchCriteriaSummary(criteria));
-        const sequence = searchActivity.sequence;
-        const cacheKey = JSON.stringify(criteria);
-        const cache = new Map(exec.searchCache);
-        let cached = cache.get(cacheKey);
-        let lastStage = exec.lastStage;
-        if (!cached) {
-          try {
-            spans?.phase('search');
-            const search = async () => {
-              const started = performance.now();
-              lastStage = this.emitProgress(lastStage, emit, 'searching');
-              const result = await this.planner.search(criteria);
-              if (context.timings) context.timings.searchMs = Math.round((context.timings.searchMs ?? 0) + performance.now() - started);
-              spans?.searchResult(result.coverage, result.destinations.length, result.destinations.map(item => item.city));
-              return result;
-            };
-            const results = await (spans ? spans.search(search, criteria) : search());
-            cached = { results, assumption };
-            cache.set(cacheKey, cached);
-          } catch (error) {
-            if (error instanceof BadRequestException) {
-              searchActivity.done('failed', '查询条件未通过校验', 'error');
-              const lastFailedSearch = { signature, message: error.message, pending };
-              const toolMessage = new ToolMessage({
-                content: JSON.stringify({ error: 'invalid_search_criteria', message: error.message.replace(/[。.!！]+$/, '') }),
-                tool_call_id: toolCallId, name: call.name,
-              });
-              return { ...exec, lastStage, toolSequence: sequence, lastFailedSearch, pendingTools: rest, conversation: [...exec.conversation, toolMessage] };
+        const toolCallId = call.id;
+        if (call.name === TOOL_NAMES.search) {
+          const runtime = entry.search!;
+          const pending = pendingFor(entry.proposedUnverified, searchState);
+          let resolved = runtime.cached;
+          if (!resolved) {
+            const outcome = entry.outcome;
+            if (!outcome) throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
+            if (!outcome.ok) {
+              const error = outcome.error;
+              if (error instanceof BadRequestException) {
+                entry.activity?.done('failed', '查询条件未通过校验', 'error');
+                lastFailedSearch = { signature: runtime.signature, message: error.message, pending };
+                conversation.push(new ToolMessage({
+                  content: JSON.stringify({ error: 'invalid_search_criteria', message: error.message.replace(/[。.!！]+$/, '') }),
+                  tool_call_id: toolCallId, name: call.name,
+                }));
+                toolSequence = sequence;
+                continue;
+              }
+              entry.activity?.done('failed', '航班搜索暂不可用', 'error');
+              if (error instanceof HttpException) throw error;
+              throw new BadGatewayException('航班搜索暂不可用，请稍后重试');
             }
-            searchActivity.done('failed', '航班搜索暂不可用', 'error');
-            if (error instanceof HttpException) throw error;
-            throw new BadGatewayException('航班搜索暂不可用，请稍后重试');
+            resolved = outcome.value as { results: SearchResult; assumption: string };
+            cache.set(runtime.cacheKey, resolved);
           }
-        }
-        const searchState: SearchState = { criteria, results: cached.results, pending, assumption: cached.assumption };
-        const excludedCities = this.excludeWeatherFailures(searchState, exec.weatherFailures);
-        const destinations = searchState.results.destinations;
-        if (cached.results.coverage === 'none') {
-          searchActivity.done('completed', '数据未覆盖该日期范围', 'unverified');
-        } else if (!destinations.length) {
-          searchActivity.done('completed', excludedCities.length
-            ? `未找到候选 · 已排除：${excludedCities.join('、')}` : '未找到匹配的往返候选',
-          excludedCities.length ? 'excluded' : 'empty');
-        } else {
-          const cities = destinations.map(item => item.city);
-          const shown = `${cities.slice(0, 6).join('、')}${cities.length > 6 ? ' 等' : ''}`;
-          searchActivity.done('completed', excludedCities.length
-            ? `找到 ${cities.length} 个候选：${shown} · 已排除：${excludedCities.join('、')}`
-            : `找到 ${cities.length} 个候选：${shown}`, excludedCities.length ? 'excluded' : 'ok');
-        }
-        spans?.outcome(cached.results.coverage === 'none' ? 'outside_coverage' : searchState.results.destinations.length ? 'matches' : 'no_matches');
-        const toolMessage = new ToolMessage({
-          content: JSON.stringify(searchToolPayload(searchState)), tool_call_id: toolCallId, name: call.name,
-        });
-        return { ...exec, lastStage, searchState, searchCache: [...cache.entries()], lastFailedSearch: undefined,
-          toolSequence: sequence, pendingTools: rest, conversation: [...exec.conversation, toolMessage] };
-      }
-      if (call.name === TOOL_NAMES.weather) {
-        const query = weatherQuery.safeParse(call.args);
-        const weatherActivity = this.toolActivity(exec, emit, 'get_weather', query.success
-          ? `${query.data.city} · ${query.data.startDate} 至 ${query.data.endDate} · ${weatherThresholdText(query.data)}`
-          : '参数格式不正确');
-        const sequence = weatherActivity.sequence;
-        const result = await this.runWeatherTool(call.args);
-        let searchState = exec.searchState;
-        const weatherFailures = [...exec.weatherFailures];
-        if (!query.success) {
-          weatherActivity.done('failed', '天气查询参数不正确', 'error');
-        } else if (result && typeof result === 'object' && 'error' in result && typeof result.error === 'string') {
-          weatherActivity.done('failed', result.error === 'weather_query_rejected' ? '城市或日期暂不支持' : '天气服务暂不可用', 'error');
-        } else if (result && typeof result === 'object' && 'requirementMet' in result) {
-          const city = 'city' in result && typeof result.city === 'string' ? result.city : query.data.city;
-          const days = 'days' in result && Array.isArray(result.days) ? result.days.length : 0;
-          const coverage = 'coverage' in result && typeof result.coverage === 'string' ? result.coverage : 'none';
-          if (result.requirementMet === false) {
-            const failingDates = 'failingDates' in result && Array.isArray(result.failingDates)
-              ? result.failingDates.filter((date: unknown): date is string => typeof date === 'string') : undefined;
-            const failure: WeatherFailure = { city: query.data.city, startDate: query.data.startDate, endDate: query.data.endDate,
-              ...(failingDates?.length ? { failingDates } : {}) };
-            weatherFailures.push(failure);
-            let removed: string[] = [];
-            if (searchState) {
-              searchState = { ...searchState };
-              removed = this.excludeWeatherFailures(searchState, [failure]);
-            }
-            const detail = failingDates?.length
-              ? `不满足日期：${failingDates.slice(0, 4).join('、')}${failingDates.length > 4 ? ' 等' : ''}`
-              : '存在不满足的日期';
-            weatherActivity.done('completed', `${city} · ${detail}${removed.length ? ` · 已排除候选：${removed.join('、')}` : ''}`, 'excluded');
-          } else if (result.requirementMet === true) {
-            weatherActivity.done('completed', `${city} · ${days} 天预报满足要求`, 'ok');
+          const nextSearchState: SearchState = { criteria: runtime.criteria, results: resolved.results, pending, assumption: resolved.assumption };
+          searchState = nextSearchState;
+          const excludedCities = this.excludeWeatherFailures(nextSearchState, weatherFailures);
+          const destinations = nextSearchState.results.destinations;
+          if (resolved.results.coverage === 'none') {
+            entry.activity?.done('completed', '数据未覆盖该日期范围', 'unverified');
+          } else if (!destinations.length) {
+            entry.activity?.done('completed', excludedCities.length
+              ? `未找到候选 · 已排除：${excludedCities.join('、')}` : '未找到匹配的往返候选',
+            excludedCities.length ? 'excluded' : 'empty');
           } else {
-            const hasThreshold = query.data.minDailyHighC != null || query.data.maxDailyHighC != null || query.data.minDailyLowC != null;
-            weatherActivity.done('completed', hasThreshold
-              ? `${city} · ${coverage === 'none' ? '无预报覆盖' : '部分日期无预报，暂未核验'}`
-              : `${city} · 已返回 ${days} 天天气预报`, hasThreshold ? 'unverified' : 'ok');
+            const cities = destinations.map(item => item.city);
+            const shown = `${cities.slice(0, 6).join('、')}${cities.length > 6 ? ' 等' : ''}`;
+            entry.activity?.done('completed', excludedCities.length
+              ? `找到 ${cities.length} 个候选：${shown} · 已排除：${excludedCities.join('、')}`
+              : `找到 ${cities.length} 个候选：${shown}`, excludedCities.length ? 'excluded' : 'ok');
           }
-        } else {
-          weatherActivity.done('failed', '天气查询未返回有效结果', 'error');
+          spans?.outcome(resolved.results.coverage === 'none' ? 'outside_coverage' : nextSearchState.results.destinations.length ? 'matches' : 'no_matches');
+          conversation.push(new ToolMessage({
+            content: JSON.stringify(searchToolPayload(nextSearchState)), tool_call_id: toolCallId, name: call.name,
+          }));
+          lastFailedSearch = undefined;
+          toolSequence = sequence;
+          continue;
         }
-        const toolMessage = new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name });
-        return { ...exec, searchState, weatherFailures, toolSequence: sequence, pendingTools: rest, conversation: [...exec.conversation, toolMessage] };
-      }
-      if (call.name === TOOL_NAMES.coverage) {
-        const coverageActivity = this.toolActivity(exec, emit, 'get_flight_data_coverage', '读取航班快照覆盖范围');
-        const sequence = coverageActivity.sequence;
-        const parsedArgs = coverageQuery.safeParse(call.args);
-        const result = parsedArgs.success ? await this.runCoverageTool() : { error: 'invalid_coverage_query', message: '不需要参数，请传空对象 {}' };
-        if (result && typeof result === 'object' && 'error' in result) {
-          coverageActivity.done('failed', '航班快照范围暂不可用', 'error');
-        } else {
-          const range = result && typeof result === 'object' && 'range' in result
-            ? result.range as { minDate?: string | null; maxDate?: string | null } | undefined : undefined;
-          coverageActivity.done('completed', range?.minDate && range?.maxDate
-            ? `覆盖 ${range.minDate} 至 ${range.maxDate}` : '暂无航班快照覆盖', range?.minDate && range?.maxDate ? 'ok' : 'empty');
+        if (call.name === TOOL_NAMES.weather) {
+          const query = entry.weather!;
+          const activity = entry.activity!;
+          const outcome = entry.outcome;
+          if (!outcome) throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
+          if (!outcome.ok) {
+            activity.done('failed', '天气服务暂不可用', 'error');
+            throw outcome.error;
+          }
+          const result = outcome.value;
+          if (!query.success) {
+            activity.done('failed', '天气查询参数不正确', 'error');
+          } else if (result && typeof result === 'object' && 'error' in result && typeof result.error === 'string') {
+            activity.done('failed', result.error === 'weather_query_rejected' ? '城市或日期暂不支持' : '天气服务暂不可用', 'error');
+          } else if (result && typeof result === 'object' && 'requirementMet' in result) {
+            const city = 'city' in result && typeof result.city === 'string' ? result.city : query.data.city;
+            const days = 'days' in result && Array.isArray(result.days) ? result.days.length : 0;
+            const coverage = 'coverage' in result && typeof result.coverage === 'string' ? result.coverage : 'none';
+            if (result.requirementMet === false) {
+              const failingDates = 'failingDates' in result && Array.isArray(result.failingDates)
+                ? result.failingDates.filter((date: unknown): date is string => typeof date === 'string') : undefined;
+              const failure: WeatherFailure = { city: query.data.city, startDate: query.data.startDate, endDate: query.data.endDate,
+                ...(failingDates?.length ? { failingDates } : {}) };
+              weatherFailures = [...weatherFailures, failure];
+              let removed: string[] = [];
+              if (searchState) {
+                searchState = { ...searchState };
+                removed = this.excludeWeatherFailures(searchState, [failure]);
+              }
+              const detail = failingDates?.length
+                ? `不满足日期：${failingDates.slice(0, 4).join('、')}${failingDates.length > 4 ? ' 等' : ''}`
+                : '存在不满足的日期';
+              activity.done('completed', `${city} · ${detail}${removed.length ? ` · 已排除候选：${removed.join('、')}` : ''}`, 'excluded');
+            } else if (result.requirementMet === true) {
+              activity.done('completed', `${city} · ${days} 天预报满足要求`, 'ok');
+            } else {
+              const hasThreshold = query.data.minDailyHighC != null || query.data.maxDailyHighC != null || query.data.minDailyLowC != null;
+              activity.done('completed', hasThreshold
+                ? `${city} · ${coverage === 'none' ? '无预报覆盖' : '部分日期无预报，暂未核验'}`
+                : `${city} · 已返回 ${days} 天天气预报`, hasThreshold ? 'unverified' : 'ok');
+            }
+          } else {
+            activity.done('failed', '天气查询未返回有效结果', 'error');
+          }
+          conversation.push(new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name }));
+          toolSequence = sequence;
+          continue;
         }
-        const toolMessage = new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name });
-        return { ...exec, toolSequence: sequence, pendingTools: rest, conversation: [...exec.conversation, toolMessage] };
-      }
-      if (call.name === TOOL_NAMES.calendar) {
-        const parsedCalendar = calendarQuery.safeParse(call.args);
-        const calendarActivity = this.toolActivity(exec, emit, 'get_travel_calendar', parsedCalendar.success
-          ? `${parsedCalendar.data.startDate} 至 ${parsedCalendar.data.endDate}` : '参数格式不正确');
-        const sequence = calendarActivity.sequence;
-        const result = this.runCalendarTool(call.args);
-        if ('error' in result) {
-          calendarActivity.done('failed', '日期范围或时间无效', 'error');
-        } else {
-          const holidays = result.holidays.length;
-          calendarActivity.done('completed', `${result.startDate} 至 ${result.endDate} · ${result.noLeaveNeeded ? '无需请假' : `需请假 ${result.leaveDays} 天`}${holidays ? ` · 节假日 ${holidays} 天` : ''}`, 'ok');
+        if (call.name === TOOL_NAMES.coverage) {
+          const activity = entry.activity!;
+          const outcome = entry.outcome;
+          if (!outcome) throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
+          if (!outcome.ok) {
+            activity.done('failed', '航班快照范围暂不可用', 'error');
+            throw outcome.error;
+          }
+          const result = outcome.value;
+          if (result && typeof result === 'object' && 'error' in result) {
+            activity.done('failed', '航班快照范围暂不可用', 'error');
+          } else {
+            const range = result && typeof result === 'object' && 'range' in result
+              ? result.range as { minDate?: string | null; maxDate?: string | null } | undefined : undefined;
+            activity.done('completed', range?.minDate && range?.maxDate
+              ? `覆盖 ${range.minDate} 至 ${range.maxDate}` : '暂无航班快照覆盖', range?.minDate && range?.maxDate ? 'ok' : 'empty');
+          }
+          conversation.push(new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name }));
+          toolSequence = sequence;
+          continue;
         }
-        const toolMessage = new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name });
-        return { ...exec, toolSequence: sequence, pendingTools: rest, conversation: [...exec.conversation, toolMessage] };
+        if (call.name === TOOL_NAMES.calendar) {
+          const activity = entry.activity!;
+          const outcome = entry.outcome;
+          if (!outcome) throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
+          if (!outcome.ok) {
+            activity.done('failed', '日期范围或时间无效', 'error');
+            throw outcome.error;
+          }
+          const result = outcome.value as ReturnType<TripAgentService['runCalendarTool']>;
+          if ('error' in result) {
+            activity.done('failed', '日期范围或时间无效', 'error');
+          } else {
+            const holidays = result.holidays.length;
+            activity.done('completed', `${result.startDate} 至 ${result.endDate} · ${result.noLeaveNeeded ? '无需请假' : `需请假 ${result.leaveDays} 天`}${holidays ? ` · 节假日 ${holidays} 天` : ''}`, 'ok');
+          }
+          conversation.push(new ToolMessage({ content: JSON.stringify(result), tool_call_id: toolCallId, name: call.name }));
+          toolSequence = sequence;
+          continue;
+        }
+        throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
       }
-      throw new BadGatewayException('没能完成这次规划，请换一种说法重试');
+      return {
+        ...exec, lastStage, searchState, weatherFailures, searchCache: [...cache.entries()],
+        lastFailedSearch, toolSequence, pendingTools: [], conversation, ...(final ? { final } : {}),
+      };
     } catch (error) {
       throw this.stepError(error, deadline);
     }
@@ -658,8 +804,7 @@ export class TripAgentService {
   }
 
   // Fixed server-side summaries only: never expose model planning text or raw tool arguments.
-  private toolActivity(exec: AgentExecState, emit: TripStreamObserver | undefined, name: TripToolName, summary: string) {
-    const sequence = exec.toolSequence + 1;
+  private toolActivityAt(sequence: number, emit: TripStreamObserver | undefined, name: TripToolName, summary: string) {
     const id = `t${sequence}`;
     const report = (status: TripToolEvent['status'], doneSummary: string, outcome?: ToolOutcome) => {
       if (!emit) return;
@@ -668,6 +813,10 @@ export class TripAgentService {
     };
     report('running', summary);
     return { sequence, done: report };
+  }
+
+  private toolActivity(exec: AgentExecState, emit: TripStreamObserver | undefined, name: TripToolName, summary: string) {
+    return this.toolActivityAt(exec.toolSequence + 1, emit, name, summary);
   }
 
   private buildTools(allowMemory: boolean) {

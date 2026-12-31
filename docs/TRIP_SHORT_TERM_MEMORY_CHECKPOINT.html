@@ -65,7 +65,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 </head>
 <body>
 <main class="wrap">
-  <div class="mast"><strong>行程助手 · Checkpoint 存什么、如何恢复</strong><span class="status">源码核对 · 2026-12-24（会话级线程）</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
+  <div class="mast"><strong>行程助手 · Checkpoint 存什么、如何恢复</strong><span class="status">源码核对 · 2026-12-31（会话级线程，含并行工具扇出）</span><button type="button" class="theme" id="theme-toggle">切换主题</button></div>
 
   <header class="hero">
     <div class="thesis">Checkpoint = 当前这段对话的「可恢复运行状态快照」；恢复 = 按 <code>sessionThread</code> 找回它，还原成模型上下文，或从上次完成的步骤续跑。</div>
@@ -126,7 +126,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <path class="edge" d="M670 328 H690" marker-end="url(#a-arrow)"/>
         <path class="edge dash" d="M572 276 C572 246, 356 246, 356 276" marker-end="url(#a-arrow)"/>
         <text class="small" x="410" y="240">model ↔ tool 最多循环 10 轮</text>
-        <text class="small" x="62" y="398">route(exec)：model → tool（有工具）/ finalize（无工具）；tool → tool（本批还有）/ model（本批做完）/ finalize（终止分支）。每个 superstep 完成各写一个 Checkpoint（另含入口 input 快照）。</text>
+        <text class="small" x="62" y="398">route(exec)：model → tool（有工具）/ finalize（无工具）；tool → model（同批工具并行扇出并汇总）/ finalize（终止分支）。每个 superstep 完成各写一个 Checkpoint（另含入口 input 快照）。</text>
         <path class="edge" d="M500 410 V446" marker-end="url(#a-arrow)"/>
         <text class="label" x="514" y="432">每个 superstep 写 Checkpoint；整轮返回后归档历史并写偏好（如有）</text>
 
@@ -138,7 +138,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <text class="small" x="76" y="534">checkpoints</text>
         <text class="small" x="76" y="552">checkpoint_blobs</text>
         <text class="small" x="76" y="570">checkpoint_writes</text>
-        <text class="minor" x="76" y="594">每模型步 / 只读工具各一 · sync</text>
+        <text class="minor" x="76" y="594">每模型步 / 每批只读工具各一 · sync</text>
 
         <rect class="box" x="285" y="488" width="212" height="124" rx="6"/>
         <text x="301" y="512" font-weight="600" font-size="13">业务历史表</text>
@@ -164,7 +164,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
         <text class="small" x="62" y="660">旁路：Langfuse 观测（仅脱敏诊断） · 模型金额账本（每次 HTTP 尝试预留） · 航班 SQLite 快照（只读）</text>
       </svg>
-    </div><figcaption>Checkpoint 只是「持久化层」四块之一；完整原文在业务历史表、个人偏好与流式事件都在各自独立存储，不属于 Checkpoint。执行核心从单 answer 节点升级为 4 节点图，checkpoint 颗粒度随之从「只有入口/收尾快照」变为「每模型步 / 每个只读工具各一个」。</figcaption></figure>
+    </div><figcaption>Checkpoint 只是「持久化层」四块之一；完整原文在业务历史表、个人偏好与流式事件都在各自独立存储，不属于 Checkpoint。执行核心从单 answer 节点升级为 4 节点图，checkpoint 颗粒度随之从「只有入口/收尾快照」变为「每模型步 / 每批只读工具各一个」（同轮多个 tool_calls 在 tool 节点内并行扇出后一次提交）。</figcaption></figure>
 
     <h3 style="margin-top:28px">LangGraph 是什么（一分钟）</h3>
     <p class="lead">LangGraph 是把 LLM 应用编排成「图 / 状态机」的库（本项目用 JS 版 <code>@langchain/langgraph</code>）。它不写业务逻辑，只回答三件事：<strong>有哪些节点</strong>（每个节点是一段可执行的计算）、<strong>节点之间怎么跳</strong>（普通边是固定跳转，条件边用纯函数按当前 state 决定下一跳，因此能表达循环和分支）、<strong>状态怎么持久化</strong>（配一个 checkpointer，每个 superstep 边界落一个 checkpoint）。</p>
@@ -175,7 +175,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <tr><td>node（节点）</td><td>一段计算，输入 state、输出 state 增量</td><td><code>prepare / model / tool / finalize</code></td></tr>
         <tr><td>edge（普通边）</td><td>固定跳转</td><td><code>START→prepare</code>、<code>prepare→model</code>、<code>finalize→END</code></td></tr>
         <tr><td>conditional edge（条件边）</td><td>用纯函数按当前 state 决定下一跳，能表达循环/分支</td><td><code>route(exec)</code>：model → tool / finalize；tool → tool / model / finalize</td></tr>
-        <tr><td>superstep</td><td>一个节点执行完 = 一个 superstep；配 checkpointer 时每个 superstep 边界写一个 checkpoint</td><td>「每模型步 / 每个只读工具一个 checkpoint」的机制来源</td></tr>
+        <tr><td>superstep</td><td>一个节点执行完 = 一个 superstep；配 checkpointer 时每个 superstep 边界写一个 checkpoint</td><td>「每模型步 / 每批只读工具一个 checkpoint」的机制来源</td></tr>
         <tr><td>checkpointer</td><td>持久化 state 快照与「未执行节点」队列</td><td><code>PostgresSaver</code>（<code>trip_chat</code> schema）</td></tr>
         <tr><td><code>getState / invoke(null)</code></td><td>读最近快照的 <code>next</code>（还有哪些节点没跑）/ 从 pending 处续跑</td><td>断点续跑与「放弃半轮」的实现入口</td></tr>
       </tbody>
@@ -202,7 +202,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <rect class="box" x="40" y="216" width="70" height="72" rx="6"/><text x="75" y="256" font-weight="600" font-size="13">START</text>
         <rect class="box" x="140" y="216" width="150" height="72" rx="6"/><text x="158" y="244" font-weight="600" font-size="13">prepare</text><text class="minor" x="158" y="264">拼上下文 / 校验</text>
         <rect class="blue-box" x="320" y="216" width="170" height="72" rx="6"/><text x="338" y="244" font-weight="600" font-size="13">model</text><text class="minor" x="338" y="264">一次 LLM 调用</text>
-        <rect class="teal-box" x="520" y="216" width="170" height="72" rx="6"/><text x="538" y="244" font-weight="600" font-size="13">tool</text><text class="minor" x="538" y="264">执行一个工具</text>
+        <rect class="teal-box" x="520" y="216" width="170" height="72" rx="6"/><text x="538" y="244" font-weight="600" font-size="13">tool</text><text class="minor" x="538" y="264">并行执行本批工具</text>
         <rect class="amber-box" x="720" y="216" width="150" height="72" rx="6"/><text x="738" y="244" font-weight="600" font-size="13">finalize</text><text class="minor" x="738" y="264">回复 + 落 turns</text>
         <rect class="box" x="900" y="216" width="60" height="72" rx="6"/><text x="930" y="256" font-weight="600" font-size="13">END</text>
         <path class="edge" d="M110 252 H140" marker-end="url(#c-arrow)"/>
@@ -212,7 +212,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
         <path class="edge" d="M870 252 H900" marker-end="url(#c-arrow)"/>
         <path class="edge dash" d="M605 216 C605 186, 405 186, 405 216" marker-end="url(#c-arrow)"/>
         <text class="small" x="392" y="182">tool → model（再做一轮）</text>
-        <text class="small" x="40" y="322">tool → tool 自环：一次多个 tool_calls 逐个执行 · model / tool 都可直接 → finalize · 每个 superstep 写 1 个 checkpoint</text>
+        <text class="small" x="40" y="322">tool 节点内 Promise.all 并行扇出 + barrier 汇总（同轮多个 tool_calls 并发执行、按原调用顺序提交）· 每个 superstep 写 1 个 checkpoint</text>
         <text class="small" x="40" y="342">崩溃从最后完成的 step 续跑（同一消息 resume；换消息则丢弃半轮），不重付已完成步骤的模型费</text>
       </svg>
     </div><figcaption>同一条循环，两种位置：旧实现放在单个节点内部（对 LangGraph 不可见，一轮一个 checkpoint）；新实现放在图的边上（每个 superstep 一个 checkpoint，可断点续跑）。</figcaption></figure>
@@ -222,7 +222,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
       <tbody>
         <tr><td>图拓扑</td><td><code>START → answer → END</code></td><td><code>START → prepare → model ⇄ tool → finalize → END</code></td></tr>
         <tr><td>工具循环位置</td><td><code>answer</code> 函数体里的 <code>for(;;)</code>，LangGraph 不可见</td><td>条件边 <code>route(exec)</code>，LangGraph 可见</td></tr>
-        <tr><td>checkpoint 颗粒度</td><td>只有入口/收尾快照，无工具中间态（每轮 3 行）</td><td>每模型步 / 只读工具各 1 个（getStateHistory = supersteps + 2 行）</td></tr>
+        <tr><td>checkpoint 颗粒度</td><td>只有入口/收尾快照，无工具中间态（每轮 3 行）</td><td>每模型步 / 每批只读工具各 1 个（getStateHistory = supersteps + 2 行）</td></tr>
         <tr><td>崩溃后</td><td>整轮作废，用户整轮重试</td><td>从最后完成的 step 续跑（同消息）</td></tr>
         <tr><td>进行态</td><td>无（循环中间态只活在内存）</td><td><code>exec</code> channel 持久化 in-flight 状态</td></tr>
         <tr><td>防重复计费</td><td>claim-once + 非终态拒绝 + 整轮重试</td><td>同上，且续跑不再重付已完成步骤的模型费</td></tr>
@@ -237,7 +237,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
   <section class="section" id="what">
     <div class="section-head"><span class="kicker">一 · Checkpoint 存什么</span><h2>存「状态快照」，收尾态 + 进行态，每步都落</h2><p>一句话：Checkpoint 是这个账号当前对话的<strong>可恢复运行状态快照</strong>。它不存完整聊天记录、不存完整航班库、不存你的个人偏好；它存两类状态——<strong>收尾状态</strong>（一轮结束后留下的 turns / 条件 / 摘要）和<strong>进行态</strong>（<code>exec</code> channel，多节点图跑在半路时的中间态）。</p></div>
 
-    <div class="bl"><b>结论：</b>Checkpoint 存两类内容：① <strong>收尾态</strong>——最近 ≤5 轮的 Turn 副本 + 提炼出的 <code>previous</code> / <code>unverifiedConstraints</code> / <code>summary</code>；② <strong>进行态</strong>——<code>exec</code> channel（in-flight 的 step 状态，如已完成的模型轮数、待执行工具、搜索中间态）。多节点后每个模型 step、每个只读工具（search / weather / coverage / calendar）各落一个；<code>update_trip_requirements</code> / <code>update_travel_memory</code> 在 model 节点内直接产出 <code>final</code>，不进入 tool 节点、没有独立 tool checkpoint。</div>
+    <div class="bl"><b>结论：</b>Checkpoint 存两类内容：① <strong>收尾态</strong>——最近 ≤5 轮的 Turn 副本 + 提炼出的 <code>previous</code> / <code>unverifiedConstraints</code> / <code>summary</code>；② <strong>进行态</strong>——<code>exec</code> channel（in-flight 的 step 状态，如已完成的模型轮数、待执行工具、搜索中间态）。多节点后每个模型 step、每批只读工具（search / weather / coverage / calendar；同轮多个调用并行扇出后 barrier 汇总）各落一个；<code>update_trip_requirements</code> / <code>update_travel_memory</code> 在 model 节点内直接产出 <code>final</code>，不进入 tool 节点、没有独立 tool checkpoint。</div>
 
     <p class="lead">先看「一轮对话的数据结构（Turn）」，再看同一个 Turn 写进 Checkpoint 后落到哪些字段；此外多节点图还多了一个 <code>exec</code> channel 专门存放「跑在半路」的状态。</p>
 
@@ -350,7 +350,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
     <div class="callout"><p><strong>中途 checkpoint 里除了 <code>exec</code>，其余 channel 一个都没少</strong>——它们只是保持「本轮开始前」的值：<code>prepare / model / tool</code> 只写 <code>exec</code>；<code>turns</code> 追加、<code>previous / unverifiedConstraints / summary / summaryThrough</code> 更新、<code>historyCount +1</code>、<code>incoming</code> 清空，都要到 <code>finalize</code> 节点才发生。</p></div>
 
-    <div class="callout"><p><strong>关键点：</strong>① <strong>状态快照而非跨轮过程日志</strong>——<code>exec</code> 存的是「这一刻跑到哪了」的字段快照（round / pendingTools / searchState）；但本轮进行中 <code>exec.conversation</code> 会临时包含 <code>tool_calls</code> 与 <code>ToolMessage</code> 原文，收尾清空；② <strong>每步都落</strong>——从「只有入口/收尾快照」升级为「每个模型 step / 每个只读工具各落一个」，所以崩溃后能从<strong>最后完成的步骤</strong>续跑，不必整轮重来。</p></div>
+    <div class="callout"><p><strong>关键点：</strong>① <strong>状态快照而非跨轮过程日志</strong>——<code>exec</code> 存的是「这一刻跑到哪了」的字段快照（round / pendingTools / searchState）；但本轮进行中 <code>exec.conversation</code> 会临时包含 <code>tool_calls</code> 与 <code>ToolMessage</code> 原文，收尾清空；② <strong>每步/每批都落</strong>——从「只有入口/收尾快照」升级为「每个模型 step / 每批只读工具各落一个」，所以崩溃后能从<strong>最后完成的步骤</strong>续跑，不必整轮重来；正在执行的并行 tool 批次失败时整批重试（只读且幂等）。</p></div>
 
     <div class="table-scroll"><table>
       <thead><tr><th>你可能会以为在 Checkpoint 里</th><th>实际在哪</th><th>原因</th></tr></thead>
@@ -473,7 +473,7 @@ figcaption{font-size:13px;color:var(--muted);margin-top:12px}
 
     <div class="kv"><span>thread_id 派生</span><code>sessionThread = sha256("suixinfei-trip-conversation-session-v1:" + accountKey + ":" + sessionId)</code>，其中 <code>accountKey = sha256("suixinfei-trip-conversation-v1:" + accountId)</code> —— 同一会话任何机器/任何刷新都落到同一 sessionThread，天然能续接；不同会话 / 不同账号互不干扰</div>
     <div class="kv"><span>durability</span><code>'sync'</code> —— 每个 superstep 的 Checkpoint 落库完成，才进入下一步</div>
-    <div class="kv"><span>节点结构</span><code>START → prepare → model ⇄ tool → finalize → END</code> —— 4 节点；每个模型 step / 每个只读工具各一个 Checkpoint（另含入口 input 快照）</div>
+    <div class="kv"><span>节点结构</span><code>START → prepare → model ⇄ tool → finalize → END</code> —— 4 节点；每个模型 step / 每批只读工具各一个 Checkpoint（另含入口 input 快照）</div>
     <div class="kv"><span>递归上限</span><code>2 + MAX_TOOL_ROUNDS×11 = 112</code> —— 超过则整轮 502「行程助手处理步骤超过上限，请简化需求后重试」</div>
 
     <pre class="sql">-- trip_chat schema（真实列；另有 checkpoint_migrations / store 相关表）
@@ -601,7 +601,7 @@ CREATE TABLE trip_chat.checkpoint_writes (
       <div><div class="card"><h3>例 B · Checkpoint 丢了 / 被清理</h3><p>开启 retention 且非 dry-run 时，30 天前的 Checkpoint 才可能被清（pruning 只清理 24h 前、每个 <code>(thread, ns)</code> 保留最新 2 个），或摘要对不上：<code>load()</code> 转去业务历史 <code>archive.header → page(最近 5 轮)</code>（默认入口先经 <code>archive.current</code> 找当前会话），用完整原文重建 <code>turns/摘要/条件</code>，再 <code>updateState</code> 写回 Checkpoint。全程不调模型。</p></div></div>
     </div>
     <div class="columns">
-      <div><div class="card"><h3>例 C · 这一轮跑到一半崩了（新能力：断点续跑）</h3><p>因为每个模型 step / 每个只读工具都落 Checkpoint，崩溃的这一轮<strong>有</strong>中间快照：<code>next</code> 非空、<code>exec</code> 里是跑到哪一步的进行态。<b>同一个消息重试</b> → <code>invoke(null)</code> 从最后完成的步骤续跑，不重付已完成的模型费；<b>换一条新消息</b> → 判定是陈旧半轮，<code>updateState</code> 清 <code>exec/incoming</code> 后当新消息重跑。</p></div></div>
+      <div><div class="card"><h3>例 C · 这一轮跑到一半崩了（新能力：断点续跑）</h3><p>因为每个模型 step / 每批只读工具都落 Checkpoint，崩溃的这一轮<strong>有</strong>中间快照：<code>next</code> 非空、<code>exec</code> 里是跑到哪一步的进行态。<b>同一个消息重试</b> → <code>invoke(null)</code> 从最后完成的步骤续跑，不重付已完成的模型费（未提交的并行 tool 批次整批重试，工具只读且幂等）；<b>换一条新消息</b> → 判定是陈旧半轮，<code>updateState</code> 清 <code>exec/incoming</code> 后当新消息重跑。</p></div></div>
       <div><div class="card"><h3>分工怎么记</h3><p><b>Checkpoint</b> 管「对话状态」+「断点续跑」；<b>业务历史表</b>管「Checkpoint 自己也丢了」的兜底；<b>Journal</b> 管「流式传输」的重放。三层各管一层，只有第一层失效才落到第二层。</p></div></div>
     </div>
   </section>
@@ -644,8 +644,8 @@ CREATE TABLE trip_chat.checkpoint_writes (
       </div>
 
       <div class="msg assistant-msg">
-        <div class="who"><b>tool 节点 · get_weather ×3（顺序执行）</b><span class="tag tool">执行</span><span class="tag ckpt">每个各写 Checkpoint</span></div>
-        <div class="bubble">三个 tool_call 逐个在各自的 tool superstep 执行并各写一个 Checkpoint，结果依次追加为 <code>ToolMessage</code>；待这一批 <code>pendingTools</code> 全部执行完，才从 tool → model 发起下一次模型调用。</div>
+        <div class="who"><b>tool 节点 · get_weather ×3（并行扇出）</b><span class="tag tool">执行</span><span class="tag ckpt">本批共享一个 Checkpoint</span></div>
+        <div class="bubble">三个 tool_call 在同一个 tool 节点内用 <code>Promise.all</code> 并发分发；等齐 barrier 后按原调用顺序合并结果、依次追加为 <code>ToolMessage</code>，整批只写一个 Checkpoint，然后从 tool → model 发起下一次模型调用。搜索结果按条件去重，同条件并发查询共享同一次 SQLite 读取。</div>
       </div>
 
       <div class="msg assistant-msg">
@@ -664,7 +664,7 @@ CREATE TABLE trip_chat.checkpoint_writes (
       </div>
     </div>
 
-    <div class="callout"><p><strong>落点时机：</strong>这一轮按完成节点计：<code>input + prepare + 3×model + 4×tool + finalize</code>；<code>getStateHistory</code> 实际 11 行（还含一条初始 pending 快照）。任何一步（比如第 2 个 <code>get_weather</code>）崩溃，<code>next</code> 都指向未完成节点、<code>exec</code> 里保留已完成的步骤；<strong>同一个消息重试</strong>就从崩溃处续跑，已完成的 1 次搜索 + 1 次天气不会重复扣费。注：<code>finishWithSearch</code> 里还会调用 <code>verifyPendingWeather</code> 对剩余候选做兜底天气核验，它不走 <code>tool</code> 节点、不产生 Checkpoint；<code>update_trip_requirements</code> / <code>update_travel_memory</code> 在 model 节点内直接产出 <code>final</code>，同样没有独立 tool checkpoint。</p></div>
+    <div class="callout"><p><strong>落点时机：</strong>这一轮按完成节点计：<code>input + prepare + 3×model + 2×tool + finalize</code>（3 个天气调用合并为一个 tool 批次）；<code>getStateHistory</code> 行数 = supersteps + 2（还含一条初始 pending 快照）。任何一步崩溃，<code>next</code> 都指向未完成节点、<code>exec</code> 里保留已完成的步骤；<strong>同一个消息重试</strong>就从崩溃处续跑，已完成的搜索步骤不会重复执行；若并行天气批次尚未提交，则整批重试（只读且幂等）。注：<code>finishWithSearch</code> 里还会调用 <code>verifyPendingWeather</code> 对剩余候选做兜底天气核验，它不走 <code>tool</code> 节点、不产生 Checkpoint；<code>update_trip_requirements</code> / <code>update_travel_memory</code> 在 model 节点内直接产出 <code>final</code>，同样没有独立 tool checkpoint。</p></div>
 
     <div class="columns">
       <div><h3>第 2 轮 · 沿用结构化条件</h3><div class="card"><p>用户：“改成下周末，其他照旧。”</p><p style="margin-top:8px">这一轮 <code>previous</code>（上一轮成功的查询条件）被注入提示词，天气要求也作为未取消的 <code>pending</code> 跨轮携带。模型只需改日期，不必重新描述全部条件。</p></div></div>
@@ -725,7 +725,7 @@ text(turns) = [
       <li><b>必要时压缩。</b>已有 5 轮时把最老 1 轮并入滚动摘要（独立模型调用）；压缩失败 → 中止本轮，完整历史仍保留。</li>
       <li><b>prepare 节点拼短期记忆上下文。</b>系统规则 + 北京时间 + <code>summary</code> + 最近 4 轮原文 + <code>previous</code> + <code>unverifiedConstraints</code> + 个人偏好（现读 Store）。写 Checkpoint。</li>
       <li><b>model 节点一次 LLM 调用。</b>模型输出 <code>tool_calls</code> 或最终文本；写 Checkpoint。有工具则进入 tool，无工具则进入 finalize。</li>
-      <li><b>tool 节点执行一个工具。</b>search / weather / coverage / calendar 校验并执行，结果追加为 <code>ToolMessage</code>；每个只读工具写 Checkpoint。整批 <code>pendingTools</code> 执行完才回到 model；最多 10 次模型调用（第 10 次须收尾）。</li>
+      <li><b>tool 节点并行执行一批工具。</b>search / weather / coverage / calendar 校验后在同轮用 <code>Promise.all</code> 并发分发，等齐 barrier 再按原调用顺序合并状态并追加 <code>ToolMessage</code>；整批只写一个 Checkpoint。整批 <code>pendingTools</code> 提交完才回到 model；最多 10 次模型调用（第 10 次须收尾）。</li>
       <li><b>model 收尾 → finalize。</b>模型不再调用工具时，搜索类结果由 <code>finishWithSearch</code> 用确定性摘要拼成最终回复；<code>finalize</code> 做记忆同意检查、仅在有 <code>nativeDeltas</code> 时补发 <code>text-delta</code>、落 <code>turns</code> / 条件并清空 <code>exec</code>。不流式暴露规划中间文本或原始 tool arguments。</li>
       <li><b>归档 + 返回。</b>原文写入 <code>conversation_turns</code>，返回回复与 sessionId。</li>
     </ol>
@@ -737,24 +737,24 @@ text(turns) = [
   <div class="part"><b>第二部分 · 与业内最佳的差异</b><span>脱离本项目，独立说明「商业化 / 大规模 agent」的 checkpoint 颗粒度与编排形态，再逐项对照本项目现状和升级性价比。</span></div>
 
   <section class="section" id="industry">
-    <div class="section-head"><span class="kicker">六 · 与业内最佳的差异</span><h2>颗粒度已对齐，剩余差异在编排与容错</h2><p>核心差异曾经只有一个词：<strong>颗粒度</strong>。本次重构把单 answer 节点的多步 loop 上提成多节点图，checkpoint 颗粒度从「只有入口/收尾快照」对齐到「每模型步 / 每个只读工具一个」。剩下的差异，是商业化 agent 在<strong>并行扇出、人在回路、异步队列与 Saga 补偿</strong>上的能力。</p></div>
+    <div class="section-head"><span class="kicker">六 · 与业内最佳的差异</span><h2>颗粒度已对齐，剩余差异在编排与容错</h2><p>核心差异曾经只有一个词：<strong>颗粒度</strong>。多节点图把单 answer 节点的多步 loop 上提成图上的循环，checkpoint 颗粒度从「只有入口/收尾快照」对齐到「每模型步 / 每批只读工具一个」；本轮又把同一 tool 节点内的多个只读调用改为<strong>并行工具扇出</strong>。剩余差异集中在<strong>人在回路、异步队列与 Saga 补偿</strong>。</p></div>
 
-    <div class="bl"><b>结论：</b>checkpoint 颗粒度已与业内主流对齐（每模型步 / 每个只读工具一个）；当前仍在「更省运维、计费边界更清晰」一侧的，是刻意不做并行扇出、HITL 审批、Worker 池与 Saga 补偿——这些在短只读工具循环里收益有限。</div>
+    <div class="bl"><b>结论：</b>checkpoint 颗粒度已与业内主流对齐（每模型步 / 每批只读工具一个），并已实现 tool 节点内 <code>Promise.all</code> 并行工具扇出 + barrier 汇总；当前仍在「更省运维、计费边界更清晰」一侧的，是刻意不做 HITL 审批、Worker 池与 Saga 补偿——这些在短只读工具循环里收益有限。</div>
 
     <div class="table-scroll"><table>
       <thead><tr><th>Checkpoint 颗粒度</th><th>本项目</th><th>商业化 agent 常见</th><th>代价 / 收益</th></tr></thead>
       <tbody>
         <tr><td>每个模型 step（一次 LLM 调用）</td><td>✅ 当前（多节点图）</td><td>✅ 常见</td><td>每次模型调用后写快照；崩溃只重跑最后一步，不再重付前几步的模型费。</td></tr>
-        <tr><td>每个只读工具调用（search / weather / coverage / calendar）</td><td>✅ 当前（tool 节点逐个）</td><td>✅ 长任务 / 易失败 / 昂贵工具</td><td>工具结果在 superstep 边界提交；失败可精确续跑。<code>update_trip_requirements</code> / <code>update_travel_memory</code> 在 model 内直接结束，无独立 tool checkpoint。</td></tr>
+        <tr><td>每批只读工具调用（search / weather / coverage / calendar）</td><td>✅ 当前（tool 节点并行扇出 + 屏障汇总）</td><td>✅ 长任务 / 易失败 / 昂贵工具</td><td>同轮多个 tool_calls 在同一 tool 节点内并发执行，等齐后按原调用顺序合并状态并提交一个 superstep checkpoint；批次失败时整批续跑（只读幂等）。<code>update_trip_requirements</code> / <code>update_travel_memory</code> 在 model 内直接结束，无独立 tool checkpoint。</td></tr>
         <tr><td>每个对话轮次（一整轮收尾）</td><td>✅ 仍有（finalize 收尾）</td><td>短会话 / 对话记忆场景常见</td><td>成本最低；作为「整轮完成」的收尾快照。</td></tr>
-        <tr><td>并行工具扇出（一次多个 tool 并行 + 屏障汇总）</td><td>❌ 顺序执行</td><td>✅ 常见</td><td>同一轮多个 <code>tool_calls</code> 仍是顺序 for-loop，未并行、无 barrier。</td></tr>
+        <tr><td>并行工具扇出（一次多个 tool 并行 + 屏障汇总）</td><td>✅ 当前（tool 节点内 Promise.all + barrier）</td><td>✅ 常见</td><td>同一轮多个 <code>tool_calls</code> 并发分发，等齐后按原调用顺序合并状态与 <code>ToolMessage</code>；同条件搜索结果去重共享，整批共享一个 tool checkpoint。</td></tr>
         <tr><td>人在回路（HITL）暂停点</td><td>❌ 无</td><td>✅ interrupt / resume</td><td>审批暂停时存 Checkpoint，人工确认后从断点继续；本项目无审批分支。</td></tr>
       </tbody>
     </table></div>
 
     <div class="columns">
-      <div><h3>为什么业内还会再往上加</h3><div class="card"><p>当任务变<strong>长</strong>（几十步）、工具变<strong>贵</strong>（外部 API / 付费）、步骤<strong>易失败</strong>（网络、限流）、或需要<strong>人工把关</strong>（审批）时，还会再叠加并行扇出（降低延迟）、HITL 中断（在审批点暂停并恢复）、异步 Worker 池（长任务不被 HTTP 超时打断）与 Saga 补偿（跨步骤回滚）。这些解决的是「延迟、吞吐、人工介入」，不是「状态怎么存」。</p></div></div>
-      <div><h3>本项目为什么当前够用</h3><div class="card"><p>本项目把循环限制得很短（<strong>整轮共享 45s deadline + 最多 10 次模型调用</strong>）、工具几乎幂等且只读（搜索 / 天气 / 日历 / 覆盖）、用 <code>claim once + 非终态拒绝</code> 保证「不重复扣费」。颗粒度已对齐到每步，剩下的并行/审批/队列在当前同步、短、只读的形态下收益有限。</p></div></div>
+      <div><h3>为什么业内还会再往上加</h3><div class="card"><p>当任务变<strong>长</strong>（几十步）、工具变<strong>贵</strong>（外部 API / 付费）、步骤<strong>易失败</strong>（网络、限流）、或需要<strong>人工把关</strong>（审批）时，还会再叠加并行扇出（降低延迟；本项目已在 tool 节点内实现）、HITL 中断（在审批点暂停并恢复）、异步 Worker 池（长任务不被 HTTP 超时打断）与 Saga 补偿（跨步骤回滚）。这些解决的是「延迟、吞吐、人工介入」，不是「状态怎么存」。</p></div></div>
+      <div><h3>本项目为什么当前够用</h3><div class="card"><p>本项目把循环限制得很短（<strong>整轮共享 45s deadline + 最多 10 次模型调用</strong>）、工具几乎幂等且只读（搜索 / 天气 / 日历 / 覆盖）、用 <code>claim once + 非终态拒绝</code> 保证「不重复扣费」。颗粒度已对齐到每步/每批，并行扇出也已落地；剩下的审批/队列在当前同步、短、只读的形态下收益有限。</p></div></div>
     </div>
 
     <h3 style="margin-top:26px">组件级对照（参考图 vs 本项目）</h3>
@@ -762,9 +762,9 @@ text(turns) = [
       <thead><tr><th>参考图组件</th><th>本项目实际</th><th>说明</th></tr></thead>
       <tbody>
         <tr><td>Checkpointer 持久化引擎</td><td>✅ 有</td><td>PostgresSaver，<code>checkpoints / checkpoint_blobs / checkpoint_writes</code>。</td></tr>
-        <tr><td>每个 superstep 写快照</td><td>✅ 已对齐</td><td>4 节点图，<strong>每个模型 step / 每个只读工具各一个</strong>，崩溃可断点续跑。</td></tr>
+        <tr><td>每个 superstep 写快照</td><td>✅ 已对齐</td><td>4 节点图，<strong>每个模型 step / 每批只读工具各一个</strong>，崩溃可断点续跑。</td></tr>
         <tr><td>图调度器 / 多节点编排</td><td>✅ 已对齐</td><td><code>START → prepare → model ⇄ tool → finalize → END</code> 多节点图。</td></tr>
-        <tr><td>并行工具分发器 / 扇出</td><td>⚠️ 顺序</td><td>同一轮多个 <code>tool_calls</code> 用顺序 for-loop；仅天气兜底核验内部有 <code>Promise.all</code>。</td></tr>
+        <tr><td>并行工具分发器 / 扇出</td><td>✅ 已有（tool 节点内）</td><td>同一轮多个 <code>tool_calls</code> 用 <code>Promise.all</code> 并发分发、barrier 汇总后按原调用顺序合并状态；搜索结果按条件去重共享同一次查询。</td></tr>
         <tr><td>异步任务队列 / Worker 池 / 租约心跳</td><td>❌ 无</td><td>进程内同步执行；<code>@nestjs/schedule</code> 只做定时爬取和清理。</td></tr>
         <tr><td>checkpoint_writes 收工具结果 / 屏障汇总</td><td>⚠️ 非 HITL 用途</td><td>tool 节点的状态更新也写入 <code>checkpoint_writes</code>（由 LangGraph 按 task 管理）；没有人工中断/审批。</td></tr>
         <tr><td>超时与重试引擎（退避+抖动）</td><td>⚠️ 有限</td><td>整轮共享 45s deadline；模型单次 HTTP 另有 45s timeout，瞬时故障重试一次；无指数退避/抖动。</td></tr>
@@ -775,7 +775,7 @@ text(turns) = [
       </tbody>
     </table></div>
 
-    <div class="callout"><p><strong>什么时候值得再升级：</strong>当出现「多个工具需要并行」「昂贵 / 需要审批的步骤」或「单轮超过 HTTP 超时」时，下一步性价比最高的是<strong>并行工具扇出</strong>（tool 节点内 <code>Promise.all</code> 分发 + barrier 汇总），再往后才是 HITL 中断与异步 Worker 池。在那之前，本项目的「多节点每步 checkpoint + claim-once 防重」已经是更省运维、计费边界更清晰的选择。</p></div>
+    <div class="callout"><p><strong>什么时候值得再升级：</strong>并行工具扇出已实现（tool 节点内 <code>Promise.all</code> 分发 + barrier 汇总，整批共享一个 checkpoint）。当出现「昂贵 / 需要审批的步骤」或「单轮超过 HTTP 超时」时，下一步才是 HITL 中断与异步 Worker 池。在那之前，本项目的「多节点每步/每批 checkpoint + claim-once 防重」已经是更省运维、计费边界更清晰的选择。</p></div>
   </section>
 
   <details>
@@ -787,7 +787,7 @@ text(turns) = [
     本文为源码核对后的说明文档；对话与工具 trace 为合成示意，不代表真实用户记录或付费模型实测。</p>
   </details>
 
-  <footer class="footer"><span>结论：Checkpoint 存「状态」不存「过程」，多节点图下<strong>每个模型步 / 每个只读工具各落一个</strong>、<code>sync</code> 落库；恢复 = 读回 → 判断是否半轮 → 续跑 / 放弃 / 从业务历史兜底重建。与业内最佳已对齐<strong>颗粒度</strong>，剩余差异在并行扇出、HITL 与 Saga 补偿。</span><a href="#recover">回到如何恢复</a></footer>
+  <footer class="footer"><span>结论：Checkpoint 存「状态」不存「过程」，多节点图下<strong>每个模型步 / 每批只读工具各落一个</strong>、<code>sync</code> 落库；恢复 = 读回 → 判断是否半轮 → 续跑 / 放弃 / 从业务历史兜底重建。并行工具扇出已在 tool 节点内实现；剩余差异在 HITL、异步 Worker 池与 Saga 补偿。</span><a href="#recover">回到如何恢复</a></footer>
 </main>
 <script>
 (() => {

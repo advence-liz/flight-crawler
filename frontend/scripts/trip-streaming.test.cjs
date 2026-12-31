@@ -192,6 +192,23 @@ test('tool events build a detailed timeline and suppress duplicate legacy search
   const runningWeather = processes.map(chunk => chunk.data.steps).find(steps => steps.some(step => step.label === '气象核验' && step.status === 'running'));
   assert.deepEqual(JSON.parse(JSON.stringify(runningWeather?.map(step => step.label))), ['查询航班快照', '气象核验']);
 });
+test('parallel tool events keep concurrent running steps open until each completes', async () => {
+  const chunks = await collect(createTripChatTransport({ fetch: async () => fixture([
+    event({ type: 'start' }), event({ type: 'progress', stage: 'answering' }),
+    event({ type: 'tool', id: 't1', name: 'search_round_trips', label: '查询航班快照', status: 'running', summary: '上海 出发 · 2026-12-24 至 2026-12-26' }),
+    event({ type: 'tool', id: 't2', name: 'get_weather', label: '气象核验', status: 'running', summary: '福州 · 2026-12-24 至 2026-12-26 · 最高≥20°C' }),
+    event({ type: 'progress', stage: 'searching' }),
+    event({ type: 'tool', id: 't1', name: 'search_round_trips', label: '查询航班快照', status: 'completed', summary: '找到 2 个候选：福州、哈尔滨', outcome: 'ok' }),
+    event({ type: 'tool', id: 't2', name: 'get_weather', label: '气象核验', status: 'completed', summary: '福州 · 不满足日期：2026-12-26', outcome: 'excluded' }),
+    event({ type: 'progress', stage: 'answering' }),
+    event({ type: 'result', ...final }),
+  ]).response, send: async () => { throw new Error('no fallback'); } }));
+  const snapshots = chunks.filter(chunk => chunk.type === 'data-trip-process').map(chunk => JSON.parse(JSON.stringify(chunk.data.steps.map(step => [step.id, step.status]))));
+  assert.ok(snapshots.some(steps => steps.some(([id, status]) => id === 'tool-t1' && status === 'running')
+    && steps.some(([id, status]) => id === 'tool-t2' && status === 'running')), 'both parallel tools should be shown as running together');
+  const last = snapshots.at(-1);
+  assert.deepEqual(last.filter(([id]) => id.startsWith('tool-')), [['tool-t1', 'completed'], ['tool-t2', 'completed']]);
+});
 test('completed tool turns add a final synthesis step even without a new answering progress event', async () => {
   const chunks = await collect(createTripChatTransport({ fetch: async () => fixture([
     event({ type: 'start' }), event({ type: 'progress', stage: 'answering' }),
