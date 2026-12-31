@@ -77,7 +77,7 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
             const outcome = typeof event.outcome === 'string' && TOOL_OUTCOMES.has(event.outcome) ? event.outcome as TripProcessStep['outcome'] : undefined;
             sawTool = true;
             if (event.status === 'running') {
-              let next = steps.map(step => step.status === 'running' ? { ...step, status: 'completed' as const } : step);
+              let next = steps;
               // The model's intermediate planning round is not a separate timeline step.
               if (pendingPlan && next.length && next[next.length - 1].id.startsWith('answering-')) next = next.slice(0, -1);
               pendingPlan = false;
@@ -91,8 +91,8 @@ export function createTripChatTransport(dependencies: Dependencies): ChatTranspo
                 steps = steps.map((step, index) => index === existing
                   ? { ...step, status: event.status, detail: detail || step.detail, ...(outcome ? { outcome } : {}) } : step);
               } else {
-                steps = [...steps.map(step => step.status === 'running' ? { ...step, status: 'completed' as const } : step),
-                  { id, label, status: event.status, detail: detail || undefined, ...(outcome ? { outcome } : {}) }];
+                // Parallel tool calls complete independently; do not close sibling running steps.
+                steps = [...steps, { id, label, status: event.status, detail: detail || undefined, ...(outcome ? { outcome } : {}) }];
               }
             }
             process();

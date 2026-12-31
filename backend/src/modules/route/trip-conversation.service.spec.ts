@@ -585,7 +585,7 @@ describe('multi-node graph checkpoints', () => {
     return { agent, planner };
   }
 
-  it('writes one checkpoint per model step and per tool call', async () => {
+  it('writes one checkpoint per model step and per tool fan-out batch', async () => {
     const invokeChat = jest.fn()
       .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [
         { id: 'cov', name: 'get_flight_data_coverage', args: {} },
@@ -608,7 +608,6 @@ describe('multi-node graph checkpoints', () => {
       expect(steps).toEqual([
         ['model', 0, 0, false],
         ['tool', 1, 2, false],
-        ['tool', 1, 1, false],
         ['model', 1, 0, false],
         ['finalize', 2, 0, true],
       ]);

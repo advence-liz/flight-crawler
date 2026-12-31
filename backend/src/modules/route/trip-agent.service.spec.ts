@@ -373,6 +373,40 @@ describe('Trip conversational agent', () => {
     expect(search).toHaveBeenCalledTimes(1);
   });
 
+  it('dispatches parallel read-only tools concurrently, waits at the barrier, and keeps tool-message order', async () => {
+    let releaseSearch!: (value: unknown) => void;
+    let releaseWeather!: (value: unknown) => void;
+    let searchStarted!: () => void;
+    let weatherStarted!: () => void;
+    const startedSearch = new Promise<void>(resolve => { searchStarted = resolve; });
+    const startedWeather = new Promise<void>(resolve => { weatherStarted = resolve; });
+    const weather = { getForecast: jest.fn(() => { weatherStarted(); return new Promise(resolve => { releaseWeather = resolve; }); }) };
+    const { service, search, invokeChat } = setup(undefined, weather as never);
+    search.mockImplementation(() => { searchStarted(); return new Promise(resolve => { releaseSearch = resolve; }); });
+    invokeChat
+      .mockResolvedValueOnce(new AIMessage({ content: '', tool_calls: [
+        { id: 'search-parallel', name: 'search_round_trips', args: prior },
+        { id: 'weather-parallel', name: 'get_weather', args: { city: '海口', startDate: '2026-12-11', endDate: '2026-12-13' } },
+      ] }))
+      .mockResolvedValueOnce(new AIMessage({ content: '核验完成。', response_metadata: { finish_reason: 'stop' } }));
+    const pending = service.chat({ messages: [{ role: 'user', content: '上海出发去海口' }] });
+    await Promise.race([
+      Promise.all([startedSearch, startedWeather]),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('parallel tools did not start before the barrier')), 500)),
+    ]);
+    releaseWeather({ city: '海口', coverage: 'full', requirementMet: true,
+      days: [{ date: '2026-12-11', maxC: 22, minC: 15, precipitationProbabilityMax: 10 }], meetingDates: ['2026-12-11'], failingDates: [] });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(invokeChat).toHaveBeenCalledTimes(1);
+    releaseSearch({ coverage: 'full', crawledAt: null, range: { minDate: '2026-12-01', maxDate: '2026-12-25' },
+      destinations: [{ city: '海口', departDate: '2026-12-11', returnDate: '2026-12-13', stayMinutes: 2880, leaveDays: 0, travelMinutes: 300 }] });
+    await expect(pending).resolves.toHaveProperty('results');
+    expect(invokeChat).toHaveBeenCalledTimes(2);
+    const toolMessages = invokeChat.mock.calls[1][0]
+      .filter((message: { getType: () => string }) => message.getType() === 'tool') as { tool_call_id?: string }[];
+    expect(toolMessages.map(message => message.tool_call_id)).toEqual(['search-parallel', 'weather-parallel']);
+  });
+
   it('keeps clarified requests out of the flight engine', async () => {
     const { service, search, invokeChat } = setup();
     invokeChat.mockResolvedValue(new AIMessage({ content: '你想从哪里出发？', response_metadata: { finish_reason: 'stop' } }));

@@ -63,22 +63,23 @@ it('emits bounded sanitized tool timeline events with outcomes and never plannin
     undefined, undefined, undefined, { getForecast } as never);
   const reply = await service.chat({ messages: [{ role: 'user', content: '上海出发找 20 度以上' }] }, undefined, undefined, true, event => events.push(event));
   const tools = events.filter((event): event is TripToolEvent => event.type === 'tool');
+  // All calls of the round start together, then finish at the barrier in model call order.
   expect(tools.map(event => [event.name, event.status, event.outcome])).toEqual([
     ['search_round_trips', 'running', undefined],
-    ['search_round_trips', 'completed', 'ok'],
     ['get_weather', 'running', undefined],
-    ['get_weather', 'completed', 'excluded'],
     ['get_travel_calendar', 'running', undefined],
-    ['get_travel_calendar', 'completed', 'ok'],
     ['get_flight_data_coverage', 'running', undefined],
+    ['search_round_trips', 'completed', 'ok'],
+    ['get_weather', 'completed', 'excluded'],
+    ['get_travel_calendar', 'completed', 'ok'],
     ['get_flight_data_coverage', 'completed', 'ok'],
   ]);
   expect(tools[0].summary).toBe('上海 出发 · 2026-12-24 至 2026-12-26');
-  expect(tools[1].summary).toBe('找到 2 个候选：福州、哈尔滨');
-  expect(tools[2].summary).toBe('福州 市 · 2026-12-24 至 2026-12-26 · 最高≥20°C');
-  expect(tools[3].summary).toContain('不满足日期：2026-12-26');
-  expect(tools[3].summary).toContain('已排除候选：福州');
-  expect(tools[5].summary).toContain('2026-12-24 至 2026-12-27 ·');
+  expect(tools[4].summary).toBe('找到 2 个候选：福州、哈尔滨');
+  expect(tools[1].summary).toBe('福州 市 · 2026-12-24 至 2026-12-26 · 最高≥20°C');
+  expect(tools[5].summary).toContain('不满足日期：2026-12-26');
+  expect(tools[5].summary).toContain('已排除候选：福州');
+  expect(tools[6].summary).toContain('2026-12-24 至 2026-12-27 ·');
   expect(tools[7].summary).toBe('覆盖 2026-12-01 至 2027-01-05');
   expect(tools.every(event => event.summary.length <= 160 && !/[\u0000-\u001f]/.test(event.summary))).toBe(true);
   const serialized = JSON.stringify(events);
